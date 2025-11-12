@@ -102,6 +102,7 @@ spec:
     targetPort: 8008
 
 ---
+# В конфигмап refact-agent-config добавьте:
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -124,6 +125,8 @@ data:
           config_file: "/etc/refact-agent/providers/anthropic.yaml"
         - name: "openai" 
           config_file: "/etc/refact-agent/providers/openai.yaml"
+        - name: "ollama"
+          config_file: "/etc/refact-agent/providers/ollama.yaml"
     
     mcp_servers:
       - name: "aiops-mcp"

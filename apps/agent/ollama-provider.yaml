@@ -1,0 +1,39 @@
+# refact-agent/engine/src/yaml_configs/default_providers/ollama.yaml
+chat_endpoint: http://ollama.platform-ollama.svc:11434/v1/chat/completions
+completion_endpoint: http://ollama.platform-ollama.svc:11434/v1/completions
+supports_completion: true
+supports_embeddings: false
+
+api_key: "ollama"  # Ollama не требует ключа, но поле обязательно
+
+running_models:
+  - llama3.1:8b
+  - codellama:7b
+  - llama3.2:1b
+  - qwen2.5-coder:1.5b
+
+chat_models:
+  "llama3.1:8b":
+    n_ctx: 8192
+    supports_tools: true
+    supports_multimodality: false
+    supports_agent: true
+    tokenizer: "hf://meta-llama/Meta-Llama-3.1-8B"
+  
+  "codellama:7b":
+    n_ctx: 16384
+    supports_tools: true
+    supports_multimodality: false
+    supports_agent: true
+    tokenizer: "hf://codellama/CodeLlama-7b-hf"
+
+model_default_settings_ui:
+  chat:
+    n_ctx: 8192
+    supports_tools: true
+    supports_multimodality: false
+    supports_agent: true
+    tokenizer: "hf://meta-llama/Meta-Llama-3.1-8B"
+  completion:
+    n_ctx: 8192
+    tokenizer: "hf://codellama/CodeLlama-7b-hf"

@@ -40,6 +40,9 @@ spec:
       - name: webui-frontend
         path: apps/webui/frontend
         project: platform-production
+      - name: ollama
+        path: apps/ollama
+        project: platform-production
 
   template:
     metadata:

@@ -185,6 +185,42 @@ def health_check():
     """Health check endpoint"""
     return {"status": "healthy", "timestamp": datetime.now().isoformat()}
 
+@app.get("/api/providers")
+async def get_providers():
+    """Get available AI providers and models"""
+    return {
+        "providers": [
+            {
+                "name": "ollama",
+                "models": ["llama3.1:8b", "codellama:7b", "qwen2.5-coder:1.5b"],
+                "type": "local"
+            },
+            {
+                "name": "openai", 
+                "models": ["gpt-4", "gpt-3.5-turbo"],
+                "type": "external"
+            },
+            {
+                "name": "anthropic",
+                "models": ["claude-3-5-sonnet-latest", "claude-3-opus-latest"],
+                "type": "external"
+            }
+        ]
+    }
+
+@app.post("/api/analyze-with-provider")
+async def analyze_with_provider(provider: str, model: str, incident_data: dict):
+    """Analyze incident with specific provider"""
+    # Здесь интеграция с выбранным провайдером
+    if provider == "ollama":
+        analysis = await call_ollama(model, incident_data)
+    elif provider == "openai":
+        analysis = await call_openai(model, incident_data)
+    else:
+        analysis = await call_anthropic(model, incident_data)
+    
+    return analysis
+
 @app.get("/api/playbooks")
 def get_playbooks():
     """Get available remediation playbooks"""
