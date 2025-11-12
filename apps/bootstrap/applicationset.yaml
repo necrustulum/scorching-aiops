@@ -10,57 +10,66 @@ spec:
       - name: bootstrap
         path: apps/bootstrap
         project: platform-production
+        syncWave: "0"
       - name: observability
         path: apps/observability
         project: platform-production
+        syncWave: "1"
       - name: clickhouse
         path: apps/clickhouse
         project: platform-production
+        syncWave: "1"
       - name: tetragon
         path: apps/tetragon
         project: platform-production
+        syncWave: "2"
       - name: tetragon-policy
         path: apps/tetragon-policy
         project: platform-production
+        syncWave: "2"
       - name: neo4j
         path: apps/neo4j
         project: platform-production
+        syncWave: "2"
       - name: aiops-correlator
         path: services/aiops-correlator/k8s
         project: platform-production
+        syncWave: "3"
       - name: remediation-controller
         path: services/remediation-controller/k8s
         project: platform-production
+        syncWave: "3"
       - name: agent-server
         path: apps/agent-server
         project: platform-production
+        syncWave: "3"
       - name: webui-backend
         path: apps/webui/backend
         project: platform-production
+        syncWave: "4"
       - name: webui-frontend
         path: apps/webui/frontend
         project: platform-production
+        syncWave: "4"
       - name: ollama
         path: apps/ollama
         project: platform-production
-
+        syncWave: "4"
   template:
     metadata:
-      name: platform-{{name}}
+      name: "platform-{{name}}"
       annotations:
         argocd.argoproj.io/sync-wave: "{{syncWave}}"
     spec:
-      project: {{project}}
+      project: "{{project}}"
+      # ✅ ПРАВИЛЬНО - один источник
       source:
-        repoURL: REPO_URL_PLACEHOLDER
-        targetRevision: HEAD
-        path: '{{path}}'
-        helm:
-          valueFiles:
-          - ../../../platform-config-prod.yaml
+        repoURL: "https://gitflic.ru/project/necrustulum/refact-agent.git"
+        targetRevision: "kimi-k2"  # Явно указываем ветку
+        path: "{{path}}"
       destination:
-        server: 'https://kubernetes.default.svc'
-        namespace: 'platform-{{name}}'
+        server: "https://kubernetes.default.svc"
+        namespace: "platform-{{name}}"
       syncPolicy:
         automated:
           prune: true

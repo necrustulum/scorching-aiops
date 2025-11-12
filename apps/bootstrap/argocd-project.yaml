@@ -10,6 +10,7 @@ spec:
   sourceRepos:
   - 'https://github.com/smallcloudai/refact.git'
   - 'git@github.com:smallcloudai/refact.git'
+  - 'https://gitflic.ru/project/necrustulum/refact-agent.git'
   
   destinations:
   - namespace: platform-*
