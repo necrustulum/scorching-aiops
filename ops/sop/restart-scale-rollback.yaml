@@ -1,0 +1,22 @@
+﻿apiVersion: refact.ai/v1alpha1
+kind: SOP
+metadata:
+  name: restart-scale-rollback
+spec:
+  predicates:
+  - type: metricThreshold
+    metric: latency_p95
+    gt: 0.3
+  actions:
+  - type: restart
+    target: deployment/refact-agent
+  - type: scale
+    target: deployment/refact-agent
+    replicas: 3
+  successCriteria:
+  - type: metricThreshold
+    metric: http_5xx_rate
+    lt: 0.02
+  guardrails:
+  - type: abortOn
+    signals: ["ebpf.anomaly", "error.burst"]

@@ -1,0 +1,35 @@
+﻿# TODO: Разработать сервис корреляции и собрать его Docker-образ
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: correlator
+  namespace: correlator
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: correlator
+  template:
+    metadata:
+      labels:
+        app: correlator
+    spec:
+      containers:
+      - name: correlator
+        # ЗАГЛУШКА: Замените на ваш образ
+        image: nginx:latest
+        # TODO: Добавьте переменные для подключения к OTel, Neo4j
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: correlator-service
+  namespace: correlator
+spec:
+  selector:
+    app: correlator
+  ports:
+    - protocol: TCP
+      # TODO: Укажите порт API
+      port: 8080
+      targetPort: 80

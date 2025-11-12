@@ -1,0 +1,5 @@
+﻿# Параметры платформы, сгенерированные bootstrap-скриптом
+global:
+  domain: "refact.local"
+  adminEmail: "user@example.ru"
+  adminPassword: "Password"
