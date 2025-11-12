@@ -1,0 +1,61 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: refact-agent
+  namespace: platform-agent-server
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: refact-agent }
+  template:
+    metadata:
+      labels: { app: refact-agent }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8008"
+        prometheus.io/path: "/metrics"
+    spec:
+      containers:
+      - name: agent
+        image: ghcr.io/smallcloudai/refact-agent:latest
+        ports:
+        - { containerPort: 8001, name: lsp }
+        - { containerPort: 8008, name: metrics }
+        env:
+        - name: NEO4J_URI
+          value: "bolt://neo4j.platform-neo4j.svc:7687"
+        - name: NEO4J_USER
+          valueFrom:
+            secretKeyRef: { name: neo4j-auth, key: username }
+        - name: NEO4J_PASS
+          valueFrom:
+            secretKeyRef: { name: neo4j-auth, key: password }
+        - name: CLICKHOUSE_DSN
+          value: "tcp://default:clickhouse_password@clickhouse.platform-clickhouse.svc:9000?database=otel"
+        readinessProbe:
+          httpGet: { path: /healthz, port: 8001 }
+          initialDelaySeconds: 10
+          periodSeconds: 5
+        livenessProbe:
+          httpGet: { path: /healthz, port: 8001 }
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        resources:
+          requests: { cpu: '100m', memory: '256Mi' }
+          limits:   { cpu: '500m', memory: '1Gi' }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: refact-agent
+  namespace: platform-agent-server
+  labels: { monitoring: prometheus }
+spec:
+  selector: { app: refact-agent }
+  ports:
+  - name: lsp
+    port: 8001
+    targetPort: 8001
+  - name: metrics
+    port: 8008
+    targetPort: 8008

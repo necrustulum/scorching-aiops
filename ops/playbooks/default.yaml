@@ -1,0 +1,32 @@
+apiVersion: aiops.refact.ai/v1
+kind: Playbook
+metadata:
+  name: restart-deployment
+spec:
+  triggers:
+    - metric: kube_pod_container_restarts_total
+      operator: ">"
+      value: 3
+  actions:
+    - type: kubectl
+      command: "rollout restart deployment/{{.Deployment}} -n {{.Namespace}}"
+  success_criteria:
+    - metric: kube_pod_status_ready
+      operator: "=="
+      value: 1
+---
+apiVersion: aiops.refact.ai/v1
+kind: Playbook
+metadata:
+  name: scale-on-high-cpu
+spec:
+  triggers:
+    - metric: cpu_usage_percent
+      operator: ">"
+      value: 80
+  actions:
+    - type: kubectl
+      command: "scale deployment/{{.Deployment}} --replicas={{.Replicas}} -n {{.Namespace}}"
+  parameters:
+    - name: Replicas
+      default: "5"

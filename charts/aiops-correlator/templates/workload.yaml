@@ -1,0 +1,42 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aiops-correlator
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      app: aiops-correlator
+  template:
+    metadata:
+      labels:
+        app: aiops-correlator
+    spec:
+      containers:
+      - name: correlator
+        image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+        ports:
+        - containerPort: {{ .Values.service.port }}
+        - containerPort: {{ .Values.service.otlpPort }}
+        env:
+        - name: NEO4J_URI
+          value: "bolt://neo4j.platform-neo4j.svc:7687"
+        - name: NEO4J_USER
+          value: "neo4j"
+        - name: NEO4J_PASS
+          value: "testpass"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aiops-correlator
+spec:
+  selector:
+    app: aiops-correlator
+  ports:
+  - name: http
+    port: {{ .Values.service.port }}
+    targetPort: {{ .Values.service.port }}
+  - name: otlp
+    port: {{ .Values.service.otlpPort }}
+    targetPort: {{ .Values.service.otlpPort }}

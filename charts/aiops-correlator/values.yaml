@@ -1,0 +1,7 @@
+replicaCount: 1
+image:
+  repository: ghcr.io/your-org/aiops-correlator
+  tag: latest
+service:
+  port: 8080
+  otlpPort: 4317

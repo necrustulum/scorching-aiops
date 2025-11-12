@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tetragon-config
+  namespace: platform-tetragon
+data:
+  tetragon.yaml: |
+    export-filename: /var/run/cilium/tetragon/tetragon.log
+    log-level: info
+    enable-k8s-api: true

@@ -1,0 +1,42 @@
+domain: aiops.yourcompany.com
+mode: prod
+tls: true
+acmeEmail: admin@yourcompany.com
+
+clickhouse:
+  storage: 500Gi
+  resources:
+    requests: { cpu: 1, memory: 4Gi }
+    limits:   { cpu: 4, memory: 16Gi }
+
+neo4j:
+  password: "<sealed-secret>"
+
+grafana:
+  adminUser: admin
+  adminPassword: "<sealed-secret>"
+  persistence:
+    enabled: true
+    size: 10Gi
+
+remediation:
+  enabled: true
+  guardrails: true
+  networkPolicies: true
+  podSecurityStandards: restricted
+
+backup:
+  enabled: true
+  schedule: "0 3 * * *"  # 3 AM daily
+  retentionDays: 30
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 10
+
+ingress:
+  class: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/rate-limit: "100"
+    nginx.ingress.kubernetes.io/rate-limit-window: "1m"

@@ -1,0 +1,55 @@
+# Изоляция ClickHouse
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: clickhouse-allow-observability
+  namespace: platform-clickhouse
+spec:
+  podSelector: { matchLabels: { app: clickhouse } }
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: platform-observability } }
+    - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: platform-aiops-correlator } }
+    ports:
+    - protocol: TCP
+      port: 9000
+    - protocol: TCP
+      port: 8123
+
+# Изоляция Neo4j
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: neo4j-allow-correlator
+  namespace: platform-neo4j
+spec:
+  podSelector: { matchLabels: { app: neo4j } }
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: platform-aiops-correlator } }
+    - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: platform-agent-server } }
+    ports:
+    - protocol: TCP
+      port: 7687
+    - protocol: TCP
+      port: 7474
+
+# Изоляция Observability
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: otel-allow-all
+  namespace: platform-observability
+spec:
+  podSelector: { matchLabels: { app: otel-collector } }
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - namespaceSelector: {}  # Разрешаем все namespaces для intake телеметрии
+    ports:
+    - protocol: TCP
+      port: 4317  # OTLP gRPC
+    - protocol: TCP
+      port: 4318  # OTLP HTTP

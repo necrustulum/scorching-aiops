@@ -1,0 +1,20 @@
+domain: aiops.local
+mode: demo
+tls: false
+
+clickhouse:
+  storage: 20Gi
+  password: clickhouse_password
+
+neo4j:
+  password: testpass
+
+grafana:
+  adminUser: admin
+  adminPassword: admin
+
+remediation:
+  enabled: true
+  guardrails: true
+  networkPolicies: false
+  podSecurityStandards: baseline

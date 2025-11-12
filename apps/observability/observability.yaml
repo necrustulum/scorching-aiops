@@ -1,0 +1,61 @@
+﻿apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-observability
+---
+# Prometheus Operator
+apiVersion: v1
+kind: Secret
+metadata:
+  name: grafana-admin
+  namespace: platform-observability
+type: Opaque
+stringData:
+  admin-user: admin
+  admin-password: refact-aiops
+---
+# OTLP Collector
+apiVersion: opentelemetry.io/v1alpha1
+kind: OpenTelemetryCollector
+metadata:
+  name: otel-collector
+  namespace: platform-observability
+spec:
+  mode: deployment
+  config: |
+    receivers:
+      otlp:
+        protocols: { http: {}, grpc: {} }
+    processors:
+      batch: {}
+    exporters:
+      prometheus:
+        endpoint: "0.0.0.0:8889"
+      loki:
+        endpoint: http://loki.platform-observability.svc:3100/loki/api/v1/push
+      otlp:
+        endpoint: tempo.platform-observability.svc:4317
+        tls: { insecure: true }
+    service:
+      pipelines:
+        traces: { receivers: [otlp], processors: [batch], exporters: [otlp] }
+        metrics: { receivers: [otlp], processors: [batch], exporters: [prometheus] }
+        logs: { receivers: [otlp], processors: [batch], exporters: [loki] }
+---
+# Grafana Dashboards as ConfigMaps
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards
+  namespace: platform-observability
+data:
+  aiops.json: |
+    {
+      "dashboard": {
+        "title": "AIOps RCA",
+        "panels": [
+          { "title": "MTTR", "targets": [{"expr": "histogram_quantile(0.95, rate(mttr_bucket[5m]))"}] },
+          { "title": "eBPF Events/sec", "targets": [{"expr": "rate(tetragon_events_total[5m])"}] }
+        ]
+      }
+    }

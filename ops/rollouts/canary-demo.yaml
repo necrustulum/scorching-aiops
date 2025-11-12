@@ -1,0 +1,49 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: demo-api
+  namespace: platform-rollouts
+spec:
+  replicas: 4
+  strategy:
+    canary:
+      steps:
+      - setWeight: 10
+      - pause: { duration: 60 }
+      - setWeight: 25
+      - pause: { duration: 60 }
+      - setWeight: 50
+      - pause: { duration: 60 }
+      analysis:
+        templates:
+        - templateName: success-rate
+        args:
+        - name: service
+          value: demo-api
+  selector: { matchLabels: { app: demo-api } }
+  template:
+    metadata: { labels: { app: demo-api } }
+    spec:
+      containers:
+      - name: api
+        image: ghcr.io/your-org/demo-api:latest
+        ports: [ { containerPort: 8080 } ]
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: success-rate
+  namespace: platform-rollouts
+spec:
+  args:
+  - name: service
+  metrics:
+  - name: success-rate
+    interval: 1m
+    successCondition: result[0] > 0.95
+    provider:
+      prometheus:
+        address: http://prometheus.platform-observability.svc:9090
+        query: |
+          sum(rate(http_requests_total{service="{{args.service}}",status=~"2.."}[5m])) /
+          sum(rate(http_requests_total{service="{{args.service}}"}[5m]))

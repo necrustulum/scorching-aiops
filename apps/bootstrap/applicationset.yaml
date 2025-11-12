@@ -1,0 +1,47 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: platform-root
+  namespace: argocd
+spec:
+  generators:
+  - list:
+      elements:
+      - name: observability
+        path: apps/observability
+      - name: clickhouse
+        path: apps/clickhouse
+      - name: tetragon
+        path: apps/tetragon
+      - name: tetragon-policy
+        path: apps/tetragon-policy
+      - name: neo4j
+        path: apps/neo4j
+      - name: aiops-correlator
+        path: services/aiops-correlator/k8s
+      - name: remediation-controller
+        path: services/remediation-controller/k8s
+      - name: agent-server
+        path: apps/agent-server
+      - name: webui-backend
+        path: apps/webui/backend
+      - name: webui-frontend
+        path: apps/webui/frontend
+  template:
+    metadata:
+      name: platform-{{name}}
+    spec:
+      project: default
+      source:
+        repoURL: REPO_URL_PLACEHOLDER
+        targetRevision: HEAD
+        path: '{{path}}'
+      destination:
+        server: 'https://kubernetes.default.svc'
+        namespace: 'platform-{{name}}'
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+        - CreateNamespace=true

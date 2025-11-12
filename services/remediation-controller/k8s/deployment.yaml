@@ -1,0 +1,36 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: remediation-controller
+  namespace: platform-remediation-controller
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: remediation-controller } }
+  template:
+    metadata:
+      labels: { app: remediation-controller }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8081"
+    spec:
+      serviceAccountName: platform-admin
+      containers:
+      - name: controller
+        image: ghcr.io/placeholder/remediation-controller:dev
+        ports:
+        - { containerPort: 8081, name: http }
+        - { containerPort: 9091, name: metrics }
+        resources:
+          requests: { cpu: '50m', memory: '64Mi' }
+          limits:   { cpu: '200m', memory: '128Mi' }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: remediation-controller
+  namespace: platform-remediation-controller
+spec:
+  selector: { app: remediation-controller }
+  ports:
+  - { name: http, port: 8081, targetPort: 8081 }
+  - { name: metrics, port: 9091, targetPort: 8081 }

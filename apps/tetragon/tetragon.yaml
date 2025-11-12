@@ -1,0 +1,35 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: tetragon
+  namespace: platform-tetragon
+spec:
+  selector: { matchLabels: { app: tetragon } }
+  template:
+    metadata: { labels: { app: tetragon } }
+    spec:
+      hostNetwork: true
+      hostPID: true
+      dnsPolicy: ClusterFirstWithHostNet
+      containers:
+      - name: tetragon
+        image: quay.io/cilium/tetragon:v1.1.0
+        args: ['--config-file=/etc/tetragon/tetragon.yaml']
+        securityContext: { privileged: true }
+        volumeMounts:
+        - { name: config, mountPath: /etc/tetragon }
+        - { name: data, mountPath: /var/run/cilium }
+        - { name: bpf-maps, mountPath: /sys/fs/bpf }
+        - { name: debug, mountPath: /sys/kernel/debug }
+        resources:
+          requests: { cpu: '100m', memory: '128Mi' }
+          limits:   { cpu: '500m', memory: '512Mi' }
+      volumes:
+      - name: config
+        configMap: { name: tetragon-config }
+      - name: data
+        hostPath: { path: /var/run/cilium, type: DirectoryOrCreate }
+      - name: bpf-maps
+        hostPath: { path: /sys/fs/bpf, type: Directory }
+      - name: debug
+        hostPath: { path: /sys/kernel/debug, type: Directory }
