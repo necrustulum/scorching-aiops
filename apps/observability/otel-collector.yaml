@@ -1,76 +1,58 @@
-apiVersion: v1
-kind: ConfigMap
+apiVersion: opentelemetry.io/v1alpha1
+kind: OpenTelemetryCollector
 metadata:
-  name: otel-collector-conf
+  name: otel-collector
   namespace: platform-observability
-data:
-  config.yaml: |
+spec:
+  mode: deployment
+  config: |
     receivers:
       otlp:
-        protocols: { http: {}, grpc: {} }
-      prometheus:
-        config:
-          scrape_configs:
-          - job_name: 'clickhouse'
-            static_configs:
-            - targets: ['clickhouse.platform-clickhouse.svc:9363']
+        protocols:
+          http:
+            endpoint: 0.0.0.0:4318
+          grpc:
+            endpoint: 0.0.0.0:4317
+      jaeger:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:14250
+          thrift_http:
+            endpoint: 0.0.0.0:14268
+      zipkin:
+        endpoint: 0.0.0.0:9411
+
     processors:
-      batch: { send_batch_size: 5000, timeout: 5s }
-      memory_limiter: { check_interval: 1s, limit_mib: 1024 }
+      batch:
+        timeout: 10s
+      memory_limiter:
+        check_interval: 1s
+        limit_mib: 512
+        spike_limit_mib: 256
+
     exporters:
-      logging: { loglevel: warn }
-      clickhouse:
-        endpoint: tcp://clickhouse.platform-clickhouse.svc:9000?compress=lz4&async_insert=1
-        database: otel
-        username: ${env:CH_USERNAME}
-        password: ${env:CH_PASSWORD}
-        create_schema: false
-        timeout: 5s
+      logging:
+        loglevel: debug
+      otlp/correlator:
+        endpoint: aiops-correlator.platform-correlator.svc.cluster.local:4317
+        tls:
+          insecure: true
+      prometheus:
+        endpoint: 0.0.0.0:8889
+      loki:
+        endpoint: http://loki.platform-observability.svc.cluster.local:3100/loki/api/v1/push
+
     service:
       pipelines:
-        traces:  { receivers: [otlp], processors: [memory_limiter, batch], exporters: [clickhouse, logging] }
-        metrics: { receivers: [otlp, prometheus], processors: [memory_limiter, batch], exporters: [clickhouse, logging] }
-        logs:    { receivers: [otlp], processors: [memory_limiter, batch], exporters: [clickhouse, logging] }
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: otel-collector
-  namespace: platform-observability
-spec:
-  replicas: 1
-  selector: { matchLabels: { app: otel-collector } }
-  template:
-    metadata: { labels: { app: otel-collector } }
-    spec:
-      containers:
-      - name: otelcol
-        image: otel/opentelemetry-collector-contrib:0.114.0
-        args: ['--config=/conf/config.yaml']
-        envFrom: [ { secretRef: { name: clickhouse-auth } } ]
-        volumeMounts: [ { name: conf, mountPath: /conf } ]
-        ports:
-        - { containerPort: 4317, name: otlp-grpc }
-        - { containerPort: 4318, name: otlp-http }
-        - { containerPort: 13133, name: health }
-        - { containerPort: 8889, name: prom }
-        readinessProbe: { httpGet: { path: /, port: 13133 }, initialDelaySeconds: 5 }
-        livenessProbe:  { httpGet: { path: /, port: 13133 }, initialDelaySeconds: 10 }
-        resources:
-          requests: { cpu: '100m', memory: '256Mi' }
-          limits:   { cpu: '500m', memory: '1Gi' }
-      volumes:
-      - name: conf
-        configMap: { name: otel-collector-conf }
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: otel-collector
-  namespace: platform-observability
-spec:
-  selector: { app: otel-collector }
-  ports:
-  - { name: otlp-grpc, port: 4317, targetPort: 4317 }
-  - { name: otlp-http, port: 4318, targetPort: 4318 }
-  - { name: prom, port: 8889, targetPort: 8889 }
+        traces:
+          receivers: [otlp, jaeger, zipkin]
+          processors: [memory_limiter, batch]
+          exporters: [otlp/correlator]
+        metrics:
+          receivers: [otlp]
+          processors: [memory_limiter, batch]
+          exporters: [prometheus]
+        logs:
+          receivers: [otlp]
+          processors: [memory_limiter, batch]
+          exporters: [loki]

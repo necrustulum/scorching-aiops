@@ -1,0 +1,44 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: refact-agent-mcp-config
+  namespace: platform-agent
+data:
+  mcp-servers.yaml: |
+    servers:
+      aiops-platform:
+        command: "python3"
+        args: ["-m", "mcp.server.aiops"]
+        env:
+          NEO4J_URI: "bolt://neo4j.platform-neo4j.svc:7687"
+          NEO4J_USER: "neo4j"
+          NEO4J_PASSWORD: "password"
+          CORRELATOR_URL: "http://aiops-correlator.platform-aiops-correlator.svc:8080"
+          REMEDIATION_URL: "http://remediation-controller.platform-remediation-controller.svc:8080"
+      
+      k8s-operator:
+        command: "python3" 
+        args: ["-m", "mcp.server.k8s"]
+        env:
+          KUBECONFIG: "/etc/kubernetes/admin.conf"
+
+  tools-config.yaml: |
+    tools:
+      - name: "get_incidents"
+        description: "Get list of incidents from AIOps platform"
+      
+      - name: "analyze_incident_rca"
+        description: "Get RCA analysis for specific incident"
+        parameters:
+          incident_id:
+            type: "string"
+            description: "ID of the incident to analyze"
+      
+      - name: "trigger_remediation"
+        description: "Trigger remediation playbook for incident"
+        parameters:
+          incident_id:
+            type: "string"
+          playbook:
+            type: "string"
+            enum: ["restart-pod", "scale-up", "rollback-deployment"]

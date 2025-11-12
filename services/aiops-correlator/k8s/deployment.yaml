@@ -4,35 +4,56 @@ metadata:
   name: aiops-correlator
   namespace: platform-aiops-correlator
 spec:
-  replicas: 1
-  selector: { matchLabels: { app: aiops-correlator } }
+  replicas: 2
+  selector:
+    matchLabels:
+      app: aiops-correlator
   template:
     metadata:
-      labels: { app: aiops-correlator }
+      labels:
+        app: aiops-correlator
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "8080"
     spec:
       containers:
       - name: correlator
-        image: ghcr.io/placeholder/aiops-correlator:dev
-        env:
-        - name: CLICKHOUSE_USERNAME
-          valueFrom: { secretKeyRef: { name: clickhouse-auth, key: username } }
-        - name: CLICKHOUSE_PASSWORD
-          valueFrom: { secretKeyRef: { name: clickhouse-auth, key: password } }
-        - name: NEO4J_URI
-          value: bolt://neo4j.platform-neo4j.svc:7687
-        - name: NEO4J_USER
-          value: neo4j
-        - name: NEO4J_PASS
-          value: testpass
+        image: ghcr.io/your-org/aiops-correlator:latest
         ports:
-        - { containerPort: 8080, name: http }
-        - { containerPort: 9090, name: metrics }
+        - containerPort: 8080
+        env:
+        - name: NEO4J_URI
+          value: "bolt://neo4j.platform-neo4j.svc:7687"
+        - name: NEO4J_USER
+          valueFrom:
+            secretKeyRef:
+              name: neo4j-auth
+              key: username
+        - name: NEO4J_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: neo4j-auth
+              key: password
         resources:
-          requests: { cpu: '50m', memory: '128Mi' }
-          limits:   { cpu: '200m', memory: '256Mi' }
+          requests:
+            memory: "256Mi"
+            cpu: "100m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 5
+          periodSeconds: 5
+
 ---
 apiVersion: v1
 kind: Service
@@ -40,7 +61,8 @@ metadata:
   name: aiops-correlator
   namespace: platform-aiops-correlator
 spec:
-  selector: { app: aiops-correlator }
+  selector:
+    app: aiops-correlator
   ports:
-  - { name: http, port: 8080, targetPort: 8080 }
-  - { name: metrics, port: 9090, targetPort: 9090 }
+  - port: 8080
+    targetPort: 8080

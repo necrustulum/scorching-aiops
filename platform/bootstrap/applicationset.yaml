@@ -1,0 +1,57 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: platform-apps
+  namespace: argocd
+spec:
+  generators:
+  - list:
+      elements:
+      - name: observability
+        path: apps/observability
+        namespace: platform-observability
+      - name: tetragon
+        path: apps/tetragon
+        namespace: platform-tetragon
+      - name: neo4j
+        path: apps/neo4j
+        namespace: platform-neo4j
+      - name: clickhouse
+        path: apps/clickhouse
+        namespace: platform-clickhouse
+      - name: correlator
+        path: services/correlator
+        namespace: platform-correlator
+      - name: remediation
+        path: services/remediation
+        namespace: platform-remediation
+      - name: agent
+        path: apps/agent
+        namespace: platform-agent
+      - name: webui
+        path: apps/webui
+        namespace: platform-webui
+
+  template:
+    metadata:
+      name: platform-{{name}}
+      annotations:
+        argocd.argoproj.io/sync-wave: "{{index .wave 0}}"
+    spec:
+      project: default
+      source:
+        repoURL: https://github.com/YOUR_ORG/aiops-platform.git
+        targetRevision: main
+        path: '{{path}}'
+        helm:
+          valueFiles:
+          - ../../platform-config.yaml
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: '{{namespace}}'
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+        - CreateNamespace=true

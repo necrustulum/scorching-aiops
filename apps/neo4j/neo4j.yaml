@@ -1,30 +1,76 @@
 apiVersion: apps/v1
-kind: Deployment
+kind: StatefulSet
 metadata:
   name: neo4j
   namespace: platform-neo4j
 spec:
+  serviceName: neo4j
   replicas: 1
-  selector: { matchLabels: { app: neo4j } }
+  selector:
+    matchLabels:
+      app: neo4j
   template:
-    metadata: { labels: { app: neo4j } }
+    metadata:
+      labels:
+        app: neo4j
     spec:
       containers:
       - name: neo4j
-        image: neo4j:5.23.0-community
+        image: neo4j:5.12-community
+        ports:
+        - containerPort: 7474
+          name: http
+        - containerPort: 7687
+          name: bolt
         env:
         - name: NEO4J_AUTH
-          value: neo4j/testpass
-        - name: NEO4J_server_config_strict__validation_enabled
-          value: 'false'
-        ports:
-        - { containerPort: 7474, name: http }
-        - { containerPort: 7687, name: bolt }
-        readinessProbe: { httpGet: { path: /, port: 7474 }, initialDelaySeconds: 30 }
-        livenessProbe:  { httpGet: { path: /, port: 7474 }, initialDelaySeconds: 60 }
+          valueFrom:
+            secretKeyRef:
+              name: neo4j-auth
+              key: auth
+        - name: NEO4J_PLUGINS
+          value: '["apoc"]'
+        - name: NEO4J_dbms_security_procedures_unrestricted
+          value: "apoc.*"
+        - name: NEO4J_dbms_memory_heap_initial__size
+          value: "512m"
+        - name: NEO4J_dbms_memory_heap_max__size
+          value: "1G"
+        - name: NEO4J_dbms_memory_pagecache_size
+          value: "512m"
+        volumeMounts:
+        - name: data
+          mountPath: /data
+        - name: config
+          mountPath: /var/lib/neo4j/conf
         resources:
-          requests: { cpu: '100m', memory: '512Mi' }
-          limits:   { cpu: '1000m', memory: '2Gi' }
+          requests:
+            cpu: 250m
+            memory: 1Gi
+          limits:
+            cpu: 500m
+            memory: 2Gi
+        livenessProbe:
+          httpGet:
+            path: /db/neo4j/
+            port: 7474
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /db/neo4j/
+            port: 7474
+          initialDelaySeconds: 5
+          periodSeconds: 5
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      resources:
+        requests:
+          storage: 10Gi
+
 ---
 apiVersion: v1
 kind: Service
@@ -32,7 +78,38 @@ metadata:
   name: neo4j
   namespace: platform-neo4j
 spec:
-  selector: { app: neo4j }
+  selector:
+    app: neo4j
   ports:
-  - { name: http, port: 7474, targetPort: 7474 }
-  - { name: bolt, port: 7687, targetPort: 7687 }
+  - name: http
+    port: 7474
+    targetPort: 7474
+  - name: bolt
+    port: 7687
+    targetPort: 7687
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: neo4j-auth
+  namespace: platform-neo4j
+type: Opaque
+stringData:
+  auth: "neo4j/password"
+  username: "neo4j"
+  password: "password"
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: neo4j-config
+  namespace: platform-neo4j
+data:
+  neo4j.conf: |
+    dbms.default_database=neo4j
+    dbms.security.auth_enabled=true
+    dbms.connector.bolt.listen_address=:7687
+    dbms.connector.http.listen_address=:7474
+    dbms.connector.https.enabled=false

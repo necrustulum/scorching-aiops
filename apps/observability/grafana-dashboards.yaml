@@ -1,0 +1,165 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards
+  namespace: observability
+  labels:
+    grafana_dashboard: "1"
+data:
+  aiops-overview.json: |
+    {
+      "dashboard": {
+        "id": null,
+        "title": "AIOps Platform Overview",
+        "tags": ["aiops"],
+        "timezone": "browser",
+        "panels": [
+          {
+            "id": 1,
+            "title": "MTTR (Minutes)",
+            "type": "stat",
+            "targets": [
+              {
+                "expr": "aiops_mttr_minutes",
+                "legendFormat": "MTTR"
+              }
+            ],
+            "fieldConfig": {
+              "defaults": {
+                "unit": "m",
+                "thresholds": {
+                  "steps": [
+                    {"color": "green", "value": null},
+                    {"color": "yellow", "value": 10},
+                    {"color": "red", "value": 15}
+                  ]
+                }
+              }
+            },
+            "gridPos": {"h": 8, "w": 6, "x": 0, "y": 0}
+          },
+          {
+            "id": 2,
+            "title": "RCA Accuracy",
+            "type": "stat",
+            "targets": [
+              {
+                "expr": "aiops_rca_accuracy * 100",
+                "legendFormat": "Accuracy"
+              }
+            ],
+            "fieldConfig": {
+              "defaults": {
+                "unit": "percent",
+                "thresholds": {
+                  "steps": [
+                    {"color": "red", "value": null},
+                    {"color": "yellow", "value": 75},
+                    {"color": "green", "value": 85}
+                  ]
+                }
+              }
+            },
+            "gridPos": {"h": 8, "w": 6, "x": 6, "y": 0}
+          },
+          {
+            "id": 3,
+            "title": "Autonomous Remediations",
+            "type": "stat",
+            "targets": [
+              {
+                "expr": "aiops_autonomous_remediations * 100",
+                "legendFormat": "Autonomous"
+              }
+            ],
+            "fieldConfig": {
+              "defaults": {
+                "unit": "percent",
+                "thresholds": {
+                  "steps": [
+                    {"color": "red", "value": null},
+                    {"color": "yellow", "value": 60},
+                    {"color": "green", "value": 70}
+                  ]
+                }
+              }
+            },
+            "gridPos": {"h": 8, "w": 6, "x": 12, "y": 0}
+          },
+          {
+            "id": 4,
+            "title": "Alert Noise Reduction",
+            "type": "stat",
+            "targets": [
+              {
+                "expr": "aiops_alert_noise_reduction * 100",
+                "legendFormat": "Reduction"
+              }
+            ],
+            "fieldConfig": {
+              "defaults": {
+                "unit": "percent",
+                "thresholds": {
+                  "steps": [
+                    {"color": "red", "value": null},
+                    {"color": "yellow", "value": 30},
+                    {"color": "green", "value": 50}
+                  ]
+                }
+              }
+            },
+            "gridPos": {"h": 8, "w": 6, "x": 18, "y": 0}
+          },
+          {
+            "id": 5,
+            "title": "Incidents Over Time",
+            "type": "graph",
+            "targets": [
+              {
+                "expr": "rate(aiops_incidents_total[5m])",
+                "legendFormat": "Incidents/sec"
+              }
+            ],
+            "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8}
+          },
+          {
+            "id": 6,
+            "title": "Remediation Success Rate",
+            "type": "graph",
+            "targets": [
+              {
+                "expr": "rate(aiops_remediation_success_total[5m]) / rate(aiops_remediation_total[5m]) * 100",
+                "legendFormat": "Success Rate"
+              }
+            ],
+            "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8}
+          },
+          {
+            "id": 7,
+            "title": "Service Latency P99",
+            "type": "graph",
+            "targets": [
+              {
+                "expr": "histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket[5m])) by (le, service)) * 1000",
+                "legendFormat": "{{service}}"
+              }
+            ],
+            "gridPos": {"h": 8, "w": 24, "x": 0, "y": 16}
+          },
+          {
+            "id": 8,
+            "title": "Error Rate",
+            "type": "graph",
+            "targets": [
+              {
+                "expr": "sum(rate(http_requests_total{status=~\"5..\"}[5m])) by (service) / sum(rate(http_requests_total[5m])) by (service) * 100",
+                "legendFormat": "{{service}}"
+              }
+            ],
+            "gridPos": {"h": 8, "w": 24, "x": 0, "y": 24}
+          }
+        ],
+        "time": {"from": "now-1h", "to": "now"},
+        "refresh": "30s"
+      }
+    }

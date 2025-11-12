@@ -1,11 +1,15 @@
-FROM golang:1.22-alpine AS builder
+FROM golang:1.21-alpine AS builder
+
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download
-COPY main.go .
-RUN CGO_ENABLED=0 go build -o correlator main.go
 
-FROM scratch
-COPY --from=builder /app/correlator /correlator
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -o aiops-correlator main.go
+
+FROM alpine:latest
+RUN apk --no-cache add ca-certificates
+WORKDIR /root/
+COPY --from=builder /app/aiops-correlator .
 EXPOSE 8080
-ENTRYPOINT ["/correlator"]
+CMD ["./aiops-correlator"]

@@ -1,0 +1,33 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-custom-metrics
+  namespace: platform-observability
+data:
+  custom-metrics.yaml: |
+    groups:
+    - name: aiops-platform
+      rules:
+      - record: aiops_mttr_minutes
+        expr: |
+          avg_over_time(
+            rca_remediation_duration_seconds[1h]
+          ) / 60
+          
+      - record: aiops_rca_accuracy
+        expr: |
+          sum(rate(rca_findings_total{confidence>="0.7"}[1h])) / 
+          sum(rate(rca_findings_total[1h]))
+          
+      - record: aiops_autonomous_remediations
+        expr: |
+          sum(rate(remediation_operations_total{type="autonomous"}[1h])) /
+          sum(rate(remediation_operations_total[1h]))
+          
+      - record: aiops_active_incidents
+        expr: |
+          count(rca_findings{status=~"new|investigating|remediating"})
+          
+      - record: aiops_ebpf_events_rate
+        expr: |
+          rate(tetragon_events_total[5m])

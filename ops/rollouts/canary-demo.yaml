@@ -1,49 +1,70 @@
 apiVersion: argoproj.io/v1alpha1
 kind: Rollout
 metadata:
-  name: demo-api
-  namespace: platform-rollouts
+  name: demo-app
+  namespace: default
 spec:
-  replicas: 4
+  replicas: 5
   strategy:
     canary:
       steps:
       - setWeight: 10
-      - pause: { duration: 60 }
-      - setWeight: 25
-      - pause: { duration: 60 }
+      - pause: {duration: 30s}
+      - setWeight: 25  
+      - pause: {duration: 30s}
       - setWeight: 50
-      - pause: { duration: 60 }
+      - pause: {duration: 30s}
+      - setWeight: 100
+      
       analysis:
         templates:
         - templateName: success-rate
+        startingStep: 2
         args:
-        - name: service
-          value: demo-api
-  selector: { matchLabels: { app: demo-api } }
+        - name: service-name
+          value: demo-app
+          
+  selector:
+    matchLabels:
+      app: demo-app
+      
   template:
-    metadata: { labels: { app: demo-api } }
+    metadata:
+      labels:
+        app: demo-app
     spec:
       containers:
-      - name: api
-        image: ghcr.io/your-org/demo-api:latest
-        ports: [ { containerPort: 8080 } ]
+      - name: demo-app
+        image: nginx:latest
+        ports:
+        - containerPort: 80
+        resources:
+          requests:
+            memory: "64Mi"
+            cpu: "50m"
+          limits:
+            memory: "128Mi" 
+            cpu: "100m"
+
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: AnalysisTemplate
 metadata:
   name: success-rate
-  namespace: platform-rollouts
+  namespace: default
 spec:
   args:
-  - name: service
+  - name: service-name
+  
   metrics:
   - name: success-rate
-    interval: 1m
+    interval: 30s
     successCondition: result[0] > 0.95
+    failureLimit: 3
     provider:
       prometheus:
         address: http://prometheus.platform-observability.svc:9090
         query: |
-          sum(rate(http_requests_total{service="{{args.service}}",status=~"2.."}[5m])) /
-          sum(rate(http_requests_total{service="{{args.service}}"}[5m]))
+          sum(rate(http_requests_total{service="{{args.service-name}}",status=~"2.."}[1m])) 
+          / 
+          sum(rate(http_requests_total{service="{{args.service-name}}"}[1m]))

@@ -1,0 +1,40 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-observability
+  namespace: platform-observability
+spec:
+  podSelector: {}
+  ingress:
+  - from:
+    - namespaceSelector: {}
+    ports:
+    - protocol: TCP
+      port: 4317
+    - protocol: TCP
+      port: 4318
+    - protocol: TCP
+      port: 9411
+    - protocol: TCP
+      port: 14250
+    - protocol: TCP
+      port: 14268
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-neo4j-correlator
+  namespace: platform-neo4j
+spec:
+  podSelector:
+    matchLabels:
+      app: neo4j
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: platform-correlator
+    ports:
+    - protocol: TCP
+      port: 7687

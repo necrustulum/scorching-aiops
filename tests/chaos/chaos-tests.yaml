@@ -1,0 +1,79 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: chaos-testing
+
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: latency-injection
+  namespace: chaos-testing
+spec:
+  action: delay
+  mode: one
+  selector:
+    labelSelectors:
+      app: canary-demo
+  delay:
+    latency: "100ms"
+    correlation: "100"
+    jitter: "10ms"
+  duration: "5m"
+  scheduler:
+    cron: "@every 10m"
+
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: pod-kill
+  namespace: chaos-testing
+spec:
+  action: pod-kill
+  mode: one
+  selector:
+    labelSelectors:
+      app: canary-demo
+  duration: "5m"
+  scheduler:
+    cron: "@every 15m"
+
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: IOChaos
+metadata:
+  name: disk-fault
+  namespace: chaos-testing
+spec:
+  action: disk-fault
+  mode: one
+  selector:
+    labelSelectors:
+      app: canary-demo
+  delay: "100ms"
+  errno: 28
+  path: "/var/log/app.log"
+  percent: 50
+  duration: "2m"
+  scheduler:
+    cron: "@every 20m"
+
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: StressChaos
+metadata:
+  name: cpu-stress
+  namespace: chaos-testing
+spec:
+  mode: one
+  selector:
+    labelSelectors:
+      app: canary-demo
+  stressors:
+    cpu:
+      workers: 2
+      load: 80
+  duration: "3m"
+  scheduler:
+    cron: "@every 25m"

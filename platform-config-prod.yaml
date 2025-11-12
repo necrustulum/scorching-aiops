@@ -1,0 +1,36 @@
+cluster:
+  name: aiops-platform-prod
+  domain: aiops.company.com
+  mode: prod
+
+auth:
+  admin_user: platform-admin
+  admin_email: platform-team@company.com
+  grafana_password: "{{ .Values.grafana.password }}"
+  argocd_password: "{{ .Values.argocd.password }}"
+  neo4j_password: "{{ .Values.neo4j.password }}"
+
+features:
+  ebpf_tracing: true
+  autonomous_remediation: true
+  rca_correlation: true
+  agent_integration: true
+  chaos_testing: false
+  
+resources:
+  limits:
+    enabled: true
+  storage:
+    persistence: true
+    size: 100Gi
+
+monitoring:
+  retention:
+    metrics: "30d"
+    logs: "7d" 
+    traces: "7d"
+
+security:
+  network_policies: true
+  psp: true
+  audit_logging: true

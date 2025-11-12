@@ -1,0 +1,428 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: remediation-playbooks
+  namespace: default
+data:
+  restart-pod.yaml: |
+    name: "restart-pod"
+    description: "Restart a pod when it's in error state"
+    conditions:
+      - metric: "kube_pod_container_status_restarts_total"
+        operator: ">"
+        value: 3
+        duration: "5m"
+    actions:
+      - type: "kubectl"
+        command: "delete pod {{ .pod_name }} -n {{ .namespace }}"
+        description: "Delete pod to trigger a restart"
+    success_criteria:
+      - metric: "kube_pod_status_ready"
+        operator: "=="
+        value: "1"
+        duration: "2m"
+    rollback:
+      - type: "kubectl"
+        command: "rollout undo deployment/{{ .deployment_name }} -n {{ .namespace }}"
+        description: "Rollback deployment if pod doesn't recover"
+  
+  scale-up.yaml: |
+    name: "scale-up"
+    description: "Scale up a deployment when latency is high"
+    conditions:
+      - metric: "http_request_duration_seconds_bucket{le=\"1.0\"}"
+        operator: ">"
+        value: 0.95
+        duration: "3m"
+    actions:
+      - type: "kubectl"
+        command: "scale deployment {{ .deployment_name }} --replicas={{ .current_replicas + 2 }} -n {{ .namespace }}"
+        description: "Scale up deployment by 2 replicas"
+    success_criteria:
+      - metric: "http_request_duration_seconds_bucket{le=\"0.5\"}"
+        operator: ">"
+        value: 0.8
+        duration: "5m"
+    rollback:
+      - type: "kubectl"
+        command: "scale deployment {{ .deployment_name }} --replicas={{ .original_replicas }} -n {{ .namespace }}"
+        description: "Scale back to original replica count"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: remediation-controller
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: remediation-controller
+  template:
+    metadata:
+      labels:
+        app: remediation-controller
+    spec:
+      serviceAccountName: remediation-controller
+      containers:
+      - name: controller
+        image: python:3.9-slim
+        command: ["python3", "controller.py"]
+        env:
+        - name: PROMETHEUS_URL
+          value: "http://prometheus:9090"
+        - name: NEO4J_URI
+          value: "bolt://neo4j:7687"
+        - name: NEO4J_USER
+          value: "neo4j"
+        - name: NEO4J_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: neo4j-secret
+              key: password
+        volumeMounts:
+        - name: playbooks
+          mountPath: /playbooks
+        - name: code
+          mountPath: /app
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+      volumes:
+      - name: playbooks
+        configMap:
+          name: remediation-playbooks
+      - name: code
+        configMap:
+          name: remediation-code
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: remediation-controller
+  namespace: default
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: remediation-controller
+rules:
+- apiGroups: [""]
+  resources: ["pods", "services", "configmaps"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+- apiGroups: ["apps"]
+  resources: ["deployments", "replicasets"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+- apiGroups: ["argoproj.io"]
+  resources: ["rollouts"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: remediation-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: remediation-controller
+subjects:
+- kind: ServiceAccount
+  name: remediation-controller
+  namespace: default
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: remediation-code
+  namespace: default
+data:
+  controller.py: |
+    import asyncio
+    import json
+    import logging
+    import time
+    import yaml
+    from datetime import datetime, timedelta
+    from typing import Dict, List, Optional
+    import requests
+    from kubernetes import client, config
+    from neo4j import GraphDatabase
+    import threading
+
+    # Configure logging
+    logging.basicConfig(level=logging.INFO)
+    logger = logging.getLogger(__name__)
+
+    class RemediationController:
+        def __init__(self, prometheus_url: str, neo4j_uri: str, neo4j_user: str, neo4j_password: str):
+            self.prometheus_url = prometheus_url
+            self.neo4j_driver = GraphDatabase.driver(neo4j_uri, auth=(neo4j_user, neo4j_password))
+            self.playbooks = {}
+            self.load_playbooks()
+            
+            # Initialize Kubernetes client
+            config.load_incluster_config()
+            self.k8s_apps_v1 = client.AppsV1Api()
+            self.k8s_core_v1 = client.CoreV1Api()
+            self.k8s_argo = client.CustomObjectsApi()
+            
+        def load_playbooks(self):
+            """Load remediation playbooks from ConfigMap"""
+            try:
+                with open('/playbooks/restart-pod.yaml', 'r') as f:
+                    self.playbooks['restart-pod'] = yaml.safe_load(f)
+                with open('/playbooks/scale-up.yaml', 'r') as f:
+                    self.playbooks['scale-up'] = yaml.safe_load(f)
+                logger.info(f"Loaded {len(self.playbooks)} playbooks")
+            except Exception as e:
+                logger.error(f"Error loading playbooks: {e}")
+        
+        def query_prometheus(self, query: str) -> Optional[float]:
+            """Query Prometheus for a metric value"""
+            try:
+                response = requests.get(f"{self.prometheus_url}/api/v1/query", 
+                                     params={'query': query}, timeout=10)
+                if response.status_code == 200:
+                    data = response.json()
+                    if data['data']['result']:
+                        return float(data['data']['result'][0]['value'][1])
+            except Exception as e:
+                logger.error(f"Error querying Prometheus: {e}")
+            return None
+        
+        def check_playbook_conditions(self, playbook: Dict) -> bool:
+            """Check if conditions for a playbook are met"""
+            for condition in playbook.get('conditions', []):
+                metric = condition['metric']
+                operator = condition['operator']
+                value = condition['value']
+                
+                # Query Prometheus for the metric
+                actual_value = self.query_prometheus(metric)
+                if actual_value is None:
+                    continue
+                
+                # Check condition
+                if operator == '>' and actual_value <= value:
+                    return False
+                elif operator == '<' and actual_value >= value:
+                    return False
+                elif operator == '==' and actual_value != value:
+                    return False
+                elif operator == '!=' and actual_value == value:
+                    return False
+            
+            return True
+        
+        def execute_playbook_action(self, playbook: Dict, context: Dict) -> bool:
+            """Execute the actions defined in a playbook"""
+            success = True
+            for action in playbook.get('actions', []):
+                try:
+                    if action['type'] == 'kubectl':
+                        command = action['command'].format(**context)
+                        logger.info(f"Executing kubectl command: {command}")
+                        
+                        # Parse kubectl command and execute using Kubernetes API
+                        if 'delete pod' in command:
+                            parts = command.split()
+                            pod_name = parts[2]
+                            namespace = parts[4] if len(parts) > 4 else 'default'
+                            self.k8s_core_v1.delete_namespaced_pod(name=pod_name, namespace=namespace)
+                            logger.info(f"Deleted pod {pod_name} in namespace {namespace}")
+                        
+                        elif 'scale deployment' in command:
+                            # Parse scale command
+                            parts = command.split()
+                            deployment_name = parts[2]
+                            replicas = int(parts[4].split('=')[1])
+                            namespace = parts[5] if len(parts) > 5 else 'default'
+                            
+                            # Scale deployment
+                            scale = self.k8s_apps_v1.read_namespaced_deployment_scale(
+                                name=deployment_name, namespace=namespace)
+                            scale.spec.replicas = replicas
+                            self.k8s_apps_v1.patch_namespaced_deployment_scale(
+                                name=deployment_name, namespace=namespace, body=scale)
+                            logger.info(f"Scaled deployment {deployment_name} to {replicas} replicas")
+                        
+                        elif 'rollout undo' in command:
+                            parts = command.split()
+                            deployment_name = parts[2]
+                            namespace = parts[3] if len(parts) > 3 else 'default'
+                            
+                            # Rollback deployment
+                            self.k8s_apps_v1.create_namespaced_deployment_rollback(
+                                name=deployment_name, namespace=namespace, body={})
+                            logger.info(f"Rolled back deployment {deployment_name}")
+                
+                except Exception as e:
+                    logger.error(f"Error executing action {action}: {e}")
+                    success = False
+            
+            return success
+        
+        def check_success_criteria(self, playbook: Dict, context: Dict) -> bool:
+            """Check if success criteria for a playbook are met"""
+            for criteria in playbook.get('success_criteria', []):
+                metric = criteria['metric']
+                operator = criteria['operator']
+                value = criteria['value']
+                
+                # Query Prometheus for the metric
+                actual_value = self.query_prometheus(metric)
+                if actual_value is None:
+                    continue
+                
+                # Check criteria
+                if operator == '>' and actual_value <= value:
+                    return False
+                elif operator == '<' and actual_value >= value:
+                    return False
+                elif operator == '==' and actual_value != value:
+                    return False
+                elif operator == '!=' and actual_value == value:
+                    return False
+            
+            return True
+        
+        def execute_rollback(self, playbook: Dict, context: Dict):
+            """Execute rollback actions if remediation failed"""
+            for rollback_action in playbook.get('rollback', []):
+                try:
+                    if rollback_action['type'] == 'kubectl':
+                        command = rollback_action['command'].format(**context)
+                        logger.info(f"Executing rollback: {command}")
+                        
+                        # Similar to execute_playbook_action but for rollback
+                        if 'scale deployment' in command:
+                            parts = command.split()
+                            deployment_name = parts[2]
+                            replicas = int(parts[4].split('=')[1])
+                            namespace = parts[5] if len(parts) > 5 else 'default'
+                            
+                            scale = self.k8s_apps_v1.read_namespaced_deployment_scale(
+                                name=deployment_name, namespace=namespace)
+                            scale.spec.replicas = replicas
+                            self.k8s_apps_v1.patch_namespaced_deployment_scale(
+                                name=deployment_name, namespace=namespace, body=scale)
+                            logger.info(f"Rollback: scaled deployment {deployment_name} to {replicas} replicas")
+                
+                except Exception as e:
+                    logger.error(f"Error executing rollback {rollback_action}: {e}")
+        
+        def process_rca_findings(self):
+            """Process RCA findings and trigger remediations"""
+            with self.neo4j_driver.session() as session:
+                # Get unprocessed RCA findings
+                query = """
+                MATCH (f:RCAFinding)
+                WHERE f.processed IS NULL OR f.processed = false
+                RETURN f
+                ORDER BY f.timestamp ASC
+                LIMIT 10
+                """
+                
+                result = session.run(query)
+                for record in result:
+                    finding = record['f']
+                    finding_type = finding['type']
+                    confidence = finding['confidence']
+                    
+                    logger.info(f"Processing RCA finding: {finding_type} (confidence: {confidence})")
+                    
+                    # Determine which playbook to use based on finding type
+                    playbook_name = None
+                    if finding_type == 'oom_restart_latency':
+                        playbook_name = 'restart-pod'
+                    elif finding_type == 'latency_cascade':
+                        playbook_name = 'scale-up'
+                    
+                    if playbook_name and playbook_name in self.playbooks:
+                        playbook = self.playbooks[playbook_name]
+                        
+                        # Check if conditions are met
+                        if self.check_playbook_conditions(playbook):
+                            logger.info(f"Conditions met for playbook {playbook_name}")
+                            
+                            # Prepare context
+                            context = {
+                                'finding_id': finding.id,
+                                'finding_type': finding_type,
+                                'namespace': 'default',  # In production, get from finding
+                                'deployment_name': 'canary-demo',  # In production, get from finding
+                                'pod_name': 'canary-demo-xxx',  # In production, get from finding
+                                'current_replicas': 3,  # In production, get from deployment
+                                'original_replicas': 3
+                            }
+                            
+                            # Execute actions
+                            success = self.execute_playbook_action(playbook, context)
+                            
+                            if success:
+                                # Wait and check success criteria
+                                time.sleep(30)  # Wait for changes to take effect
+                                
+                                if self.check_success_criteria(playbook, context):
+                                    logger.info(f"Remediation successful for {playbook_name}")
+                                    # Mark finding as processed
+                                    session.run("""
+                                    MATCH (f:RCAFinding)
+                                    WHERE ID(f) = $finding_id
+                                    SET f.processed = true, f.remediation_playbook = $playbook_name,
+                                        f.remediation_success = true, f.remediation_timestamp = datetime()
+                                    """, 
+                                    finding_id=finding.id, 
+                                    playbook_name=playbook_name)
+                                else:
+                                    logger.warning(f"Success criteria not met for {playbook_name}")
+                                    # Execute rollback
+                                    self.execute_rollback(playbook, context)
+                                    # Mark finding as processed with failure
+                                    session.run("""
+                                    MATCH (f:RCAFinding)
+                                    WHERE ID(f) = $finding_id
+                                    SET f.processed = true, f.remediation_playbook = $playbook_name,
+                                        f.remediation_success = false, f.remediation_timestamp = datetime()
+                                    """, 
+                                    finding_id=finding.id, 
+                                    playbook_name=playbook_name)
+                            else:
+                                logger.error(f"Failed to execute actions for {playbook_name}")
+                                # Mark finding as processed with failure
+                                session.run("""
+                                MATCH (f:RCAFinding)
+                                WHERE ID(f) = $finding_id
+                                SET f.processed = true, f.remediation_success = false, 
+                                    f.remediation_timestamp = datetime()
+                                """, 
+                                finding_id=finding.id)
+        
+        def run(self):
+            """Main loop of the remediation controller"""
+            logger.info("Starting remediation controller")
+            while True:
+                try:
+                    self.process_rca_findings()
+                    time.sleep(30)  # Check every 30 seconds
+                except Exception as e:
+                    logger.error(f"Error in remediation controller: {e}")
+                    time.sleep(60)  # Wait longer on error
+
+    # Main execution
+    if __name__ == "__main__":
+        prometheus_url = "http://prometheus:9090"
+        neo4j_uri = "bolt://neo4j:7687"
+        neo4j_user = "neo4j"
+        neo4j_password = "password"  # In production, get from secret
+        
+        controller = RemediationController(prometheus_url, neo4j_uri, neo4j_user, neo4j_password)
+        controller.run()

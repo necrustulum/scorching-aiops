@@ -1,0 +1,145 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: refact-agent
+  namespace: platform-agent
+  labels:
+    app: refact-agent
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: refact-agent
+  template:
+    metadata:
+      labels:
+        app: refact-agent
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8008"
+    spec:
+      serviceAccountName: agent-sa
+      containers:
+      - name: refact-agent
+        image: smallcloudai/refact-agent:latest
+        ports:
+        - containerPort: 8001
+          name: lsp
+        - containerPort: 8008
+          name: metrics
+        env:
+        - name: API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: refact-agent-secrets
+              key: api-key
+        - name: NEO4J_URI
+          value: "bolt://neo4j.platform-neo4j.svc:7687"
+        - name: NEO4J_USER
+          valueFrom:
+            secretKeyRef:
+              name: neo4j-auth
+              key: username
+        - name: NEO4J_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: neo4j-auth
+              key: password
+        - name: CLICKHOUSE_DSN
+          valueFrom:
+            secretKeyRef:
+              name: clickhouse-auth
+              key: dsn
+        - name: ARGOCD_SERVER
+          value: "http://argocd-server.argocd.svc.cluster.local:80"
+        - name: ARGOCD_AUTH_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: argocd-token
+              key: token
+        resources:
+          requests:
+            memory: "1Gi"
+            cpu: "500m"
+          limits:
+            memory: "2Gi"
+            cpu: "1000m"
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 8001
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 8001
+          initialDelaySeconds: 5
+          periodSeconds: 5
+        volumeMounts:
+        - name: agent-config
+          mountPath: /etc/refact-agent
+      volumes:
+      - name: agent-config
+        configMap:
+          name: refact-agent-config
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: refact-agent
+  namespace: platform-agent
+spec:
+  selector:
+    app: refact-agent
+  ports:
+  - name: lsp
+    port: 8001
+    targetPort: 8001
+  - name: metrics
+    port: 8008
+    targetPort: 8008
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: refact-agent-config
+  namespace: platform-agent
+data:
+  config.yaml: |
+    engine:
+      address_url: "http://refact-agent.platform-agent.svc:8001"
+      http_port: 8001
+      lsp_port: 8002
+      logs_stderr: true
+      vecdb: true
+      ast: true
+      workspace_folder: "/workspace"
+    
+    capabilities:
+      providers:
+        - name: "anthropic"
+          config_file: "/etc/refact-agent/providers/anthropic.yaml"
+        - name: "openai" 
+          config_file: "/etc/refact-agent/providers/openai.yaml"
+    
+    mcp_servers:
+      - name: "aiops-mcp"
+        command: "python3"
+        args: ["-m", "mcp.server.aiops"]
+        env:
+          NEO4J_URI: "bolt://neo4j.platform-neo4j.svc:7687"
+          NEO4J_USER: "neo4j"
+          NEO4J_PASSWORD: "password"
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: refact-agent-secrets
+  namespace: platform-agent
+type: Opaque
+stringData:
+  api-key: "your-refact-api-key-here"

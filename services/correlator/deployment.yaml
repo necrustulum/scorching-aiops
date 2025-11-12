@@ -1,0 +1,344 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aiops-correlator
+  namespace: platform-correlator
+  labels:
+    app: aiops-correlator
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: aiops-correlator
+  template:
+    metadata:
+      labels:
+        app: aiops-correlator
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+    spec:
+      serviceAccountName: correlator-sa
+      containers:
+      - name: correlator
+        image: python:3.11-slim
+        workingDir: /app
+        command: ["python", "correlator.py"]
+        ports:
+        - containerPort: 8000
+          name: http
+        - containerPort: 4317
+          name: otlp
+        env:
+        - name: NEO4J_URI
+          value: "bolt://neo4j.platform-neo4j.svc:7687"
+        - name: NEO4J_USER
+          value: "neo4j"
+        - name: NEO4J_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: neo4j-auth
+              key: password
+        - name: CLICKHOUSE_DSN
+          valueFrom:
+            secretKeyRef:
+              name: clickhouse-auth
+              key: dsn
+        - name: OTEL_SERVICE_NAME
+          value: "aiops-correlator"
+        volumeMounts:
+        - name: config
+          mountPath: /app
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "200m"
+          limits:
+            memory: "1Gi"
+            cpu: "500m"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 5
+          periodSeconds: 5
+      volumes:
+      - name: config
+        configMap:
+          name: correlator-code
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aiops-correlator
+  namespace: platform-correlator
+spec:
+  selector:
+    app: aiops-correlator
+  ports:
+  - name: http
+    port: 8000
+    targetPort: 8000
+  - name: otlp
+    port: 4317
+    targetPort: 4317
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: correlator-code
+  namespace: platform-correlator
+data:
+  correlator.py: |
+    import asyncio
+    import json
+    import logging
+    from datetime import datetime, timedelta
+    from typing import Dict, List, Optional
+    from neo4j import GraphDatabase
+    import requests
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor
+    from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+    from opentelemetry.trace import Status, StatusCode
+    import uvicorn
+    from fastapi import FastAPI, HTTPException, BackgroundTasks
+    from pydantic import BaseModel
+    import threading
+    import time
+
+    # Configure logging
+    logging.basicConfig(level=logging.INFO)
+    logger = logging.getLogger(__name__)
+
+    # Initialize OpenTelemetry
+    trace.set_tracer_provider(TracerProvider())
+    tracer = trace.get_tracer(__name__)
+
+    app = FastAPI(title="AIOps Correlator")
+
+    class CorrelationService:
+        def __init__(self, neo4j_uri: str, neo4j_user: str, neo4j_password: str):
+            self.driver = GraphDatabase.driver(neo4j_uri, auth=(neo4j_user, neo4j_password))
+            self.ebpf_events = []
+            self.otel_spans = []
+            self.lock = threading.Lock()
+            
+        def store_ebpf_event(self, event: Dict):
+            """Store eBPF event from Tetragon"""
+            with self.lock:
+                event['timestamp'] = datetime.now().isoformat()
+                event['id'] = f"ebpf_{len(self.ebpf_events)}"
+                self.ebpf_events.append(event)
+                logger.info(f"Stored eBPF event: {event['event_type']}")
+                
+        def store_otel_span(self, span_data: Dict):
+            """Store OTel span data"""
+            with self.lock:
+                span_data['timestamp'] = datetime.now().isoformat()
+                span_data['id'] = f"span_{len(self.otel_spans)}"
+                self.otel_spans.append(span_data)
+                
+        async def correlate_events(self):
+            """Correlate eBPF events with OTel spans"""
+            with self.driver.session() as session:
+                for ebpf_event in self.ebpf_events[-100:]:  # Last 100 events
+                    for span in self.otel_spans[-1000:]:   # Last 1000 spans
+                        if self._should_correlate(ebpf_event, span):
+                            correlation = {
+                                'ebpf_event': ebpf_event,
+                                'otel_span': span,
+                                'confidence': self._calculate_confidence(ebpf_event, span),
+                                'timestamp': datetime.now().isoformat()
+                            }
+                            
+                            # Store correlation in Neo4j
+                            self._store_correlation_in_neo4j(session, correlation)
+                            
+        def _should_correlate(self, ebpf_event: Dict, span: Dict) -> bool:
+            """Determine if events should be correlated"""
+            event_time = datetime.fromisoformat(ebpf_event['timestamp'])
+            span_time = datetime.fromisoformat(span['timestamp'])
+            
+            # Time window: 2 seconds
+            time_diff = abs((event_time - span_time).total_seconds())
+            if time_diff > 2:
+                return False
+                
+            # Container/Pod matching
+            event_pod = ebpf_event.get('k8s', {}).get('pod', {}).get('name', '')
+            span_pod = span.get('attributes', {}).get('k8s.pod.name', '')
+            
+            if event_pod and span_pod and event_pod == span_pod:
+                return True
+                
+            # Process matching
+            event_process = ebpf_event.get('process', {}).get('executable', '')
+            span_process = span.get('attributes', {}).get('process.executable', '')
+            
+            return event_process and span_process and event_process in span_process
+            
+        def _calculate_confidence(self, ebpf_event: Dict, span: Dict) -> float:
+            """Calculate correlation confidence score"""
+            confidence = 0.0
+            
+            # Time proximity (max 2 seconds)
+            event_time = datetime.fromisoformat(ebpf_event['timestamp'])
+            span_time = datetime.fromisoformat(span['timestamp'])
+            time_diff = abs((event_time - span_time).total_seconds())
+            confidence += max(0, 1 - time_diff / 2) * 0.4
+            
+            # Pod name match
+            event_pod = ebpf_event.get('k8s', {}).get('pod', {}).get('name', '')
+            span_pod = span.get('attributes', {}).get('k8s.pod.name', '')
+            if event_pod and span_pod and event_pod == span_pod:
+                confidence += 0.4
+                
+            # Process match
+            event_process = ebpf_event.get('process', {}).get('executable', '')
+            span_process = span.get('attributes', {}).get('process.executable', '')
+            if event_process and span_process and event_process in span_process:
+                confidence += 0.2
+                
+            return min(confidence, 1.0)
+            
+        def _store_correlation_in_neo4j(self, session, correlation: Dict):
+            """Store correlation in Neo4j graph"""
+            query = """
+            MERGE (s:Service {name: $service_name})
+            MERGE (p:Pod {name: $pod_name})
+            MERGE (e:EBPFEvent {id: $event_id, type: $event_type, timestamp: $timestamp})
+            MERGE (span:OTelSpan {span_id: $span_id, trace_id: $trace_id})
+            MERGE (e)-[r:CORRELATES_WITH {confidence: $confidence}]->(span)
+            MERGE (s)-[r2:HAS_POD]->(p)
+            MERGE (p)-[r3:GENERATED]->(e)
+            SET e.details = $event_details,
+                span.details = $span_details,
+                r.timestamp = $correlation_time
+            """
+            
+            params = {
+                'service_name': correlation['otel_span'].get('service_name', 'unknown'),
+                'pod_name': correlation['ebpf_event'].get('k8s', {}).get('pod', {}).get('name', 'unknown'),
+                'event_id': correlation['ebpf_event']['id'],
+                'event_type': correlation['ebpf_event'].get('event_type', 'unknown'),
+                'timestamp': correlation['ebpf_event']['timestamp'],
+                'span_id': correlation['otel_span'].get('span_id', 'unknown'),
+                'trace_id': correlation['otel_span'].get('trace_id', 'unknown'),
+                'confidence': correlation['confidence'],
+                'event_details': json.dumps(correlation['ebpf_event']),
+                'span_details': json.dumps(correlation['otel_span']),
+                'correlation_time': correlation['timestamp']
+            }
+            
+            session.run(query, params)
+            
+        async def detect_anomalies(self):
+            """Detect anomalies and create RCA findings"""
+            with self.driver.session() as session:
+                # Detect latency cascade
+                query = """
+                MATCH (db:Service {name: $db_service})
+                MATCH (api:Service)-[dep1:DEPENDS_ON]->(db)
+                MATCH (frontend:Service)-[dep2:DEPENDS_ON]->(api)
+                WHERE db.p99_latency > $db_threshold 
+                  AND api.p99_latency > $api_threshold
+                  AND frontend.error_rate > $frontend_threshold
+                CREATE (rca:RCAFinding {
+                    id: randomUUID(),
+                    type: 'latency_cascade',
+                    confidence: 0.85,
+                    timestamp: datetime(),
+                    description: 'Database latency causing API timeouts and frontend errors',
+                    severity: 'high',
+                    status: 'new'
+                })
+                CREATE (rca)-[c1:ROOT_CAUSE]->(db)
+                CREATE (rca)-[c2:AFFECTS]->(api)
+                CREATE (rca)-[c3:AFFECTS]->(frontend)
+                RETURN rca
+                """
+                
+                session.run(query, {
+                    'db_service': 'postgresql',
+                    'db_threshold': 1000,
+                    'api_threshold': 2000,
+                    'frontend_threshold': 0.05
+                })
+
+    # Initialize correlation service
+    correlator = CorrelationService(
+        neo4j_uri=os.getenv('NEO4J_URI', 'bolt://neo4j:7687'),
+        neo4j_user=os.getenv('NEO4J_USER', 'neo4j'),
+        neo4j_password=os.getenv('NEO4J_PASSWORD', 'password')
+    )
+
+    @app.on_event("startup")
+    async def startup_event():
+        asyncio.create_task(background_correlation())
+
+    async def background_correlation():
+        while True:
+            try:
+                await correlator.correlate_events()
+                await correlator.detect_anomalies()
+                await asyncio.sleep(10)  # Run every 10 seconds
+            except Exception as e:
+                logger.error(f"Background correlation error: {e}")
+                await asyncio.sleep(30)
+
+    @app.post("/v1/ebpf-event")
+    async def receive_ebpf_event(event: dict):
+        """Receive eBPF events from Tetragon"""
+        try:
+            correlator.store_ebpf_event(event)
+            return {"status": "received"}
+        except Exception as e:
+            logger.error(f"Error processing eBPF event: {e}")
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.post("/v1/otel-span")
+    async def receive_otel_span(span: dict):
+        """Receive OTel spans"""
+        try:
+            correlator.store_otel_span(span)
+            return {"status": "received"}
+        except Exception as e:
+            logger.error(f"Error processing OTel span: {e}")
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.get("/health")
+    async def health():
+        return {"status": "healthy"}
+
+    @app.get("/v1/correlations")
+    async def get_correlations(limit: int = 50):
+        """Get recent correlations"""
+        with correlator.driver.session() as session:
+            result = session.run("""
+            MATCH (e:EBPFEvent)-[r:CORRELATES_WITH]->(s:OTelSpan)
+            RETURN e, r, s
+            ORDER BY r.timestamp DESC
+            LIMIT $limit
+            """, limit=limit)
+            
+            correlations = []
+            for record in result:
+                correlations.append({
+                    'ebpf_event': record['e'],
+                    'otel_span': record['s'],
+                    'confidence': record['r']['confidence'],
+                    'timestamp': record['r']['timestamp']
+                })
+                
+            return correlations
+
+    if __name__ == "__main__":
+        uvicorn.run(app, host="0.0.0.0", port=8000)

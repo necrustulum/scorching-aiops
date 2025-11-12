@@ -1,0 +1,76 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: canary-remediation
+  namespace: platform-remediation
+spec:
+  replicas: 3
+  strategy:
+    canary:
+      steps:
+      - setWeight: 25
+      - pause: {duration: 30s}
+      - setWeight: 50
+      - pause: {duration: 30s}
+      - setWeight: 75
+      - pause: {duration: 30s}
+      - setWeight: 100
+      
+      analysis:
+        templates:
+        - templateName: remediation-success-rate
+        startingStep: 2
+        args:
+        - name: service-name
+          value: remediation-controller
+          
+  selector:
+    matchLabels:
+      app: remediation-controller
+  template:
+    metadata:
+      labels:
+        app: remediation-controller
+    spec:
+      containers:
+      - name: remediation-controller
+        image: remediation-controller:latest
+        ports:
+        - containerPort: 8000
+        envFrom:
+        - configMapRef:
+            name: remediation-config
+        - secretRef:
+            name: remediation-secrets
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "200m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: remediation-success-rate
+  namespace: platform-remediation
+spec:
+  args:
+  - name: service-name
+  metrics:
+  - name: success-rate
+    interval: 30s
+    count: 3
+    successCondition: result[0] > 0.95
+    failureLimit: 1
+    provider:
+      prometheus:
+        address: http://prometheus.platform-observability.svc:9090
+        query: |
+          rate(
+            remediation_operations_total{outcome="success",service="{{args.service-name}}"}[5m]
+          ) / rate(
+            remediation_operations_total{service="{{args.service-name}}"}[5m]
+          )

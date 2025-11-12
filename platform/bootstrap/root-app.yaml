@@ -1,37 +1,14 @@
 ﻿apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
-  name: root
+  name: platform-root
   namespace: argocd
-  finalizers:
-  - resources-finalizer.argocd.argoproj.io
 spec:
   project: default
   source:
-    repoURL: git@gitflic.ru:necrustulum/refact-agent.git
-    targetRevision: main
+    repoURL: https://github.com/your-org/aiops-platform.git
+    targetRevision: HEAD
     path: platform/bootstrap
-  destination:
-    server: https://kubernetes.default.svc
-    namespace: argocd
-  syncPolicy:
-    automated:
-      prune: true
-      selfHeal: true
-    syncOptions:
-    - CreateNamespace=true
----
-apiVersion: argoproj.io/v1alpha1
-kind: Application
-metadata:
-  name: apps
-  namespace: argocd
-spec:
-  project: default
-  source:
-    repoURL: git@gitflic.ru:necrustulum/refact-agent.git
-    targetRevision: main
-    path: apps
   destination:
     server: https://kubernetes.default.svc
     namespace: argocd

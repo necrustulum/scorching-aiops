@@ -1,14 +1,101 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: clickhouse
+  namespace: platform-clickhouse
+spec:
+  serviceName: clickhouse
+  replicas: 1
+  selector:
+    matchLabels:
+      app: clickhouse
+  template:
+    metadata:
+      labels:
+        app: clickhouse
+    spec:
+      containers:
+      - name: clickhouse
+        image: clickhouse/clickhouse-server:24.3
+        ports:
+        - containerPort: 8123
+          name: http
+        - containerPort: 9000
+          name: native
+        env:
+        - name: CLICKHOUSE_DB
+          value: otel
+        - name: CLICKHOUSE_USER
+          value: default
+        - name: CLICKHOUSE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: clickhouse-auth
+              key: password
+        volumeMounts:
+        - name: data
+          mountPath: /var/lib/clickhouse
+        - name: config
+          mountPath: /etc/clickhouse-server/config.d
+        resources:
+          requests:
+            cpu: 200m
+            memory: 512Mi
+          limits:
+            cpu: 1000m
+            memory: 2Gi
+        livenessProbe:
+          tcpSocket:
+            port: 9000
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          tcpSocket:
+            port: 9000
+          initialDelaySeconds: 5
+          periodSeconds: 5
+      volumes:
+      - name: config
+        configMap:
+          name: clickhouse-config
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      resources:
+        requests:
+          storage: 20Gi
+
+---
 apiVersion: v1
 kind: Service
 metadata:
   name: clickhouse
   namespace: platform-clickhouse
-  labels: { app: clickhouse }
 spec:
-  selector: { app: clickhouse }
+  selector:
+    app: clickhouse
   ports:
-  - { name: http, port: 8123, targetPort: 8123 }
-  - { name: native, port: 9000, targetPort: 9000 }
+  - name: http
+    port: 8123
+    targetPort: 8123
+  - name: native
+    port: 9000
+    targetPort: 9000
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: clickhouse-auth
+  namespace: platform-clickhouse
+type: Opaque
+stringData:
+  username: default
+  password: clickhouse_password
+  dsn: "tcp://default:clickhouse_password@clickhouse.platform-clickhouse.svc:9000?database=otel"
+
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -18,127 +105,33 @@ metadata:
 data:
   config.xml: |
     <clickhouse>
-      <logger><level>information</level></logger>
-      <prometheus><endpoint>/metrics</endpoint><port>9363</port></prometheus>
+      <logger>
+        <level>information</level>
+        <console>true</console>
+      </logger>
+      <listen_host>0.0.0.0</listen_host>
     </clickhouse>
-  init-otel-schema.sql: |
+  init.sql: |
     CREATE DATABASE IF NOT EXISTS otel;
-    CREATE TABLE IF NOT EXISTS otel.otel_traces (
-      Timestamp DateTime64(9, 'UTC'),
-      TraceId String,
-      SpanId String,
-      ParentSpanId String,
-      ServiceName LowCardinality(String),
-      OperationName LowCardinality(String),
-      Duration Int64,
-      StatusCode LowCardinality(String),
-      StatusMessage String,
-      ResourceAttributes Map(LowCardinality(String), String),
-      SpanAttributes Map(LowCardinality(String), String),
-      INDEX idx_trace_id TraceId TYPE tokenbf_v1(65536, 3, 0) GRANULARITY 1
+    
+    CREATE TABLE IF NOT EXISTS otel.metrics (
+      timestamp DateTime64(9),
+      service_name LowCardinality(String),
+      metric_name LowCardinality(String),
+      value Float64,
+      labels Map(LowCardinality(String), String)
     ) ENGINE = MergeTree()
-    ORDER BY (ServiceName, Timestamp, TraceId)
-    TTL Timestamp + INTERVAL 7 DAY
-    SETTINGS index_granularity = 8192;
-
-    CREATE TABLE IF NOT EXISTS otel.otel_metrics (
-      Timestamp DateTime64(9, 'UTC'),
-      ServiceName LowCardinality(String),
-      MetricName LowCardinality(String),
-      MetricType LowCardinality(String),
-      Value Float64,
-      Attributes Map(LowCardinality(String), String)
+    PARTITION BY toYYYYMM(timestamp)
+    ORDER BY (service_name, metric_name, timestamp);
+    
+    CREATE TABLE IF NOT EXISTS otel.incidents (
+      id String,
+      type String,
+      severity String,
+      status String,
+      confidence Float64,
+      timestamp DateTime64(9),
+      resolved_at DateTime64(9) NULL,
+      description String
     ) ENGINE = MergeTree()
-    ORDER BY (ServiceName, MetricName, Timestamp)
-    TTL Timestamp + INTERVAL 7 DAY;
-
-    CREATE TABLE IF NOT EXISTS otel.otel_logs (
-      Timestamp DateTime64(9, 'UTC'),
-      ServiceName LowCardinality(String),
-      SeverityText LowCardinality(String),
-      Body String,
-      ResourceAttributes Map(LowCardinality(String), String),
-      LogAttributes Map(LowCardinality(String), String)
-    ) ENGINE = MergeTree()
-    ORDER BY (ServiceName, Timestamp)
-    TTL Timestamp + INTERVAL 3 DAY;
----
-apiVersion: apps/v1
-kind: StatefulSet
-metadata:
-  name: clickhouse
-  namespace: platform-clickhouse
-spec:
-  serviceName: clickhouse
-  replicas: 1
-  podManagementPolicy: OrderedReady
-  selector:
-    matchLabels: { app: clickhouse }
-  template:
-    metadata: { labels: { app: clickhouse } }
-    spec:
-      securityContext:
-        fsGroup: 101
-        runAsNonRoot: true
-        runAsUser: 101
-      initContainers:
-      - name: init-otel-schema
-        image: clickhouse/clickhouse-server:24.3
-        command:
-        - /bin/bash
-        - -c
-        - |
-          until clickhouse-client --host 127.0.0.1 --user default --password clickhouse_password --query "SELECT 1"; do sleep 2; done
-          clickhouse-client --host 127.0.0.1 --user default --password clickhouse_password < /etc/clickhouse-server/init.d/init-otel-schema.sql
-        env:
-        - name: CLICKHOUSE_PASSWORD
-          valueFrom: { secretKeyRef: { name: clickhouse-auth, key: password } }
-        volumeMounts:
-        - { name: config, mountPath: /etc/clickhouse-server/init.d }
-      containers:
-      - name: clickhouse
-        image: clickhouse/clickhouse-server:24.3
-        ports:
-        - { containerPort: 8123 }
-        - { containerPort: 9000 }
-        env:
-        - name: CLICKHOUSE_DB
-          value: otel
-        - name: CLICKHOUSE_USER
-          valueFrom: { secretKeyRef: { name: clickhouse-auth, key: username } }
-        - name: CLICKHOUSE_PASSWORD
-          valueFrom: { secretKeyRef: { name: clickhouse-auth, key: password } }
-        volumeMounts:
-        - { name: data, mountPath: /var/lib/clickhouse }
-        - { name: config, mountPath: /etc/clickhouse-server/config.d }
-        readinessProbe:
-          exec: { command: [ 'clickhouse-client', '--query', 'SELECT 1' ] }
-          initialDelaySeconds: 10
-          periodSeconds: 5
-        livenessProbe:
-          exec: { command: [ 'clickhouse-client', '--query', 'SELECT 1' ] }
-          initialDelaySeconds: 30
-          periodSeconds: 10
-        resources:
-          requests: { cpu: '200m', memory: '512Mi' }
-          limits:   { cpu: '1000m', memory: '2Gi' }
-      volumes:
-      - name: config
-        configMap: { name: clickhouse-config }
-  volumeClaimTemplates:
-  - metadata: { name: data }
-    spec:
-      accessModes: ['ReadWriteOnce']
-      resources: { requests: { storage: 20Gi } }
----
-apiVersion: monitoring.coreos.com/v1
-kind: ServiceMonitor
-metadata:
-  name: clickhouse-metrics
-  namespace: platform-clickhouse
-spec:
-  selector: { matchLabels: { app: clickhouse } }
-  endpoints:
-  - port: http
-    path: /metrics
-    interval: 30s
+    ORDER BY (timestamp, id);

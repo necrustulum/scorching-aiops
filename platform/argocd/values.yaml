@@ -1,0 +1,13 @@
+applicationSet:
+  enabled: true
+server:
+  extraArgs: ["--insecure"]
+configs:
+  cm:
+    application.instanceLabelKey: argocd.argoproj.io/instance
+  rbac:
+    policy.default: role:readonly
+controller:
+  metrics: { enabled: true }
+repoServer:
+  metrics: { enabled: true }
