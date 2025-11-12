@@ -7,35 +7,54 @@ spec:
   generators:
   - list:
       elements:
+      - name: bootstrap
+        path: apps/bootstrap
+        project: platform-production
       - name: observability
         path: apps/observability
+        project: platform-production
       - name: clickhouse
         path: apps/clickhouse
+        project: platform-production
       - name: tetragon
         path: apps/tetragon
+        project: platform-production
       - name: tetragon-policy
         path: apps/tetragon-policy
+        project: platform-production
       - name: neo4j
         path: apps/neo4j
+        project: platform-production
       - name: aiops-correlator
         path: services/aiops-correlator/k8s
+        project: platform-production
       - name: remediation-controller
         path: services/remediation-controller/k8s
+        project: platform-production
       - name: agent-server
         path: apps/agent-server
+        project: platform-production
       - name: webui-backend
         path: apps/webui/backend
+        project: platform-production
       - name: webui-frontend
         path: apps/webui/frontend
+        project: platform-production
+
   template:
     metadata:
       name: platform-{{name}}
+      annotations:
+        argocd.argoproj.io/sync-wave: "{{syncWave}}"
     spec:
-      project: default
+      project: {{project}}
       source:
         repoURL: REPO_URL_PLACEHOLDER
         targetRevision: HEAD
         path: '{{path}}'
+        helm:
+          valueFiles:
+          - ../../../platform-config-prod.yaml
       destination:
         server: 'https://kubernetes.default.svc'
         namespace: 'platform-{{name}}'
@@ -43,5 +62,9 @@ spec:
         automated:
           prune: true
           selfHeal: true
+          allowEmpty: false
         syncOptions:
         - CreateNamespace=true
+        - ApplyOutOfSyncOnly=true
+        - PrunePropagationPolicy=foreground
+        - PruneLast=true

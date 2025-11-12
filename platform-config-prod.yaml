@@ -1,36 +1,141 @@
-cluster:
-  name: aiops-platform-prod
-  domain: aiops.company.com
-  mode: prod
-
-auth:
-  admin_user: platform-admin
-  admin_email: platform-team@company.com
-  grafana_password: "{{ .Values.grafana.password }}"
-  argocd_password: "{{ .Values.argocd.password }}"
-  neo4j_password: "{{ .Values.neo4j.password }}"
-
-features:
-  ebpf_tracing: true
-  autonomous_remediation: true
-  rca_correlation: true
-  agent_integration: true
-  chaos_testing: false
-  
-resources:
-  limits:
-    enabled: true
-  storage:
-    persistence: true
-    size: 100Gi
-
-monitoring:
-  retention:
-    metrics: "30d"
-    logs: "7d" 
-    traces: "7d"
-
-security:
-  network_policies: true
-  psp: true
-  audit_logging: true
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: platform-config
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: platform-config
+    app.kubernetes.io/part-of: aiops-platform
+data:
+  values.yaml: |
+    cluster:
+      name: aiops-platform-prod
+      domain: aiops.company.com
+      mode: prod
+      storageClass: fast-ssd
+    
+    ingress:
+      className: nginx
+      tls:
+        enabled: true
+        secretName: platform-tls-secret
+    
+    argocd:
+      enabled: true
+      namespace: argocd
+      ingress:
+        enabled: true
+        host: argocd.aiops.company.com
+    
+    grafana:
+      enabled: true
+      namespace: platform-observability
+      admin:
+        existingSecret: grafana-admin-secret
+        secretKey: admin-password
+      ingress:
+        enabled: true
+        host: grafana.aiops.company.com
+    
+    neo4j:
+      enabled: true
+      namespace: platform-neo4j
+      auth:
+        existingSecret: neo4j-auth-secret
+      resources:
+        requests:
+          memory: 4Gi
+          cpu: 1000m
+        limits:
+          memory: 8Gi
+          cpu: 2000m
+      storage:
+        size: 100Gi
+        class: fast-ssd
+    
+    clickhouse:
+      enabled: true
+      namespace: platform-clickhouse
+      auth:
+        existingSecret: clickhouse-auth-secret
+      resources:
+        requests:
+          memory: 2Gi
+          cpu: 500m
+        limits:
+          memory: 8Gi
+          cpu: 2000m
+      storage:
+        size: 200Gi
+        class: fast-ssd
+    
+    tetragon:
+      enabled: true
+      namespace: platform-tetragon
+      resources:
+        requests:
+          memory: 256Mi
+          cpu: 100m
+        limits:
+          memory: 1Gi
+          cpu: 500m
+    
+    agent:
+      enabled: true
+      namespace: platform-agent
+      apiKey:
+        existingSecret: refact-agent-secrets
+        secretKey: api-key
+      resources:
+        requests:
+          memory: 1Gi
+          cpu: 500m
+        limits:
+          memory: 2Gi
+          cpu: 1000m
+    
+    webui:
+      enabled: true
+      namespace: platform-webui
+      backend:
+        replicaCount: 3
+        resources:
+          requests:
+            memory: 512Mi
+            cpu: 250m
+          limits:
+            memory: 1Gi
+            cpu: 500m
+      frontend:
+        replicaCount: 2
+        resources:
+          requests:
+            memory: 256Mi
+            cpu: 100m
+          limits:
+            memory: 512Mi
+            cpu: 250m
+    
+    monitoring:
+      retention:
+        metrics: "30d"
+        logs: "15d"
+        traces: "15d"
+      backup:
+        enabled: true
+        schedule: "0 2 * * *"
+        retention: "7d"
+    
+    security:
+      networkPolicies: true
+      podSecurityPolicy: true
+      auditLogging: true
+      backupEncryption: true
+    
+    features:
+      ebpf_tracing: true
+      autonomous_remediation: true
+      rca_correlation: true
+      agent_integration: true
+      chaos_testing: false
+      backup_enabled: true

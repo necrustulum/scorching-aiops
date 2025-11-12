@@ -33,3 +33,17 @@ package-lock.json
 # Секреты (используйте SealedSecrets)
 secrets.yaml
 secrets.unsealed.yaml
+
+# Secrets
+.secrets/
+*.env
+*-secret.yaml
+sealed-secrets/
+
+# Temporary files
+*.tmp
+*.bak
+
+# Local development
+.local/
+.devcontainer/
