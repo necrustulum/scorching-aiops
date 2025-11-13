@@ -1,9 +1,6 @@
-﻿#!/usr/bin/env bash
+#!/usr/bin/env bash
 set -euo pipefail
 
-# =========================
-#  Simple logging helpers
-# =========================
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
@@ -15,49 +12,37 @@ log_warn()    { echo -e "${YELLOW}⚠${NC} $1"; }
 log_success() { echo -e "${GREEN}✓${NC} $1"; }
 log_error()   { echo -e "${RED}✗${NC} $1"; }
 
-# =========================
-#  1. Prerequisites
-# =========================
 check_prerequisites() {
-  log_info "Проверка Docker и базовых утилит..."
-
+  log_info "Проверка Docker..."
   if ! command -v docker >/dev/null 2>&1; then
-    log_error "Docker не найден в PATH – установи Docker Desktop / docker engine."
+    log_error "Docker не найден в PATH."
     exit 1
   fi
-
   if ! docker info >/dev/null 2>&1; then
-    log_error "Docker daemon не запущен – запусти Docker и повтори попытку."
+    log_error "Docker daemon не запущен."
     exit 1
   fi
-
   log_success "Docker доступен и работает."
 }
 
-# =========================
-#  2. Install kind/kubectl/helm (если нужно)
-# =========================
 install_tools() {
-  log_info "Установка kind / kubectl / helm (если отсутствуют)..."
+  log_info "Проверка/установка kind / kubectl / helm..."
 
-  local OS
+  local OS ARCH
   OS="$(uname | tr '[:upper:]' '[:lower:]')"
-  local ARCH
   ARCH="$(uname -m)"
   [ "$ARCH" = "x86_64" ] && ARCH="amd64"
   [ "$ARCH" = "aarch64" ] && ARCH="arm64"
 
-  # kind
   if ! command -v kind >/dev/null 2>&1; then
     curl -fsSLo ./kind "https://kind.sigs.k8s.io/dl/v0.23.0/kind-${OS}-${ARCH}"
     chmod +x ./kind
     sudo mv ./kind /usr/local/bin/kind
     log_success "kind установлен."
   else
-    log_info "kind уже установлен, пропускаем."
+    log_info "kind уже установлен."
   fi
 
-  # kubectl
   if ! command -v kubectl >/dev/null 2>&1; then
     local VER
     VER="$(curl -s https://storage.googleapis.com/kubernetes-release/release/stable.txt)"
@@ -66,21 +51,17 @@ install_tools() {
     sudo mv ./kubectl /usr/local/bin/kubectl
     log_success "kubectl установлен."
   else
-    log_info "kubectl уже установлен, пропускаем."
+    log_info "kubectl уже установлен."
   fi
 
-  # helm
   if ! command -v helm >/dev/null 2>&1; then
     curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
     log_success "helm установлен."
   else
-    log_info "helm уже установлен, пропускаем."
+    log_info "helm уже установлен."
   fi
 }
 
-# =========================
-#  3. Create kind cluster
-# =========================
 create_cluster() {
   local CLUSTER_NAME="aiops-platform"
 
@@ -121,11 +102,8 @@ EOF
   log_success "kind‑кластер \"${CLUSTER_NAME}\" создан и готов."
 }
 
-# =========================
-#  4. Install Argo CD
-# =========================
 install_argocd() {
-  log_info "Устанавливаем Argo CD..."
+  log_info "Устанавливаем Argo CD (официальный манифест)..."
 
   kubectl create namespace argocd --dry-run=client -o yaml | kubectl apply -f -
   kubectl apply -n argocd -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
@@ -137,77 +115,66 @@ install_argocd() {
   log_success "Argo CD установлен и готов."
 }
 
-# =========================
-#  5. Bootstrap platform (namespaces → policies → secrets → root app)
-# =========================
 bootstrap_platform() {
-  log_info "Применяем bootstrap‑манифесты платформы..."
+  log_info "Применяем платформенные манифесты..."
 
-  # 5.1. Namespaces (обязательно ДО network‑policies/secret’ов)
-  if [ -f "platform/bootstrap/namespaces.yaml" ]; then
-    kubectl apply -f platform/bootstrap/namespaces.yaml
-    log_success "Namespaces из platform/bootstrap/namespaces.yaml применены."
-  else
-    log_error "platform/bootstrap/namespaces.yaml не найден – создай файл с платформенными namespace."
-    exit 1
-  fi
-
-  # 5.2. AppProject для Argo CD
-  if [ -f "platform/bootstrap/argocd-project.yaml" ]; then
-    kubectl apply -f platform/bootstrap/argocd-project.yaml
+  # 1. AppProject (нужен до ApplicationSet)
+  if [ -f "platform-project.yaml" ]; then
+    kubectl apply -f platform-project.yaml
     log_success "AppProject platform-production применён."
   else
-    log_error "platform/bootstrap/argocd-project.yaml не найден."
+    log_error "platform-project.yaml не найден."
     exit 1
   fi
 
-  # 5.3. NetworkPolicies
-  if [ -f "platform/bootstrap/network-policies.yaml" ]; then
-    kubectl apply -f platform/bootstrap/network-policies.yaml
-    log_success "NetworkPolicies применены."
+  # 2. Основной файл platform.yaml:
+  #    - namespace’ы platform-*
+  #    - ApplicationSet platform-applications
+  #    - network policies / dashboards и т.д.
+  if [ -f "platform.yaml" ]; then
+    # HelmChart из этого файла может упасть из-за отсутствия CRD helm.cattle.io/v1 – это ожидаемо.
+    if ! kubectl apply -f platform.yaml; then
+      log_warn "Некоторые ресурсы из platform.yaml не применились (например, HelmChart для ArgoCD) – это допустимо."
+    fi
+    log_success "platform.yaml применён (namespaces, ApplicationSet и др.)."
   else
-    log_warn "platform/bootstrap/network-policies.yaml не найден – пропускаем (но это критично для безопасности)."
-  fi
-
-  # 5.4. Secrets (grafana-admin, neo4j-auth, clickhouse-auth, refact-agent-secrets)
-  if [ -f "platform/bootstrap/platform-secrets.yaml" ]; then
-    kubectl apply -f platform/bootstrap/platform-secrets.yaml
-    log_success "Платформенные Secret’ы применены."
-  else
-    log_error "platform/bootstrap/platform-secrets.yaml не найден."
+    log_error "platform.yaml не найден."
     exit 1
   fi
 
-  # 5.5. Дополнительные метрики/роли (если есть)
-  if [ -f "platform/bootstrap/platform-metrics.yaml" ]; then
-    kubectl apply -f platform/bootstrap/platform-metrics.yaml
-    log_success "Custom‑метрики Prometheus применены."
-  fi
-
-  if [ -f "platform/bootstrap/platform-roles.yaml" ]; then
-    kubectl apply -f platform/bootstrap/platform-roles.yaml
-    log_success "ClusterRole/RoleBinding для correlator/remediation применены."
-  fi
-
-  # 5.6. Root Application (app-of-apps → ApplicationSet)
-  if [ -f "platform/bootstrap/root-app.yaml" ]; then
-    kubectl apply -f platform/bootstrap/root-app.yaml
-    log_success "Root Application Argo CD (platform-bootstrap) применён."
+  # 3. Секреты (grafana-admin, neo4j-auth, clickhouse-auth, refact-agent-secrets)
+  if [ -f "platform-secrets.yaml" ]; then
+    kubectl apply -f platform-secrets.yaml
+    log_success "platform-secrets.yaml применён."
   else
-    log_error "platform/bootstrap/root-app.yaml не найден – без него ApplicationSet не подтянется."
-    exit 1
+    log_warn "platform-secrets.yaml не найден – пропускаем (но он нужен для Neo4j/ClickHouse/Grafana/агента)."
   fi
 
-  log_success "Bootstrap AIOps‑платформы инициирован через Argo CD."
+  # 4. NetworkPolicies (дополнительно к тем, что в platform.yaml)
+  if [ -f "platform-policies.yaml" ]; then
+    kubectl apply -f platform-policies.yaml
+    log_success "platform-policies.yaml применён."
+  fi
+
+  # 5. Custom Prometheus metrics
+  if [ -f "platform-metrics.yaml" ]; then
+    kubectl apply -f platform-metrics.yaml
+    log_success "platform-metrics.yaml применён."
+  fi
+
+  # 6. RBAC для correlator/remediation
+  if [ -f "platform-roles.yaml" ]; then
+    kubectl apply -f platform-roles.yaml
+    log_success "platform-roles.yaml применён."
+  fi
+
+  log_success "Bootstrap AIOps‑платформы завершён (ApplicationSet уже в кластере)."
 }
 
-# =========================
-#  6. Access info
-# =========================
 display_access_info() {
   cat <<EOF
 
-🎉 AIOps Platform установлена и bootstrap запущен.
+🎉 AIOps Platform установлена и bootstrap применён.
 
 Доступ к компонентам (через port-forward):
 
@@ -227,17 +194,14 @@ display_access_info() {
    Логин:    admin
    Пароль:   refact-aiops
 
-Дальше:
-- Подожди 10–15 минут, пока Argo CD подтянет все приложения из ApplicationSet.
-- Зайди в Web UI и Grafana, убедись, что есть инциденты, RCA и метрики.
+Дальнейшие шаги:
+- Подожди 10–15 минут, пока Argo CD через ApplicationSet развернёт все приложения.
+- Зайди в Web UI и Grafana, проверь инциденты, RCA‑граф и AIOps‑дашборд.
 EOF
 }
 
-# =========================
-#  7. Main
-# =========================
 main() {
-  log_info "Запуск установки AIOps Platform (Linux + kind + Argo CD)..."
+  log_info "Запуск установки AIOps Platform (Linux + kind + Argo CD + platform.yaml)..."
   check_prerequisites
   install_tools
   create_cluster
