@@ -10,7 +10,7 @@ spec:
   source:
     repoURL: https://helm.cilium.io
     chart: tetragon
-    targetRevision: 1.6.0
+    targetRevision: HEAD
     helm:
       parameters:
       - name: crds.installMethod

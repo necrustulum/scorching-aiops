@@ -44,8 +44,39 @@ kubectl wait -n argocd --for=condition=available deployment/argocd-repo-server -
 echo "3. Applying platform configuration..."
 kubectl apply -f apps/bootstrap/
 
-# 4. Waiting for applications to sync...
-echo "4. Waiting for applications to sync..."
+# 4. Check ApplicationSet status
+echo "4. Checking ApplicationSet generation..."
+sleep 10
+
+# Wait for Applications to be generated
+echo "⏳ Waiting for Applications to be generated..."
+TIMEOUT=60
+START_TIME=$(date +%s)
+
+while [ $(($(date +%s) - $START_TIME)) -lt $TIMEOUT ]; do
+  APP_COUNT=$(kubectl get applications -n argocd --no-headers 2>/dev/null | wc -l || echo "0")
+  
+  if [ "$APP_COUNT" -gt 0 ]; then
+    echo "✅ ApplicationSet generated $APP_COUNT applications"
+    break
+  else
+    echo "⏳ No applications generated yet, checking ApplicationSet status..."
+    kubectl describe applicationset platform-root -n argocd || true
+    sleep 5
+  fi
+done
+
+if [ "$APP_COUNT" -eq 0 ]; then
+  echo "❌ ApplicationSet failed to generate applications"
+  echo "ApplicationSet status:"
+  kubectl describe applicationset platform-root -n argocd
+  echo "ArgoCD logs:"
+  kubectl logs -n argocd -l app.kubernetes.io/name=argocd-applicationset-controller --tail=50
+  exit 1
+fi
+
+# 5. Waiting for applications to sync...
+echo "5. Waiting for applications to sync..."
 TIMEOUT=900
 START_TIME=$(date +%s)
 
@@ -54,22 +85,6 @@ while [ $(($(date +%s) - $START_TIME)) -lt $TIMEOUT ]; do
   
   echo "Current status:"
   echo "$SYNC_STATUS"
-  
-  # Check if we can get applications
-  if ! kubectl get applications -n argocd &>/dev/null; then
-    echo "⏳ ArgoCD applications not ready yet..."
-    sleep 10
-    continue
-  fi
-  
-  # Check Tetragon CRD specifically
-  if kubectl get crd tracingpolicies.cilium.io &>/dev/null; then
-    echo "✅ Tetragon CRD installed"
-    CRD_READY=true
-  else
-    echo "⏳ Tetragon CRD not yet available..."
-    CRD_READY=false
-  fi
   
   # Check if all applications are synced
   UNSYNCED_COUNT=$(echo "$SYNC_STATUS" | grep -c "OutOfSync\|Unknown\|Missing" || true)

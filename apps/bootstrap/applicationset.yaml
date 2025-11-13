@@ -67,7 +67,7 @@ spec:
       project: "{{ .project }}"
       source:
         repoURL: "https://gitverse.ru/necrustulum/refact-agent.git"
-        targetRevision: "main"
+        targetRevision: "HEAD"
         path: "{{ .path }}"
       destination:
         server: "https://kubernetes.default.svc"
