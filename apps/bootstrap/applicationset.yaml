@@ -64,8 +64,8 @@ spec:
       project: "{{project}}"
       # ✅ ПРАВИЛЬНО - один источник
       source:
-        repoURL: "https://gitflic.ru/project/necrustulum/refact-agent.git"
-        targetRevision: "kimi-k2"  # Явно указываем ветку
+        repoURL: "https://gitverse.ru/necrustulum/refact-agent.git"
+        targetRevision: "HEAD"  # Явно указываем ветку
         path: "{{path}}"
       destination:
         server: "https://kubernetes.default.svc"

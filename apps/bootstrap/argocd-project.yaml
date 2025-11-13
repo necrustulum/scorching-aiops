@@ -3,75 +3,49 @@ kind: AppProject
 metadata:
   name: platform-production
   namespace: argocd
-  labels:
-    project: platform
 spec:
   description: AIOps Platform Production Project
+
+  # Источники (для тестов можно '*' , затем сузить)
   sourceRepos:
-  - 'https://github.com/smallcloudai/refact.git'
-  - 'git@github.com:smallcloudai/refact.git'
-  - 'https://gitflic.ru/project/necrustulum/refact-agent.git'
-  
+    - 'https://github.com/smallcloudai/refact.git'
+    - 'git@github.com:smallcloudai/refact.git'
+    - 'https://gitflic.ru/project/necrustulum/refact-agent.git'
+    - 'https://gitverse.ru/necrustulum/refact-agent.git'
+
+  # Места развёртывания
   destinations:
-  - namespace: platform-*
-    server: https://kubernetes.default.svc
-  - namespace: argocd
-    server: https://kubernetes.default.svc
-  - namespace: observability
-    server: https://kubernetes.default.svc
-  
+    - namespace: 'platform-*'
+      server: 'https://kubernetes.default.svc'
+    - namespace: 'argocd'
+      server: 'https://kubernetes.default.svc'
+    - namespace: 'observability'
+      server: 'https://kubernetes.default.svc'
+
+  # На время тестов максимально разрешаем кластерные ресурсы
   clusterResourceWhitelist:
-  - group: ''
-    kind: Namespace
-  - group: 'rbac.authorization.k8s.io'
-    kind: ClusterRole
-  - group: 'rbac.authorization.k8s.io'
-    kind: ClusterRoleBinding
-  
+    - group: '*'
+      kind: '*'
+
+  # Простое разрешение всех namespaced-ресурсов
   namespaceResourceWhitelist:
-  - group: '*'
-    kind: '*'
-  
+    - group: '*'
+      kind: '*'
+
+  # Роли проекта (RBAC в рамках проекта)
   roles:
-  - name: platform-admin
-    description: Platform Administrator
-    policies:
-    - p, proj:platform-production:platform-admin, applications, *, platform-production/*, allow
-    - p, proj:platform-production:platform-admin, applications, override, platform-production/*, allow
-    groups:
-    - platform-admins
-  
-  - name: platform-developer
-    description: Platform Developer
-    policies:
-    - p, proj:platform-production:platform-developer, applications, get, platform-production/*, allow
-    - p, proj:platform-production:platform-developer, applications, sync, platform-production/*, allow
-    groups:
-    - platform-developers
+    - name: platform-admin
+      description: Platform Administrator
+      policies:
+        - p, proj:platform-production:platform-admin, applications, *, platform-production/*, allow
+        - p, proj:platform-production:platform-admin, applications, override, platform-production/*, allow
+      groups:
+        - platform-admins
 
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: argocd-platform-admin
-rules:
-- apiGroups: ["argoproj.io"]
-  resources: ["applications", "appprojects"]
-  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-- apiGroups: [""]
-  resources: ["secrets", "configmaps"]
-  verbs: ["get", "list", "watch"]
-
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: argocd-platform-admin-binding
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: argocd-platform-admin
-subjects:
-- kind: Group
-  name: platform-admins
-  apiGroup: rbac.authorization.k8s.io
+    - name: platform-developer
+      description: Platform Developer
+      policies:
+        - p, proj:platform-production:platform-developer, applications, get, platform-production/*, allow
+        - p, proj:platform-production:platform-developer, applications, sync, platform-production/*, allow
+      groups:
+        - platform-developers

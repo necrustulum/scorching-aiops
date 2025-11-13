@@ -6,8 +6,8 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: git@gitflic.ru:necrustulum/refact-agent.git
-    targetRevision: main
+    repoURL: "https://gitverse.ru/necrustulum/refact-agent.git"
+    "HEAD"
     path: apps/tetragon
   destination:
     server: https://kubernetes.default.svc
