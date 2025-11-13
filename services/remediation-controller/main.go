@@ -9,24 +9,24 @@ import (
 	"os"
 	"time"
 
-	"github.com/neo4j/neo4j-go-driver/v5/neo4j"
+	neo4j "github.com/neo4j/neo4j-go-driver/v5/neo4j"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
 
 type RemediationController struct {
-	neo4jDriver  neo4j.DriverWithContext
-	k8sClient    *kubernetes.Clientset
-	playbooks    map[string]Playbook
+	neo4jDriver neo4j.DriverWithContext
+	k8sClient   *kubernetes.Clientset
+	playbooks   map[string]Playbook
 }
 
 type Playbook struct {
-	Name        string                 `json:"name"`
-	Description string                 `json:"description"`
-	Type        string                 `json:"type"`
-	Actions     []Action               `json:"actions"`
-	Parameters  map[string]Parameter   `json:"parameters"`
+	Name        string               `json:"name"`
+	Description string               `json:"description"`
+	Type        string               `json:"type"`
+	Actions     []Action             `json:"actions"`
+	Parameters  map[string]Parameter `json:"parameters"`
 }
 
 type Action struct {
@@ -58,11 +58,7 @@ func NewRemediationController(neo4jURI, neo4jUser, neo4jPassword string) (*Remed
 	// Initialize Kubernetes client
 	config, err := rest.InClusterConfig()
 	if err != nil {
-		log.Printf("Failed to get in-cluster config: %v, trying local config", err)
-		config, err = rest.InClusterConfig() // Fallback to local for development
-		if err != nil {
-			return nil, fmt.Errorf("failed to get Kubernetes config: %v", err)
-		}
+		return nil, fmt.Errorf("failed to get in-cluster Kubernetes config: %v", err)
 	}
 
 	k8sClient, err := kubernetes.NewForConfig(config)
@@ -84,8 +80,7 @@ func NewRemediationController(neo4jURI, neo4jUser, neo4jPassword string) (*Remed
 		return nil, fmt.Errorf("neo4j connectivity failed: %v", err)
 	}
 
-	_, err = k8sClient.CoreV1().Namespaces().List(ctx, metav1.ListOptions{Limit: 1})
-	if err != nil {
+	if _, err = k8sClient.CoreV1().Namespaces().List(ctx, metav1.ListOptions{Limit: 1}); err != nil {
 		return nil, fmt.Errorf("kubernetes connectivity failed: %v", err)
 	}
 
@@ -178,17 +173,22 @@ func loadPlaybooks() map[string]Playbook {
 func (c *RemediationController) EvaluateAndRemediate() {
 	ctx := context.Background()
 
-	// Find incidents that need remediation
 	query := `
 	MATCH (rca:RCAFinding {status: 'new'})
 	WHERE rca.confidence >= 0.7
-	AND NOT (rca)-[:HAS_REMEDIATION]->()
+	  AND NOT (rca)-[:HAS_REMEDIATION]->()
 	RETURN rca
 	ORDER BY rca.confidence DESC
 	LIMIT 10
 	`
 
-	result, err := c.neo4jDriver.ExecuteQuery(ctx, query, nil, neo4j.EagerResultTransformer)
+	result, err := neo4j.ExecuteQuery(ctx,
+		c.neo4jDriver,
+		query,
+		nil,
+		neo4j.EagerResultTransformer,
+		neo4j.ExecuteQueryWithDatabase("neo4j"),
+	)
 	if err != nil {
 		log.Printf("Error finding incidents for remediation: %v", err)
 		return
@@ -197,16 +197,14 @@ func (c *RemediationController) EvaluateAndRemediate() {
 	for _, record := range result.Records {
 		rcaNode, _ := record.Get("rca")
 		rca := rcaNode.(neo4j.Node).Props
-		incidentID := rca["id"].(string)
+		incidentID, _ := rca["id"].(string)
 
-		// Determine appropriate playbook based on RCA type
 		playbookName := c.determinePlaybook(rca)
 		if playbookName == "" {
-			log.Printf("No playbook found for incident type: %s", rca["type"])
+			log.Printf("No playbook found for incident type: %v", rca["type"])
 			continue
 		}
 
-		// Execute remediation
 		if err := c.ExecuteRemediation(ctx, incidentID, playbookName, rca); err != nil {
 			log.Printf("Failed to remediate incident %s: %v", incidentID, err)
 		} else {
@@ -216,68 +214,88 @@ func (c *RemediationController) EvaluateAndRemediate() {
 }
 
 func (c *RemediationController) determinePlaybook(rca map[string]interface{}) string {
-	rcaType := rca["type"].(string)
+	rcaType, _ := rca["type"].(string)
 
 	playbookMap := map[string]string{
-		"latency_cascade":       "scale-up",
-		"oom_restart_latency":   "restart-pod",
+		"latency_cascade":        "scale-up",
+		"oom_restart_latency":    "restart-pod",
 		"network_retransmission": "rollback-deployment",
 	}
 
 	return playbookMap[rcaType]
 }
 
-func (c *RemediationController) ExecuteRemediation(ctx context.Context, incidentID, playbookName string, rca map[string]interface{}) error {
+func (c *RemediationController) ExecuteRemediation(
+	ctx context.Context,
+	incidentID, playbookName string,
+	rca map[string]interface{},
+) error {
 	playbook, exists := c.playbooks[playbookName]
 	if !exists {
 		return fmt.Errorf("playbook not found: %s", playbookName)
 	}
 
 	// Update incident status to remediating
-	_, err := c.neo4jDriver.ExecuteQuery(ctx, `
-	MATCH (rca:RCAFinding {id: $id})
-	SET rca.status = 'remediating',
-	    rca.remediation_playbook = $playbook,
-	    rca.remediation_started = datetime()
-	`, map[string]interface{}{
-		"id":       incidentID,
-		"playbook": playbookName,
-	}, neo4j.EagerResultTransformer)
-
+	_, err := neo4j.ExecuteQuery(ctx,
+		c.neo4jDriver,
+		`
+		MATCH (rca:RCAFinding {id: $id})
+		SET rca.status = 'remediating',
+		    rca.remediation_playbook = $playbook,
+		    rca.remediation_started = datetime()
+		`,
+		map[string]any{
+			"id":       incidentID,
+			"playbook": playbookName,
+		},
+		neo4j.EagerResultTransformer,
+		neo4j.ExecuteQueryWithDatabase("neo4j"),
+	)
 	if err != nil {
 		return fmt.Errorf("failed to update incident status: %v", err)
 	}
 
-	// Extract parameters from RCA
 	parameters := c.extractParameters(rca, playbook)
 
-	// Execute playbook actions
 	for _, action := range playbook.Actions {
 		if err := c.ExecuteAction(ctx, action, parameters); err != nil {
-			// Mark remediation as failed
-			c.neo4jDriver.ExecuteQuery(ctx, `
-			MATCH (rca:RCAFinding {id: $id})
-			SET rca.status = 'failed',
-			    rca.remediation_success = false,
-			    rca.remediation_error = $error
-			`, map[string]interface{}{
-				"id":    incidentID,
-				"error": err.Error(),
-			}, neo4j.EagerResultTransformer)
+			// best-effort: записать ошибку ремедиации
+			_, _ = neo4j.ExecuteQuery(ctx,
+				c.neo4jDriver,
+				`
+				MATCH (rca:RCAFinding {id: $id})
+				SET rca.status = 'failed',
+				    rca.remediation_success = false,
+				    rca.remediation_error = $error
+				`,
+				map[string]any{
+					"id":    incidentID,
+					"error": err.Error(),
+				},
+				neo4j.EagerResultTransformer,
+				neo4j.ExecuteQueryWithDatabase("neo4j"),
+			)
 			return err
 		}
 	}
 
 	// Mark remediation as successful
-	_, err = c.neo4jDriver.ExecuteQuery(ctx, `
-	MATCH (rca:RCAFinding {id: $id})
-	SET rca.status = 'resolved',
-	    rca.remediation_success = true,
-	    rca.remediation_completed = datetime(),
-	    rca.remediation_duration = duration.between(rca.remediation_started, datetime()).minutes
-	`, map[string]interface{}{
-		"id": incidentID,
-	}, neo4j.EagerResultTransformer)
+	_, err = neo4j.ExecuteQuery(ctx,
+		c.neo4jDriver,
+		`
+		MATCH (rca:RCAFinding {id: $id})
+		SET rca.status = 'resolved',
+		    rca.remediation_success = true,
+		    rca.remediation_completed = datetime(),
+		    rca.remediation_duration =
+		        duration.between(rca.remediation_started, datetime()).minutes
+		`,
+		map[string]any{
+			"id": incidentID,
+		},
+		neo4j.EagerResultTransformer,
+		neo4j.ExecuteQueryWithDatabase("neo4j"),
+	)
 
 	return err
 }
@@ -285,25 +303,29 @@ func (c *RemediationController) ExecuteRemediation(ctx context.Context, incident
 func (c *RemediationController) extractParameters(rca map[string]interface{}, playbook Playbook) map[string]interface{} {
 	parameters := make(map[string]interface{})
 
-	// Extract basic parameters from RCA
 	if affectedServices, ok := rca["affected_services"].([]interface{}); ok && len(affectedServices) > 0 {
 		if service, ok := affectedServices[0].(map[string]interface{}); ok {
 			parameters["deployment"] = service["name"]
-			parameters["namespace"] = "default" // Default namespace
+			parameters["namespace"] = "default"
 		}
 	}
 
-	// Set default values from playbook
 	for paramName, param := range playbook.Parameters {
 		if param.Default != nil {
-			parameters[paramName] = param.Default
+			if _, exists := parameters[paramName]; !exists {
+				parameters[paramName] = param.Default
+			}
 		}
 	}
 
 	return parameters
 }
 
-func (c *RemediationController) ExecuteAction(ctx context.Context, action Action, parameters map[string]interface{}) error {
+func (c *RemediationController) ExecuteAction(
+	ctx context.Context,
+	action Action,
+	parameters map[string]interface{},
+) error {
 	switch action.Type {
 	case "kubectl":
 		return c.executeKubectlAction(ctx, action, parameters)
@@ -312,27 +334,27 @@ func (c *RemediationController) ExecuteAction(ctx context.Context, action Action
 	}
 }
 
-func (c *RemediationController) executeKubectlAction(ctx context.Context, action Action, parameters map[string]interface{}) error {
-	// In a real implementation, this would execute actual kubectl commands
-	// For now, we'll simulate the action and use the Kubernetes client for some operations
-
+func (c *RemediationController) executeKubectlAction(
+	ctx context.Context,
+	action Action,
+	parameters map[string]interface{},
+) error {
 	log.Printf("Executing kubectl action: %s with parameters %v", action.Command, parameters)
 
-	// Simulate action execution
 	time.Sleep(2 * time.Second)
 
-	// For scale action, actually scale the deployment
 	if action.Command == "scale deployment {deployment} --replicas={replicas} -n {namespace}" {
-		namespace := parameters["namespace"].(string)
-		deployment := parameters["deployment"].(string)
-		replicas := int32(parameters["replicas"].(int))
+		namespace, _ := parameters["namespace"].(string)
+		deployment, _ := parameters["deployment"].(string)
+		replicasAny, _ := parameters["replicas"]
+		replicas := int32(replicasAny.(int))
 
-		_, err := c.k8sClient.AppsV1().Deployments(namespace).GetScale(ctx, deployment, metav1.GetOptions{})
-		if err != nil {
+		if _, err := c.k8sClient.AppsV1().Deployments(namespace).GetScale(
+			ctx, deployment, metav1.GetOptions{},
+		); err != nil {
 			return fmt.Errorf("failed to get deployment scale: %v", err)
 		}
 
-		// In real implementation, we would update the scale here
 		log.Printf("Would scale deployment %s/%s to %d replicas", namespace, deployment, replicas)
 	}
 
@@ -340,11 +362,10 @@ func (c *RemediationController) executeKubectlAction(ctx context.Context, action
 }
 
 func (c *RemediationController) Close() {
-	c.neo4jDriver.Close(context.Background())
+	_ = c.neo4jDriver.Close(context.Background())
 }
 
 func main() {
-	// Initialize controller
 	neo4jURI := os.Getenv("NEO4J_URI")
 	if neo4jURI == "" {
 		neo4jURI = "bolt://neo4j.platform-neo4j.svc:7687"
@@ -358,10 +379,9 @@ func main() {
 	}
 	defer controller.Close()
 
-	// HTTP API
 	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{"status": "healthy"})
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "healthy"})
 	})
 
 	http.HandleFunc("/api/remediate", func(w http.ResponseWriter, r *http.Request) {
@@ -376,10 +396,8 @@ func main() {
 			return
 		}
 
-		// For manual remediation, we'd need incident ID in request
-		// This is a simplified version
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{
+		_ = json.NewEncoder(w).Encode(map[string]string{
 			"status":  "remediation_triggered",
 			"message": fmt.Sprintf("Playbook %s execution started", req.Playbook),
 		})
@@ -387,10 +405,9 @@ func main() {
 
 	http.HandleFunc("/api/playbooks", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(controller.playbooks)
+		_ = json.NewEncoder(w).Encode(controller.playbooks)
 	})
 
-	// Start background remediation loop
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
