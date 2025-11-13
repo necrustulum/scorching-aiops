@@ -4,6 +4,7 @@ metadata:
   name: platform-root
   namespace: argocd
 spec:
+  goTemplate: true
   generators:
   - list:
       elements:
@@ -59,18 +60,18 @@ spec:
         syncWave: "4"
   template:
     metadata:
-      name: "platform-{{name}}"
+      name: "platform-{{ .name }}"
       annotations:
-        argocd.argoproj.io/sync-wave: "{{syncWave}}"
+        argocd.argoproj.io/sync-wave: "{{ .syncWave }}"
     spec:
-      project: "{{project}}"
+      project: "{{ .project }}"
       source:
         repoURL: "https://gitverse.ru/necrustulum/refact-agent.git"
         targetRevision: "main"
-        path: "{{path}}"
+        path: "{{ .path }}"
       destination:
         server: "https://kubernetes.default.svc"
-        namespace: "{{namespace | default (printf \"platform-%s\" .name)}}"
+        namespace: "{{ if .namespace }}{{ .namespace }}{{ else }}platform-{{ .name }}{{ end }}"
       syncPolicy:
         automated:
           prune: true
@@ -86,6 +87,7 @@ spec:
     spec:
       syncPolicy:
         syncOptions:
+        - CreateNamespace=true
         - ApplyOutOfSyncOnly=true
         - PrunePropagationPolicy=foreground
         - PruneLast=true
