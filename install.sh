@@ -123,6 +123,23 @@ EOF
     echo "✅ Cluster created"
 }
 
+# Install CRDs first
+install_crds() {
+    echo "📋 Installing CRDs..."
+    
+    # Install Tetragon CRDs
+    kubectl apply -f https://raw.githubusercontent.com/cilium/tetragon/main/crds/crds.yaml
+    
+    # Install OpenTelemetry CRDs
+    kubectl apply -f https://github.com/open-telemetry/opentelemetry-operator/releases/latest/download/opentelemetry-operator.yaml
+    
+    # Wait for CRDs to be established
+    kubectl wait --for=condition=established crd/tracingpolicies.cilium.io --timeout=60s
+    kubectl wait --for=condition=established crd/opentelemetrycollectors.opentelemetry.io --timeout=60s
+    
+    echo "✅ CRDs installed"
+}
+
 # Install Argo CD
 install_argocd() {
     echo "📊 Installing Argo CD..."
@@ -139,30 +156,6 @@ install_argocd() {
     kubectl -n argocd patch secret argocd-secret \
         -p '{"stringData": {"admin.password": "'$(htpasswd -bnBC 10 "" "${ARGOCD_PASSWORD}" | tr -d ':\n')'"}}'
     
-    # Create ingress for Argo CD
-    kubectl apply -n argocd -f - << EOF
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: argocd-server
-  annotations:
-    nginx.ingress.kubernetes.io/backend-protocol: "HTTPS"
-    nginx.ingress.kubernetes.io/ssl-passthrough: "true"
-spec:
-  ingressClassName: nginx
-  rules:
-  - host: "argocd.${DOMAIN}"
-    http:
-      paths:
-      - path: /
-        pathType: Prefix
-        backend:
-          service:
-            name: argocd-server
-            port:
-              name: https
-EOF
-
     echo "✅ Argo CD installed"
 }
 
@@ -171,11 +164,13 @@ bootstrap_platform() {
     echo "🎊 Bootstrapping AIOps Platform..."
     
     # Apply root application
-    kubectl apply -f platform/bootstrap/root-app.yaml
+    kubectl apply -f apps/bootstrap/
     
-    # Update repository URL in ApplicationSet
-    kubectl patch applicationset platform-root -n argocd --type merge \
-        -p='{"spec": {"template": {"spec": {"source": {"repoURL": "'"https://github.com/$(git remote get-url origin | sed 's/.*://' | sed 's/\.git$//')"'"}}}}}'
+    # Update repository URL in ApplicationSet if needed
+    if [ -n "${REPO_URL:-}" ]; then
+        kubectl patch applicationset platform-root -n argocd --type merge \
+            -p='{"spec": {"template": {"spec": {"source": {"repoURL": "'"${REPO_URL}"'"}}}}}'
+    fi
     
     echo "✅ Platform bootstrap initiated"
     
@@ -209,6 +204,7 @@ main() {
     install_tools
     configure_platform
     create_cluster
+    install_crds
     install_argocd
     bootstrap_platform
 }

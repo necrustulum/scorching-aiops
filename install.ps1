@@ -51,6 +51,18 @@ Write-Host "✅ Configuration saved to platform-config.json" -ForegroundColor Gr
 
 # Execute installation in WSL2
 Write-Host "🔧 Starting installation in WSL2..." -ForegroundColor Yellow
-wsl bash -c "cd /mnt/$(pwd -replace '^(.):','/$1' -replace '\\','/'); ./install.sh"
 
-Write-Host "🎉 Installation complete! Check WSL2 terminal for access details." -ForegroundColor Green
+# Convert Windows path to WSL path
+$winPath = (Get-Location).Path
+$drive = $winPath.Substring(0,1).ToLowerInvariant()
+$rest  = $winPath.Substring(2).Replace('\','/')
+$wslPwd = "/mnt/$drive$rest"
+
+wsl bash -c "cd '$wslPwd'; chmod +x install.sh; ./install.sh"
+
+if ($LASTEXITCODE -eq 0) {
+    Write-Host "🎉 Installation complete! Check WSL2 terminal for access details." -ForegroundColor Green
+} else {
+    Write-Host "❌ Installation failed. Check WSL2 terminal for details." -ForegroundColor Red
+    exit 1
+}

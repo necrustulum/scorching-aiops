@@ -3,6 +3,8 @@ kind: Job
 metadata:
   name: install-crds
   namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
 spec:
   template:
     spec:
@@ -14,12 +16,17 @@ spec:
         - /bin/sh
         - -c
         - |
-          # Install OpenTelemetry CRD
+          set -e
+          echo "Installing Tetragon CRDs..."
+          kubectl apply -f https://raw.githubusercontent.com/cilium/tetragon/main/crds/crds.yaml
+          
+          echo "Installing OpenTelemetry CRDs..."
           kubectl apply -f https://github.com/open-telemetry/opentelemetry-operator/releases/latest/download/opentelemetry-operator.yaml
           
-          # Install Tetragon CRD  
-          kubectl apply -f https://raw.githubusercontent.com/cilium/tetragon/main/crds/crds.yaml
+          echo "Waiting for CRDs to be established..."
+          kubectl wait --for=condition=established crd/tracingpolicies.cilium.io --timeout=60s
+          kubectl wait --for=condition=established crd/opentelemetrycollectors.opentelemetry.io --timeout=60s
           
           echo "CRDs installed successfully"
       restartPolicy: OnFailure
-  backoffLimit: 2
+  backoffLimit: 3
