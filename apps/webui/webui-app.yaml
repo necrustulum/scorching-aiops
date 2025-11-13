@@ -1,17 +1,17 @@
 ﻿apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
-  name: webui
+  name: platform-webui-frontend
   namespace: argocd
 spec:
-  project: default
+  project: platform-production
   source:
     repoURL: "https://gitverse.ru/necrustulum/refact-agent.git"
-    "HEAD"
-    path: apps/webui
+    targetRevision: "HEAD"
+    path: apps/webui/frontend
   destination:
     server: https://kubernetes.default.svc
-    namespace: webui
+    namespace: platform-webui
   syncPolicy:
     automated:
       prune: true

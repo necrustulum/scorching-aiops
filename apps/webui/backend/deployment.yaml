@@ -1,0 +1,47 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: webui-backend
+  namespace: platform-webui
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: webui-backend
+  template:
+    metadata:
+      labels:
+        app: webui-backend
+    spec:
+      containers:
+      - name: webui-backend
+        image: python:3.11-slim
+        command: ["sh", "-c", "echo 'Backend would run here' && sleep 3600"]
+        ports:
+        - containerPort: 8000
+        env:
+        - name: NEO4J_URI
+          value: "bolt://neo4j.platform-neo4j:7687"
+        - name: NEO4J_USER
+          value: "neo4j"
+        - name: NEO4J_PASSWORD
+          value: "password"
+        resources:
+          requests:
+            memory: "64Mi"
+            cpu: "50m"
+          limits:
+            memory: "128Mi"
+            cpu: "100m"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: webui-backend
+  namespace: platform-webui
+spec:
+  selector:
+    app: webui-backend
+  ports:
+  - port: 8000
+    targetPort: 8000

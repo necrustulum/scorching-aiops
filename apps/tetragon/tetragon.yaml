@@ -1,12 +1,21 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-tetragon
+---
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
   name: tetragon
   namespace: platform-tetragon
 spec:
-  selector: { matchLabels: { app: tetragon } }
+  selector:
+    matchLabels:
+      app: tetragon
   template:
-    metadata: { labels: { app: tetragon } }
+    metadata:
+      labels:
+        app: tetragon
     spec:
       hostNetwork: true
       hostPID: true
@@ -15,21 +24,60 @@ spec:
       - name: tetragon
         image: quay.io/cilium/tetragon:v1.1.0
         args: ['--config-file=/etc/tetragon/tetragon.yaml']
-        securityContext: { privileged: true }
+        securityContext:
+          privileged: true
         volumeMounts:
-        - { name: config, mountPath: /etc/tetragon }
-        - { name: data, mountPath: /var/run/cilium }
-        - { name: bpf-maps, mountPath: /sys/fs/bpf }
-        - { name: debug, mountPath: /sys/kernel/debug }
+        - name: config
+          mountPath: /etc/tetragon
+        - name: data
+          mountPath: /var/run/cilium
+        - name: bpf-maps
+          mountPath: /sys/fs/bpf
+        - name: debug
+          mountPath: /sys/kernel/debug
         resources:
-          requests: { cpu: '100m', memory: '128Mi' }
-          limits:   { cpu: '500m', memory: '512Mi' }
+          requests:
+            cpu: "100m"
+            memory: "128Mi"
+          limits:
+            cpu: "500m"
+            memory: "512Mi"
       volumes:
       - name: config
-        configMap: { name: tetragon-config }
+        configMap:
+          name: tetragon-config
       - name: data
-        hostPath: { path: /var/run/cilium, type: DirectoryOrCreate }
+        hostPath:
+          path: /var/run/cilium
+          type: DirectoryOrCreate
       - name: bpf-maps
-        hostPath: { path: /sys/fs/bpf, type: Directory }
+        hostPath:
+          path: /sys/fs/bpf
+          type: Directory
       - name: debug
-        hostPath: { path: /sys/kernel/debug, type: Directory }
+        hostPath:
+          path: /sys/kernel/debug
+          type: Directory
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tetragon-config
+  namespace: platform-tetragon
+data:
+  tetragon.yaml: |
+    enable-process-cred: true
+    enable-k8s: true
+    enable-process-tree: true
+    enable-exec: true
+    enable-lsm: true
+    enable-cgroup: true
+    enable-network: true
+    enable-pprof: false
+    export-filename: "/var/run/tetragon/tetragon.log"
+    export-file-max-size: 10
+    export-file-max-backups: 5
+    metrics-addr: ":2112"
+    health-probe-addr: ":2113"
+    grpc-server-addr: ":2114"
+    http-server-addr: ":2115"

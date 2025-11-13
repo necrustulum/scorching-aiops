@@ -1,3 +1,8 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-neo4j
+---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -24,10 +29,7 @@ spec:
           name: bolt
         env:
         - name: NEO4J_AUTH
-          valueFrom:
-            secretKeyRef:
-              name: neo4j-auth
-              key: auth
+          value: "neo4j/password"
         - name: NEO4J_PLUGINS
           value: '["apoc"]'
         - name: NEO4J_dbms_security_procedures_unrestricted
@@ -41,8 +43,6 @@ spec:
         volumeMounts:
         - name: data
           mountPath: /data
-        - name: config
-          mountPath: /var/lib/neo4j/conf
         resources:
           requests:
             cpu: 250m
@@ -52,13 +52,13 @@ spec:
             memory: 2Gi
         livenessProbe:
           httpGet:
-            path: /db/neo4j/
+            path: /
             port: 7474
           initialDelaySeconds: 30
           periodSeconds: 10
         readinessProbe:
           httpGet:
-            path: /db/neo4j/
+            path: /
             port: 7474
           initialDelaySeconds: 5
           periodSeconds: 5
@@ -70,7 +70,6 @@ spec:
       resources:
         requests:
           storage: 10Gi
-
 ---
 apiVersion: v1
 kind: Service
@@ -87,7 +86,6 @@ spec:
   - name: bolt
     port: 7687
     targetPort: 7687
-
 ---
 apiVersion: v1
 kind: Secret
@@ -96,20 +94,5 @@ metadata:
   namespace: platform-neo4j
 type: Opaque
 stringData:
-  auth: "neo4j/password"
   username: "neo4j"
   password: "password"
-
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: neo4j-config
-  namespace: platform-neo4j
-data:
-  neo4j.conf: |
-    dbms.default_database=neo4j
-    dbms.security.auth_enabled=true
-    dbms.connector.bolt.listen_address=:7687
-    dbms.connector.http.listen_address=:7474
-    dbms.connector.https.enabled=false

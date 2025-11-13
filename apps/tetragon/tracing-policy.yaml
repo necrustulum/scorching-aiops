@@ -2,41 +2,20 @@ apiVersion: cilium.io/v1alpha1
 kind: TracingPolicy
 metadata:
   name: aiops-minimal
-  namespace: platform-tetragon
 spec:
   kprobes:
-  - call: "security_bprm_check"
-    syscall: false
-    return: true
-    args:
-    - index: 0
-      type: "string"
-    selectors:
-    - matchArgs:
-      - index: 0
-        operator: "Prefix"
-        values:
-        - "/usr"
-        - "/bin"
-        - "/opt"
-
-  - call: "tcp_connect"
-    syscall: false
-    return: true
-    args:
-    - index: 0
-      type: "sock"
-
-  - call: "security_file_open"
-    syscall: false
-    return: true
+  - call: "sys_execve"
+    syscall: true
     args:
     - index: 1
       type: "string"
-    selectors:
-    - matchArgs:
-      - index: 1
-        operator: "Prefix"
-        values:
-        - "/etc/"
-        - "/var/log/"
+  - call: "tcp_connect"
+    syscall: false
+    args:
+    - index: 0
+      type: "sock"
+  - call: "security_file_open"
+    syscall: false
+    args:
+    - index: 1
+      type: "string"

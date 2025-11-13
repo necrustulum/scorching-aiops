@@ -1,17 +1,17 @@
 ﻿apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
-  name: tetragon
+  name: platform-tetragon
   namespace: argocd
 spec:
-  project: default
+  project: platform-production
   source:
     repoURL: "https://gitverse.ru/necrustulum/refact-agent.git"
-    "HEAD"
+    targetRevision: "HEAD"
     path: apps/tetragon
   destination:
     server: https://kubernetes.default.svc
-    namespace: tetragon
+    namespace: platform-tetragon
   syncPolicy:
     automated:
       prune: true

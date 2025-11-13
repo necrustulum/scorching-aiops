@@ -14,48 +14,134 @@ stringData:
   admin-user: admin
   admin-password: refact-aiops
 ---
-# OTLP Collector
-apiVersion: opentelemetry.io/v1alpha1
-kind: OpenTelemetryCollector
+# Упрощенный OTLP Collector (без зависимостей от Tempo/Loki)
+apiVersion: apps/v1
+kind: Deployment
 metadata:
   name: otel-collector
   namespace: platform-observability
 spec:
-  mode: deployment
-  config: |
-    receivers:
-      otlp:
-        protocols: { http: {}, grpc: {} }
-    processors:
-      batch: {}
-    exporters:
-      prometheus:
-        endpoint: "0.0.0.0:8889"
-      loki:
-        endpoint: http://loki.platform-observability.svc:3100/loki/api/v1/push
-      otlp:
-        endpoint: tempo.platform-observability.svc:4317
-        tls: { insecure: true }
-    service:
-      pipelines:
-        traces: { receivers: [otlp], processors: [batch], exporters: [otlp] }
-        metrics: { receivers: [otlp], processors: [batch], exporters: [prometheus] }
-        logs: { receivers: [otlp], processors: [batch], exporters: [loki] }
+  replicas: 1
+  selector:
+    matchLabels:
+      app: otel-collector
+  template:
+    metadata:
+      labels:
+        app: otel-collector
+    spec:
+      containers:
+      - name: otel-collector
+        image: otel/opentelemetry-collector-contrib:0.96.0
+        command:
+          - "/otelcol-contrib"
+          - "--config=/etc/otel/config.yaml"
+        volumeMounts:
+        - name: otel-config
+          mountPath: /etc/otel
+        ports:
+        - containerPort: 4317
+          name: otlp-grpc
+        - containerPort: 4318
+          name: otlp-http
+        - containerPort: 8889
+          name: metrics
+        resources:
+          requests:
+            memory: "64Mi"
+            cpu: "50m"
+          limits:
+            memory: "128Mi"
+            cpu: "100m"
+      volumes:
+      - name: otel-config
+        configMap:
+          name: otel-config
 ---
-# Grafana Dashboards as ConfigMaps
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: grafana-dashboards
+  name: otel-config
   namespace: platform-observability
 data:
-  aiops.json: |
-    {
-      "dashboard": {
-        "title": "AIOps RCA",
-        "panels": [
-          { "title": "MTTR", "targets": [{"expr": "histogram_quantile(0.95, rate(mttr_bucket[5m]))"}] },
-          { "title": "eBPF Events/sec", "targets": [{"expr": "rate(tetragon_events_total[5m])"}] }
-        ]
-      }
-    }
+  config.yaml: |
+    receivers:
+      otlp:
+        protocols:
+          http:
+            endpoint: 0.0.0.0:4318
+          grpc:
+            endpoint: 0.0.0.0:4317
+
+    processors:
+      batch:
+        timeout: 10s
+
+    exporters:
+      logging:
+        loglevel: debug
+      prometheus:
+        endpoint: "0.0.0.0:8889"
+
+    service:
+      pipelines:
+        traces:
+          receivers: [otlp]
+          processors: [batch]
+          exporters: [logging]
+        metrics:
+          receivers: [otlp]
+          processors: [batch]
+          exporters: [prometheus]
+---
+# Упрощенный Grafana
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  namespace: platform-observability
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: grafana
+  template:
+    metadata:
+      labels:
+        app: grafana
+    spec:
+      containers:
+      - name: grafana
+        image: grafana/grafana:10.4.3
+        ports:
+        - containerPort: 3000
+        env:
+        - name: GF_SECURITY_ADMIN_USER
+          value: admin
+        - name: GF_SECURITY_ADMIN_PASSWORD
+          value: refact-aiops
+        volumeMounts:
+        - name: grafana-storage
+          mountPath: /var/lib/grafana
+        resources:
+          requests:
+            memory: "64Mi"
+            cpu: "50m"
+          limits:
+            memory: "128Mi"
+            cpu: "100m"
+      volumes:
+      - name: grafana-storage
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  namespace: platform-observability
+spec:
+  selector:
+    app: grafana
+  ports:
+  - port: 3000
+    targetPort: 3000
