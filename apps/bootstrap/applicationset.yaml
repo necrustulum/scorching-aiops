@@ -20,6 +20,14 @@ spec:
         path: apps/clickhouse
         project: platform-production
         syncWave: "0"
+      - name: opentelemetry-operator
+        path: apps/opentelemetry-operator
+        project: platform-production
+        syncWave: "1"
+      - name: opentelemetry-collector
+        path: apps/opentelemetry-collector
+        project: platform-production
+        syncWave: "2"
       - name: tetragon-helm
         path: apps/tetragon-helm
         project: platform-production
@@ -60,36 +68,33 @@ spec:
         syncWave: "4"
   template:
     metadata:
-      name: "platform-{{ .name }}"
+      name: "platform-{{.name}}"
       annotations:
-        argocd.argoproj.io/sync-wave: "{{ .syncWave }}"
+        argocd.argoproj.io/sync-wave: "{{.syncWave}}"
     spec:
-      project: "{{ .project }}"
+      project: "{{.project}}"
       source:
         repoURL: "https://gitverse.ru/necrustulum/refact-agent.git"
         targetRevision: "HEAD"
-        path: "{{ .path }}"
+        path: "{{.path}}"
       destination:
         server: "https://kubernetes.default.svc"
-        namespace: "{{ if .namespace }}{{ .namespace }}{{ else }}platform-{{ .name }}{{ end }}"
+        namespace: "platform-{{.name}}"
       syncPolicy:
         automated:
           prune: true
           selfHeal: true
           allowEmpty: false
         syncOptions:
-        - CreateNamespace=true
-        - ApplyOutOfSyncOnly=true
-        - PrunePropagationPolicy=foreground
-        - PruneLast=true
-  templatePatch: |
-    {{- if eq .name "tetragon-policy" }}
-    spec:
-      syncPolicy:
-        syncOptions:
+        {{- if eq .name "opentelemetry-collector" }}
         - CreateNamespace=true
         - ApplyOutOfSyncOnly=true
         - PrunePropagationPolicy=foreground
         - PruneLast=true
         - SkipDryRunOnMissingResource=true
-    {{- end }}
+        {{- else }}
+        - CreateNamespace=true
+        - ApplyOutOfSyncOnly=true
+        - PrunePropagationPolicy=foreground
+        - PruneLast=true
+        {{- end }}

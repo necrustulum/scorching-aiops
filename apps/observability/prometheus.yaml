@@ -2,17 +2,21 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: prometheus-config
-  namespace: observability
+  namespace: platform-observability
 data:
   prometheus.yml: |
     global:
       scrape_interval: 15s
       evaluation_interval: 15s
-    
+
     rule_files:
       - "/etc/prometheus/rules/*.yml"
-    
+
     scrape_configs:
+      - job_name: 'otel-collector'
+        static_configs:
+        - targets: ['otel-collector-metrics.platform-observability.svc:8889']
+
       - job_name: 'kubernetes-apiservers'
         kubernetes_sd_configs:
         - role: endpoints
@@ -24,7 +28,7 @@ data:
         - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_service_name, __meta_kubernetes_endpoint_port_name]
           action: keep
           regex: default;kubernetes;https
-      
+
       - job_name: 'kubernetes-nodes'
         kubernetes_sd_configs:
         - role: node
@@ -37,7 +41,7 @@ data:
           regex: (.+)
           target_label: __metrics_path__
           replacement: /api/v1/nodes/${1}/proxy/metrics
-      
+
       - job_name: 'kubernetes-pods'
         kubernetes_sd_configs:
         - role: pod
@@ -62,13 +66,12 @@ data:
         - source_labels: [__meta_kubernetes_pod_name]
           action: replace
           target_label: kubernetes_pod_name
-
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: prometheus
-  namespace: observability
+  namespace: platform-observability
 spec:
   replicas: 1
   selector:
@@ -79,7 +82,6 @@ spec:
       labels:
         app: prometheus
     spec:
-      serviceAccountName: prometheus
       containers:
       - name: prometheus
         image: prom/prometheus:latest
@@ -110,13 +112,12 @@ spec:
           name: prometheus-config
       - name: storage
         emptyDir: {}
-
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: prometheus
-  namespace: observability
+  namespace: platform-observability
 spec:
   selector:
     app: prometheus

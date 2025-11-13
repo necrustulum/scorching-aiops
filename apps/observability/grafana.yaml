@@ -3,7 +3,8 @@ kind: ConfigMap
 metadata:
   name: grafana-provisioning-datasources-clickhouse
   namespace: platform-observability
-  labels: { grafana_datasource: "1" }
+  labels:
+    grafana_datasource: "1"
 data:
   clickhouse.yaml: |
     apiVersion: 1
@@ -14,7 +15,8 @@ data:
       editable: true
       isDefault: false
       url: http://clickhouse.platform-clickhouse.svc:8123
-      jsonData: { defaultDatabase: otel }
+      jsonData:
+        defaultDatabase: otel
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -23,37 +25,57 @@ metadata:
   namespace: platform-observability
 spec:
   replicas: 1
-  selector: { matchLabels: { app: grafana } }
+  selector:
+    matchLabels:
+      app: grafana
   template:
-    metadata: { labels: { app: grafana } }
+    metadata:
+      labels:
+        app: grafana
     spec:
       initContainers:
       - name: install-plugins
         image: grafana/grafana:10.4.3
         command: ['/bin/sh', '-c', 'grafana-cli plugins install grafana-clickhouse-datasource || true']
-        volumeMounts: [ { name: storage, mountPath: /var/lib/grafana } ]
+        volumeMounts:
+        - name: storage
+          mountPath: /var/lib/grafana
       containers:
       - name: grafana
         image: grafana/grafana:10.4.3
-        ports: [ { containerPort: 3000 } ]
+        ports:
+        - containerPort: 3000
         env:
         - name: GF_SECURITY_ADMIN_USER
-          value: admin
+          valueFrom:
+            secretKeyRef:
+              name: grafana-admin-secret
+              key: admin-user
         - name: GF_SECURITY_ADMIN_PASSWORD
-          value: admin
+          valueFrom:
+            secretKeyRef:
+              name: grafana-admin-secret
+              key: admin-password
         volumeMounts:
-        - { name: storage, mountPath: /var/lib/grafana }
-        - { name: datasources, mountPath: /etc/grafana/provisioning/datasources }
-        readinessProbe: { httpGet: { path: /login, port: 3000 }, initialDelaySeconds: 10 }
-        livenessProbe:  { httpGet: { path: /login, port: 3000 }, initialDelaySeconds: 20 }
+        - name: storage
+          mountPath: /var/lib/grafana
+        - name: datasources
+          mountPath: /etc/grafana/provisioning/datasources
+        readinessProbe:
+          httpGet: { path: /login, port: 3000 }
+          initialDelaySeconds: 10
+        livenessProbe:
+          httpGet: { path: /login, port: 3000 }
+          initialDelaySeconds: 20
         resources:
-          requests: { cpu: '100m', memory: '128Mi' }
-          limits:   { cpu: '500m', memory: '512Mi' }
+          requests: { cpu: "100m", memory: "128Mi" }
+          limits:   { cpu: "500m", memory: "512Mi" }
       volumes:
       - name: storage
         emptyDir: {}
       - name: datasources
-        configMap: { name: grafana-provisioning-datasources-clickhouse }
+        configMap:
+          name: grafana-provisioning-datasources-clickhouse
 ---
 apiVersion: v1
 kind: Service
@@ -61,5 +83,8 @@ metadata:
   name: grafana
   namespace: platform-observability
 spec:
-  selector: { app: grafana }
-  ports: [ { port: 3000, targetPort: 3000 } ]
+  selector:
+    app: grafana
+  ports:
+  - port: 3000
+    targetPort: 3000
