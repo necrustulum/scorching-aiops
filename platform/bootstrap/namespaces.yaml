@@ -1,0 +1,48 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-observability
+  labels:
+    name: platform-observability
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-clickhouse
+  labels:
+    name: platform-clickhouse
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-tetragon
+  labels:
+    name: platform-tetragon
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-neo4j
+  labels:
+    name: platform-neo4j
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-aiops-correlator
+  labels:
+    name: platform-aiops-correlator
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-remediation-controller
+  labels:
+    name: platform-remediation-controller
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-webui
+  labels:
+    name: platform-webui

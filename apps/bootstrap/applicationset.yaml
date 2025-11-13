@@ -4,42 +4,27 @@ metadata:
   name: platform-root
   namespace: argocd
 spec:
-  goTemplate: true
   generators:
   - list:
       elements:
-      - name: bootstrap
-        path: apps/bootstrap
-        project: platform-production
-        syncWave: "-1"
       - name: observability
         path: apps/observability
         project: platform-production
         syncWave: "0"
       - name: clickhouse
-        path: apps/clickhouse
-        project: platform-production
-        syncWave: "0"
-      - name: opentelemetry-operator
-        path: apps/opentelemetry-operator
+        path: apps/clickhouse  
         project: platform-production
         syncWave: "1"
-      - name: opentelemetry-collector
-        path: apps/opentelemetry-collector
-        project: platform-production
-        syncWave: "2"
-      - name: tetragon-helm
-        path: apps/tetragon-helm
+      - name: tetragon
+        path: apps/tetragon
         project: platform-production
         syncWave: "1"
-        namespace: kube-system
-      - name: tetragon-policy
-        path: apps/tetragon-policy
-        project: platform-production
-        syncWave: "2"
-        namespace: ""
       - name: neo4j
         path: apps/neo4j
+        project: platform-production
+        syncWave: "2"
+      - name: tetragon-policy
+        path: apps/tetragon-policy
         project: platform-production
         syncWave: "2"
       - name: aiops-correlator
@@ -50,10 +35,6 @@ spec:
         path: services/remediation-controller/k8s
         project: platform-production
         syncWave: "3"
-      - name: agent-server
-        path: apps/agent-server
-        project: platform-production
-        syncWave: "3"
       - name: webui-backend
         path: apps/webui/backend
         project: platform-production
@@ -62,39 +43,28 @@ spec:
         path: apps/webui/frontend
         project: platform-production
         syncWave: "4"
-      - name: ollama
-        path: apps/ollama
-        project: platform-production
-        syncWave: "4"
+
   template:
     metadata:
-      name: "platform-{{.name}}"
+      name: "platform-{{name}}"
       annotations:
-        argocd.argoproj.io/sync-wave: "{{.syncWave}}"
+        argocd.argoproj.io/sync-wave: "{{syncWave}}"
     spec:
-      project: "{{.project}}"
+      project: "{{project}}"
       source:
         repoURL: "https://gitverse.ru/necrustulum/refact-agent.git"
         targetRevision: "HEAD"
-        path: "{{.path}}"
+        path: "{{path}}"
       destination:
         server: "https://kubernetes.default.svc"
-        namespace: "platform-{{.name}}"
+        namespace: "platform-{{name}}"
       syncPolicy:
         automated:
           prune: true
           selfHeal: true
-          allowEmpty: false
         syncOptions:
-        {{- if eq .name "opentelemetry-collector" }}
-        - CreateNamespace=true
-        - ApplyOutOfSyncOnly=true
-        - PrunePropagationPolicy=foreground
-        - PruneLast=true
-        - SkipDryRunOnMissingResource=true
-        {{- else }}
-        - CreateNamespace=true
-        - ApplyOutOfSyncOnly=true
-        - PrunePropagationPolicy=foreground
-        - PruneLast=true
-        {{- end }}
+        - "CreateNamespace=true"
+        - "ApplyOutOfSyncOnly=true"
+        - "PrunePropagationPolicy=foreground"
+        - "PruneLast=true"
+        - "SkipDryRunOnMissingResource=true"

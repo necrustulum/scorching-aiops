@@ -1,0 +1,85 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: remediation-canary
+  namespace: platform-remediation-controller
+  labels:
+    app: remediation-controller
+spec:
+  replicas: 3
+  strategy:
+    canary:
+      steps:
+      - setWeight: 25
+      - pause: {duration: 30s}
+      - setWeight: 50
+      - pause: {duration: 30s}
+      - setWeight: 75
+      - pause: {duration: 30s}
+      - setWeight: 100
+      
+      analysis:
+        templates:
+        - templateName: canary-health
+        - templateName: remediation-success-rate
+          args:
+          - name: service-name
+            value: "remediation-controller"
+          - name: namespace  
+            value: "platform-remediation-controller"
+        startingStep: 2
+        args:
+        - name: service-name
+          value: "remediation-controller"
+          
+  selector:
+    matchLabels:
+      app: remediation-controller
+      
+  template:
+    metadata:
+      labels:
+        app: remediation-controller
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: remediation-sa
+      containers:
+      - name: remediation-controller
+        image: ghcr.io/your-org/remediation-controller:latest
+        ports:
+        - containerPort: 8080
+        env:
+        - name: NEO4J_URI
+          value: "bolt://neo4j.platform-neo4j.svc:7687"
+        - name: NEO4J_USER
+          valueFrom:
+            secretKeyRef:
+              name: neo4j-auth
+              key: username
+        - name: NEO4J_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: neo4j-auth
+              key: password
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "200m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 5
+          periodSeconds: 5

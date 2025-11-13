@@ -1,0 +1,50 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: aiops-demo-scenario
+  namespace: default
+spec:
+  template:
+    spec:
+      containers:
+      - name: demo-scenario
+        image: curlimages/curl:latest
+        command:
+        - /bin/sh
+        - -c
+        - |
+          echo "🚀 Starting AIOps Demo Scenario..."
+          
+          # Wait for services to be ready
+          echo "⏳ Waiting for services to be ready..."
+          sleep 30
+          
+          # Test 1: Generate some load and errors
+          echo "📊 Generating test load..."
+          for i in {1..50}; do
+            curl -s -o /dev/null -w "%{http_code}" http://webui-frontend.platform-webui.svc:3000/ || true
+            sleep 0.1
+          done
+          
+          # Test 2: Trigger RCA heuristics
+          echo "🔍 Triggering RCA heuristics..."
+          curl -X POST http://aiops-correlator.platform-aiops-correlator.svc:8080/api/rca/apply-heuristics
+          
+          # Test 3: Check incidents
+          echo "📋 Checking incidents..."
+          curl -s http://webui-backend.platform-webui.svc:8000/api/incidents | jq '.incidents | length'
+          
+          # Test 4: Test metrics endpoint
+          echo "📈 Checking platform metrics..."
+          curl -s http://webui-backend.platform-webui.svc:8000/api/metrics | jq '.'
+          
+          echo "✅ Demo scenario completed!"
+        resources:
+          requests:
+            memory: "64Mi"
+            cpu: "50m"
+          limits:
+            memory: "128Mi"
+            cpu: "100m"
+      restartPolicy: Never
+  backoffLimit: 1

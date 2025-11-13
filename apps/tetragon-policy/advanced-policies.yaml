@@ -1,0 +1,106 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: network-security-monitoring
+spec:
+  kprobes:
+  - call: "tcp_connect"
+    syscall: false
+    args:
+    - index: 0
+      type: "sock"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "NotEqual"
+        values:
+        - "127.0.0.1"
+        
+  - call: "tcp_accept"
+    syscall: false
+    args:
+    - index: 0
+      type: "sock"
+      
+  - call: "tcp_close"
+    syscall: false
+    args:
+    - index: 0
+      type: "sock"
+
+---
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: process-exec-monitoring
+spec:
+  kprobes:
+  - call: "sys_execve"
+    syscall: true
+    args:
+    - index: 0
+      type: "string"
+    - index: 1
+      type: "string"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Prefix"
+        values:
+        - "/bin"
+        - "/usr/bin"
+        - "/sbin"
+        - "/usr/sbin"
+        
+  - call: "sys_execveat"
+    syscall: true
+    args:
+    - index: 1
+      type: "string"
+
+---
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: file-access-monitoring
+spec:
+  lsm:
+  - hook: "security_file_open"
+    args:
+    - index: 1
+      type: "string"
+    selectors:
+    - matchArgs:
+      - index: 1
+        operator: "Prefix"
+        values:
+        - "/etc/"
+        - "/var/log/"
+        - "/root/"
+    - matchArgs:
+      - index: 1
+        operator: "Suffix"
+        values:
+        - ".pem"
+        - ".key"
+        - ".crt"
+
+---
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: container-runtime-monitoring
+spec:
+  kprobes:
+  - call: "security_bprm_check"
+    syscall: false
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Prefix"
+        values:
+        - "/var/lib/docker"
+        - "/var/lib/containerd"
+        
+  - call: "cgroup_attach_task"
+    syscall: false

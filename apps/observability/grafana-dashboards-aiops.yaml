@@ -1,0 +1,219 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards-aiops
+  namespace: platform-observability
+  labels:
+    grafana_dashboard: "1"
+data:
+  aiops-platform-overview.json: |-
+    {
+      "dashboard": {
+        "id": null,
+        "title": "AIOps Platform - Overview",
+        "tags": ["aiops", "platform", "overview"],
+        "timezone": "browser",
+        "panels": [
+          {
+            "id": 1,
+            "title": "MTTR Trend",
+            "type": "stat",
+            "targets": [
+              {
+                "expr": "aiops_mttr_minutes",
+                "legendFormat": "MTTR"
+              }
+            ],
+            "fieldConfig": {
+              "defaults": {
+                "unit": "m",
+                "decimals": 1,
+                "thresholds": {
+                  "steps": [
+                    {"color": "green", "value": null},
+                    {"color": "yellow", "value": 10},
+                    {"color": "red", "value": 15}
+                  ]
+                }
+              }
+            },
+            "gridPos": {"h": 8, "w": 6, "x": 0, "y": 0}
+          },
+          {
+            "id": 2,
+            "title": "RCA Accuracy",
+            "type": "stat",
+            "targets": [
+              {
+                "expr": "aiops_rca_accuracy * 100",
+                "legendFormat": "Accuracy"
+              }
+            ],
+            "fieldConfig": {
+              "defaults": {
+                "unit": "percent",
+                "decimals": 1,
+                "thresholds": {
+                  "steps": [
+                    {"color": "red", "value": null},
+                    {"color": "yellow", "value": 75},
+                    {"color": "green", "value": 85}
+                  ]
+                }
+              }
+            },
+            "gridPos": {"h": 8, "w": 6, "x": 6, "y": 0}
+          },
+          {
+            "id": 3,
+            "title": "Autonomous Remediations",
+            "type": "stat",
+            "targets": [
+              {
+                "expr": "aiops_autonomous_remediations * 100",
+                "legendFormat": "Autonomous"
+              }
+            ],
+            "fieldConfig": {
+              "defaults": {
+                "unit": "percent",
+                "decimals": 1,
+                "thresholds": {
+                  "steps": [
+                    {"color": "red", "value": null},
+                    {"color": "yellow", "value": 60},
+                    {"color": "green", "value": 70}
+                  ]
+                }
+              }
+            },
+            "gridPos": {"h": 8, "w": 6, "x": 12, "y": 0}
+          },
+          {
+            "id": 4,
+            "title": "Alert Noise Reduction",
+            "type": "stat",
+            "targets": [
+              {
+                "expr": "aiops_alert_noise_reduction",
+                "legendFormat": "Reduction"
+              }
+            ],
+            "fieldConfig": {
+              "defaults": {
+                "unit": "percent",
+                "decimals": 1,
+                "thresholds": {
+                  "steps": [
+                    {"color": "red", "value": null},
+                    {"color": "yellow", "value": 30},
+                    {"color": "green", "value": 50}
+                  ]
+                }
+              }
+            },
+            "gridPos": {"h": 8, "w": 6, "x": 18, "y": 0}
+          },
+          {
+            "id": 5,
+            "title": "Incidents Over Time",
+            "type": "timeseries",
+            "targets": [
+              {
+                "expr": "sum by (severity) (rate(rca_findings_total[5m]))",
+                "legendFormat": "{{severity}}"
+              }
+            ],
+            "fieldConfig": {
+              "defaults": {
+                "unit": "cps",
+                "decimals": 2
+              }
+            },
+            "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8}
+          },
+          {
+            "id": 6,
+            "title": "Remediation Success Rate",
+            "type": "timeseries",
+            "targets": [
+              {
+                "expr": "aiops_remediation_success_rate * 100",
+                "legendFormat": "Success Rate"
+              }
+            ],
+            "fieldConfig": {
+              "defaults": {
+                "unit": "percent",
+                "min": 0,
+                "max": 100
+              }
+            },
+            "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8}
+          },
+          {
+            "id": 7,
+            "title": "Service Dependency Depth",
+            "type": "timeseries",
+            "targets": [
+              {
+                "expr": "aiops_service_dependency_depth",
+                "legendFormat": "{{service}}"
+              }
+            ],
+            "gridPos": {"h": 8, "w": 12, "x": 0, "y": 16}
+          },
+          {
+            "id": 8,
+            "title": "eBPF Events Rate",
+            "type": "timeseries",
+            "targets": [
+              {
+                "expr": "aiops_ebpf_events_rate",
+                "legendFormat": "Events/sec"
+              }
+            ],
+            "gridPos": {"h": 8, "w": 12, "x": 12, "y": 16}
+          },
+          {
+            "id": 9,
+            "title": "Incident Severity Distribution",
+            "type": "barchart",
+            "targets": [
+              {
+                "expr": "aiops_incident_severity_distribution",
+                "legendFormat": "{{severity}}"
+              }
+            ],
+            "gridPos": {"h": 8, "w": 12, "x": 0, "y": 24}
+          },
+          {
+            "id": 10,
+            "title": "Correlation Confidence",
+            "type": "timeseries",
+            "targets": [
+              {
+                "expr": "aiops_correlation_confidence",
+                "legendFormat": "{{correlation_type}}"
+              }
+            ],
+            "fieldConfig": {
+              "defaults": {
+                "unit": "percent",
+                "min": 0,
+                "max": 100
+              }
+            },
+            "gridPos": {"h": 8, "w": 12, "x": 12, "y": 24}
+          }
+        ],
+        "time": {
+          "from": "now-1h",
+          "to": "now"
+        },
+        "refresh": "30s",
+        "schemaVersion": 35,
+        "version": 1,
+        "description": "Обзор ключевых метрик AIOps платформы"
+      }
+    }

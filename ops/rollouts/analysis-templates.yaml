@@ -11,15 +11,73 @@ spec:
     failureLimit: 1
     provider:
       prometheus:
-        address: http://kube-prometheus-stack-prometheus.observability:9090
+        address: http://prometheus.platform-observability.svc:9090
         query: |
-          sum(rate(http_requests_total{status=~"5.."}[5m])) / sum(rate(http_requests_total[5m]))
+          sum(rate(http_requests_total{status=~"5.."}[5m])) / 
+          sum(rate(http_requests_total[5m]))
+          
   - name: latency_p95
     interval: 30s
     successCondition: result < 0.300
     failureLimit: 1
     provider:
       prometheus:
-        address: http://kube-prometheus-stack-prometheus.observability:9090
+        address: http://prometheus.platform-observability.svc:9090
         query: |
-          histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket[5m])) by (le))
+          histogram_quantile(0.95, 
+            sum(rate(http_request_duration_seconds_bucket[5m])) by (le)
+          )
+          
+  - name: error_rate
+    interval: 30s
+    successCondition: result < 0.01
+    failureLimit: 2
+    provider:
+      prometheus:
+        address: http://prometheus.platform-observability.svc:9090
+        query: |
+          sum(rate(http_requests_total{status=~"5.."}[2m])) / 
+          sum(rate(http_requests_total[2m]))
+          
+  - name: throughput
+    interval: 30s
+    successCondition: result > 100
+    provider:
+      prometheus:
+        address: http://prometheus.platform-observability.svc:9090
+        query: |
+          sum(rate(http_requests_total[2m]))
+
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: remediation-success-rate
+  namespace: argo-rollouts
+spec:
+  args:
+  - name: service-name
+  - name: namespace
+  
+  metrics:
+  - name: success-rate
+    interval: 30s
+    successCondition: result[0] > 0.95
+    failureLimit: 3
+    provider:
+      prometheus:
+        address: http://prometheus.platform-observability.svc:9090
+        query: |
+          rate(
+            remediation_operations_total{
+              outcome="success",
+              service="{{args.service-name}}",
+              namespace="{{args.namespace}}"
+            }[5m]
+          ) / 
+          rate(
+            remediation_operations_total{
+              service="{{args.service-name}}",
+              namespace="{{args.namespace}}"
+            }[5m]
+          )

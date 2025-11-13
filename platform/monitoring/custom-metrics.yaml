@@ -24,6 +24,11 @@ data:
           sum(rate(remediation_operations_total{type="autonomous"}[1h])) /
           sum(rate(remediation_operations_total[1h]))
           
+      - record: aiops_alert_noise_reduction
+        expr: |
+          (1 - (sum(rate(alertmanager_alerts_received_total[1h])) / 
+          sum(rate(prometheus_rule_evaluations_total[1h])))) * 100
+          
       - record: aiops_active_incidents
         expr: |
           count(rca_findings{status=~"new|investigating|remediating"})
@@ -31,3 +36,66 @@ data:
       - record: aiops_ebpf_events_rate
         expr: |
           rate(tetragon_events_total[5m])
+          
+      - record: aiops_incident_severity_distribution
+        expr: |
+          count by (severity) (rca_findings)
+          
+      - record: aiops_remediation_success_rate
+        expr: |
+          rate(remediation_operations_total{outcome="success"}[1h]) /
+          rate(remediation_operations_total[1h])
+          
+      - record: aiops_service_dependency_depth
+        expr: |
+          max by (service) (service_dependency_depth)
+          
+      - record: aiops_correlation_confidence
+        expr: |
+          avg by (correlation_type) (correlation_confidence)
+          
+      - record: aiops_network_anomaly_score
+        expr: |
+          avg by (service) (network_anomaly_detection_score)
+
+    - name: aiops-alerts
+      rules:
+      - alert: HighMTTR
+        expr: aiops_mttr_minutes > 15
+        for: 5m
+        labels:
+          severity: warning
+          category: performance
+        annotations:
+          summary: "MTTR превышает целевой показатель 15 минут"
+          description: "Среднее время восстановления {{ $value }} минут превышает целевой показатель 15 минут"
+          
+      - alert: RCAAccuracyLow
+        expr: aiops_rca_accuracy < 0.85
+        for: 10m
+        labels:
+          severity: warning
+          category: accuracy
+        annotations:
+          summary: "Точность RCA ниже целевого показателя 85%"
+          description: "Точность определения корневых причин {{ $value | humanizePercentage }} ниже целевого показателя 85%"
+          
+      - alert: AutonomousRemediationsLow
+        expr: aiops_autonomous_remediations < 0.70
+        for: 15m
+        labels:
+          severity: info
+          category: automation
+        annotations:
+          summary: "Уровень автономных ремедиаций ниже целевого показателя 70%"
+          description: "Уровень автономных ремедиаций {{ $value | humanizePercentage }} ниже целевого показателя 70%"
+          
+      - alert: HighIncidentVolume
+        expr: aiops_active_incidents > 10
+        for: 5m
+        labels:
+          severity: warning
+          category: capacity
+        annotations:
+          summary: "Высокое количество активных инцидентов"
+          description: "Обнаружено {{ $value }} активных инцидентов, что превышает нормальный уровень"
