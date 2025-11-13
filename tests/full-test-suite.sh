@@ -3,15 +3,6 @@ set -e
 
 echo "🚀 FULL TEST SUITE - AIOps Platform"
 
-# 0. Проверка CRD
-echo "0. Checking CRDs..."
-kubectl get crd tracingpolicies.cilium.io || {
-  echo "Installing missing CRDs..."
-  kubectl apply -f https://raw.githubusercontent.com/cilium/tetragon/main/crds/crds.yaml
-  kubectl apply -f https://github.com/open-telemetry/opentelemetry-operator/releases/latest/download/opentelemetry-operator.yaml
-  sleep 10
-}
-
 # 1. Creating test cluster...
 echo "1. Creating test cluster..."
 kind create cluster \
@@ -39,8 +30,18 @@ nodes:
     protocol: TCP
 EOF
 
-# 2. Installing ArgoCD...
-echo "2. Installing ArgoCD..."
+# 2. Installing CRDs...
+echo "2. Installing CRDs..."
+kubectl apply -f https://raw.githubusercontent.com/cilium/tetragon/main/crds/stable/crds.yaml
+kubectl apply -f https://github.com/open-telemetry/opentelemetry-operator/releases/latest/download/opentelemetry-operator.yaml
+
+# Wait for CRDs to be established
+echo "⏳ Waiting for CRDs to be established..."
+kubectl wait --for=condition=established crd/tracingpolicies.cilium.io --timeout=60s
+kubectl wait --for=condition=established crd/opentelemetrycollectors.opentelemetry.io --timeout=60s
+
+# 3. Installing ArgoCD...
+echo "3. Installing ArgoCD..."
 kubectl create namespace argocd --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -n argocd -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
 
@@ -49,33 +50,57 @@ echo "⏳ Waiting for Argo CD to be ready..."
 kubectl wait -n argocd --for=condition=available deployment/argocd-server --timeout=300s
 kubectl wait -n argocd --for=condition=available deployment/argocd-repo-server --timeout=300s
 
-# 3. Applying platform configuration...
-echo "3. Applying platform configuration..."
+# 4. Applying platform configuration...
+echo "4. Applying platform configuration..."
 kubectl apply -f apps/bootstrap/
 
-# 4. Waiting for applications to sync...
-echo "4. Waiting for applications to sync..."
+# 5. Waiting for applications to sync...
+echo "5. Waiting for applications to sync..."
 TIMEOUT=600
 START_TIME=$(date +%s)
+
 while [ $(($(date +%s) - $START_TIME)) -lt $TIMEOUT ]; do
-  SYNC_STATUS=$(kubectl get applications -n argocd -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.sync.status}{"\t"}{.status.health.status}{"\n"}{end}')
+  SYNC_STATUS=$(kubectl get applications -n argocd -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.sync.status}{"\t"}{.status.health.status}{"\n"}{end}' 2>/dev/null || echo "Waiting...")
+  
   echo "Current status:"
   echo "$SYNC_STATUS"
   
-  # Check if all applications are synced and healthy
-  if echo "$SYNC_STATUS" | grep -q "OutOfSync\|Unknown\|Missing"; then
+  # Check if we can get applications
+  if ! kubectl get applications -n argocd &>/dev/null; then
+    echo "⏳ ArgoCD applications not ready yet..."
+    sleep 10
+    continue
+  fi
+  
+  # Check if all applications are synced
+  if echo "$SYNC_STATUS" | grep -q "OutOfSync\|Unknown"; then
     echo "⏳ Still waiting for applications to sync..."
     sleep 30
   else
-    echo "✅ All applications synced successfully!"
-    break
+    if echo "$SYNC_STATUS" | grep -q "Missing"; then
+      echo "⏳ Some applications are missing, waiting..."
+      sleep 30
+    else
+      echo "✅ All applications synced successfully!"
+      break
+    fi
   fi
 done
 
 # Final status check
 if [ $(($(date +%s) - $START_TIME)) -ge $TIMEOUT ]; then
   echo "❌ Application synchronization - FAILED (timeout: ${TIMEOUT}s)"
+  echo "Current status:"
+  kubectl get applications -n argocd -o wide
   exit 1
 fi
 
 echo "🎉 FULL TEST SUITE COMPLETED SUCCESSFULLY!"
+
+# Display cluster info
+echo ""
+echo "📊 Cluster Status:"
+kubectl cluster-info
+echo ""
+echo "🚀 Applications:"
+kubectl get applications -n argocd -o wide

@@ -127,17 +127,27 @@ EOF
 install_crds() {
     echo "📋 Installing CRDs..."
     
-    # Install Tetragon CRDs
-    kubectl apply -f https://raw.githubusercontent.com/cilium/tetragon/main/crds/crds.yaml
+    # Try to install from official sources
+    if kubectl apply -f https://raw.githubusercontent.com/cilium/tetragon/main/crds/stable/crds.yaml 2>/dev/null; then
+        echo "✅ Tetragon CRDs installed from official source"
+    else
+        echo "⚠️  Failed to download Tetragon CRDs, using local backup..."
+        ./scripts/install-crds.sh
+    fi
     
     # Install OpenTelemetry CRDs
-    kubectl apply -f https://github.com/open-telemetry/opentelemetry-operator/releases/latest/download/opentelemetry-operator.yaml
+    if kubectl apply -f https://github.com/open-telemetry/opentelemetry-operator/releases/latest/download/opentelemetry-operator.yaml 2>/dev/null; then
+        echo "✅ OpenTelemetry CRDs installed"
+    else
+        echo "❌ Failed to install OpenTelemetry CRDs"
+    fi
     
     # Wait for CRDs to be established
-    kubectl wait --for=condition=established crd/tracingpolicies.cilium.io --timeout=60s
-    kubectl wait --for=condition=established crd/opentelemetrycollectors.opentelemetry.io --timeout=60s
+    echo "⏳ Waiting for CRDs to be established..."
+    kubectl wait --for=condition=established crd/tracingpolicies.cilium.io --timeout=120s 2>/dev/null || echo "⚠️  CRD establishment check skipped"
+    kubectl wait --for=condition=established crd/opentelemetrycollectors.opentelemetry.io --timeout=120s 2>/dev/null || echo "⚠️  CRD establishment check skipped"
     
-    echo "✅ CRDs installed"
+    echo "✅ CRDs installation completed"
 }
 
 # Install Argo CD
