@@ -47,3 +47,4 @@ sealed-secrets/
 # Local development
 .local/
 .devcontainer/
+kind-config.yaml

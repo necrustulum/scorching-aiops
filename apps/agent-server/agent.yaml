@@ -21,7 +21,8 @@ spec:
     spec:
       containers:
       - name: refact-agent
-        image: smallcloudai/refact-agent:latest
+        image: smallcloud/refact_self_hosting:latest
+        imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8001
           name: lsp

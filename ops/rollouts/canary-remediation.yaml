@@ -48,7 +48,8 @@ spec:
       serviceAccountName: remediation-sa
       containers:
       - name: remediation-controller
-        image: ghcr.io/your-org/remediation-controller:latest
+        image: remediation-controller-local
+        imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8080
         env:

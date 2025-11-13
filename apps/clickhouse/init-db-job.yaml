@@ -8,7 +8,7 @@ spec:
     spec:
       containers:
       - name: init
-        image: clickhouse/clickhouse-client:24.3  # ✅ Более легкий образ
+        image: clickhouse/clickhouse-server:24.3  
         command: ["/bin/bash", "-c"]
         args:
           - |

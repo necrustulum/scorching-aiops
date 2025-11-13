@@ -1,0 +1,23 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: platform-production
+  namespace: argocd
+spec:
+  description: AIOps Platform Production Project
+  sourceRepos:
+  - 'https://gitverse.ru/necrustulum/refact-agent.git'
+
+  destinations:
+  - namespace: 'platform-*'
+    server: 'https://kubernetes.default.svc'
+  - namespace: 'argocd'
+    server: 'https://kubernetes.default.svc'
+
+  clusterResourceWhitelist:
+  - group: '*'
+    kind: '*'
+
+  namespaceResourceWhitelist:
+  - group: '*'
+    kind: '*'

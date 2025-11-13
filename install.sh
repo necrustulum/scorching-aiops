@@ -115,30 +115,65 @@ install_argocd() {
   log_success "Argo CD установлен и готов."
 }
 
+install_opentelemetry_operator() {
+  log_info "Устанавливаем OpenTelemetry Operator (CRD для OpenTelemetryCollector, без cert-manager)..."
+
+  # Добавляем репозиторий и обновляем индекс
+  helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts >/dev/null 2>&1 || true
+  helm repo update >/dev/null 2>&1 || true
+
+  # Устанавливаем оператор:
+  # - без зависимости от cert-manager
+  # - с автогенерацией self-signed сертификата
+  helm upgrade --install opentelemetry-operator open-telemetry/opentelemetry-operator \
+    --namespace opentelemetry-operator-system \
+    --create-namespace \
+    --set admissionWebhooks.certManager.enabled=false \
+    --set admissionWebhooks.autoGenerateCert.enabled=true
+
+  # Ждём готовности pod'ов по лейблу инстанса, а не по жёсткому имени Deployment
+  log_info "Ждём готовности pods OpenTelemetry Operator..."
+  kubectl wait --for=condition=Ready pod \
+    -n opentelemetry-operator-system \
+    -l "app.kubernetes.io/instance=opentelemetry-operator" \
+    --timeout=300s
+
+  log_success "OpenTelemetry Operator установлен и готов (CRD opentelemetry.io/* доступны)."
+}
+
+build_and_load_local_images() {
+  log_info "Собираем локальные образы aiops-correlator и remediation-controller и грузим их в kind..."
+
+  # 1) aiops-correlator
+  docker build -t aiops-correlator-local ./services/aiops-correlator
+  kind load docker-image aiops-correlator-local --name aiops-platform
+
+  # 2) remediation-controller
+  docker build -t remediation-controller-local ./services/remediation-controller
+  kind load docker-image remediation-controller-local --name aiops-platform
+
+  log_success "Локальные образы загружены в kind (aiops-correlator-local, remediation-controller-local)."
+}
+
 bootstrap_platform() {
   log_info "Применяем платформенные манифесты..."
 
-  # 1. AppProject (нужен до ApplicationSet)
+  # 1. AppProject (желателен, но не обязателен)
   if [ -f "platform-project.yaml" ]; then
     kubectl apply -f platform-project.yaml
-    log_success "AppProject platform-production применён."
+    log_success "platform-project.yaml (AppProject platform-production) применён."
   else
-    log_error "platform-project.yaml не найден."
-    exit 1
+    log_warn "platform-project.yaml не найден – Argo CD будет использовать project=default, пока не добавишь AppProject."
   fi
 
-  # 2. Основной файл platform.yaml:
-  #    - namespace’ы platform-*
-  #    - ApplicationSet platform-applications
-  #    - network policies / dashboards и т.д.
+  # 2. Основной platform.yaml: namespaces + ApplicationSet + часть RBAC/NP/дашбордов
   if [ -f "platform.yaml" ]; then
-    # HelmChart из этого файла может упасть из-за отсутствия CRD helm.cattle.io/v1 – это ожидаемо.
     if ! kubectl apply -f platform.yaml; then
-      log_warn "Некоторые ресурсы из platform.yaml не применились (например, HelmChart для ArgoCD) – это допустимо."
+      log_warn "Некоторые ресурсы из platform.yaml не применились (например, HelmChart) – это ожидаемо, продолжаем."
     fi
-    log_success "platform.yaml применён (namespaces, ApplicationSet и др.)."
+    log_success "platform.yaml применён."
   else
-    log_error "platform.yaml не найден."
+    log_error "platform.yaml не найден – без него не создадутся namespaces и ApplicationSet."
     exit 1
   fi
 
@@ -147,10 +182,10 @@ bootstrap_platform() {
     kubectl apply -f platform-secrets.yaml
     log_success "platform-secrets.yaml применён."
   else
-    log_warn "platform-secrets.yaml не найден – пропускаем (но он нужен для Neo4j/ClickHouse/Grafana/агента)."
+    log_warn "platform-secrets.yaml не найден – Neo4j/ClickHouse/Grafana/агент могут не стартовать."
   fi
 
-  # 4. NetworkPolicies (дополнительно к тем, что в platform.yaml)
+  # 4. Дополнительные сетевые политики
   if [ -f "platform-policies.yaml" ]; then
     kubectl apply -f platform-policies.yaml
     log_success "platform-policies.yaml применён."
@@ -162,7 +197,7 @@ bootstrap_platform() {
     log_success "platform-metrics.yaml применён."
   fi
 
-  # 6. RBAC для correlator/remediation
+  # 6. RBAC (correlator, remediation-controller)
   if [ -f "platform-roles.yaml" ]; then
     kubectl apply -f platform-roles.yaml
     log_success "platform-roles.yaml применён."
@@ -176,9 +211,9 @@ display_access_info() {
 
 🎉 AIOps Platform установлена и bootstrap применён.
 
-Доступ к компонентам (через port-forward):
+Доступ:
 
-1) Argo CD (GitOps):
+1) Argo CD:
    kubectl port-forward -n argocd svc/argocd-server 8080:443 --address 0.0.0.0 &
    Открыть: https://localhost:8080
    Логин:    admin
@@ -194,9 +229,7 @@ display_access_info() {
    Логин:    admin
    Пароль:   refact-aiops
 
-Дальнейшие шаги:
-- Подожди 10–15 минут, пока Argo CD через ApplicationSet развернёт все приложения.
-- Зайди в Web UI и Grafana, проверь инциденты, RCA‑граф и AIOps‑дашборд.
+Подожди 10–15 минут, пока Argo CD через ApplicationSet развернёт все приложения.
 EOF
 }
 
@@ -206,6 +239,8 @@ main() {
   install_tools
   create_cluster
   install_argocd
+  install_opentelemetry_operator
+  build_and_load_local_images 
   bootstrap_platform
   display_access_info
   log_success "Установка завершена."
