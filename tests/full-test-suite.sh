@@ -83,6 +83,8 @@ while [ $(($(date +%s) - $START_TIME)) -lt $TIMEOUT ]; do
       
       if kubectl -n kube-system get pods -l app.kubernetes.io/name=tetragon &>/dev/null; then
         echo "✅ Tetragon pods running"
+        echo "📋 Tetragon pod status:"
+        kubectl -n kube-system get pods -l app.kubernetes.io/name=tetragon
       else
         echo "❌ Tetragon pods not found"
       fi
@@ -97,6 +99,10 @@ if [ $(($(date +%s) - $START_TIME)) -ge $TIMEOUT ]; then
   echo "❌ Application synchronization - FAILED (timeout: ${TIMEOUT}s)"
   echo "Current status:"
   kubectl get applications -n argocd -o wide
+  echo ""
+  echo "🔍 Troubleshooting info:"
+  kubectl get crd | grep cilium.io || echo "No Cilium CRDs found"
+  kubectl -n kube-system get pods | grep tetragon || echo "No Tetragon pods found"
   exit 1
 fi
 
@@ -112,3 +118,6 @@ kubectl get applications -n argocd -o wide
 echo ""
 echo "🐙 Tetragon Status:"
 kubectl -n kube-system get pods -l app.kubernetes.io/name=tetragon
+echo ""
+echo "📋 Tracing Policies:"
+kubectl get tracingpolicies.cilium.io -A
