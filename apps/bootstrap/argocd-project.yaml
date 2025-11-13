@@ -6,14 +6,12 @@ metadata:
 spec:
   description: AIOps Platform Production Project
 
-  # Источники (для тестов можно '*' , затем сузить)
   sourceRepos:
     - 'https://github.com/smallcloudai/refact.git'
     - 'git@github.com:smallcloudai/refact.git'
     - 'https://gitflic.ru/project/necrustulum/refact-agent.git'
     - 'https://gitverse.ru/necrustulum/refact-agent.git'
 
-  # Места развёртывания
   destinations:
     - namespace: 'platform-*'
       server: 'https://kubernetes.default.svc'
@@ -21,31 +19,15 @@ spec:
       server: 'https://kubernetes.default.svc'
     - namespace: 'observability'
       server: 'https://kubernetes.default.svc'
+    - namespace: 'tetragon'
+      server: 'https://kubernetes.default.svc'
+    - namespace: 'webui'
+      server: 'https://kubernetes.default.svc'
 
-  # На время тестов максимально разрешаем кластерные ресурсы
   clusterResourceWhitelist:
     - group: '*'
       kind: '*'
 
-  # Простое разрешение всех namespaced-ресурсов
   namespaceResourceWhitelist:
     - group: '*'
       kind: '*'
-
-  # Роли проекта (RBAC в рамках проекта)
-  roles:
-    - name: platform-admin
-      description: Platform Administrator
-      policies:
-        - p, proj:platform-production:platform-admin, applications, *, platform-production/*, allow
-        - p, proj:platform-production:platform-admin, applications, override, platform-production/*, allow
-      groups:
-        - platform-admins
-
-    - name: platform-developer
-      description: Platform Developer
-      policies:
-        - p, proj:platform-production:platform-developer, applications, get, platform-production/*, allow
-        - p, proj:platform-production:platform-developer, applications, sync, platform-production/*, allow
-      groups:
-        - platform-developers

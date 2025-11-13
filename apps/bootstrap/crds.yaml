@@ -1,0 +1,25 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: install-crds
+  namespace: argocd
+spec:
+  template:
+    spec:
+      serviceAccountName: argocd-application-controller
+      containers:
+      - name: kubectl
+        image: bitnami/kubectl:latest
+        command:
+        - /bin/sh
+        - -c
+        - |
+          # Install OpenTelemetry CRD
+          kubectl apply -f https://github.com/open-telemetry/opentelemetry-operator/releases/latest/download/opentelemetry-operator.yaml
+          
+          # Install Tetragon CRD  
+          kubectl apply -f https://raw.githubusercontent.com/cilium/tetragon/main/crds/crds.yaml
+          
+          echo "CRDs installed successfully"
+      restartPolicy: OnFailure
+  backoffLimit: 2

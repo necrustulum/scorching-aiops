@@ -2,6 +2,7 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: platform-tetragon
+
 ---
 apiVersion: apps/v1
 kind: DaemonSet
@@ -58,6 +59,7 @@ spec:
         hostPath:
           path: /sys/kernel/debug
           type: Directory
+
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -66,18 +68,5 @@ metadata:
   namespace: platform-tetragon
 data:
   tetragon.yaml: |
-    enable-process-cred: true
     enable-k8s: true
-    enable-process-tree: true
-    enable-exec: true
-    enable-lsm: true
-    enable-cgroup: true
-    enable-network: true
-    enable-pprof: false
-    export-filename: "/var/run/tetragon/tetragon.log"
-    export-file-max-size: 10
-    export-file-max-backups: 5
-    metrics-addr: ":2112"
-    health-probe-addr: ":2113"
-    grpc-server-addr: ":2114"
-    http-server-addr: ":2115"
+    enable-process-cred: true

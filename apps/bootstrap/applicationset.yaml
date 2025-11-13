@@ -62,10 +62,9 @@ spec:
         argocd.argoproj.io/sync-wave: "{{syncWave}}"
     spec:
       project: "{{project}}"
-      # ✅ ПРАВИЛЬНО - один источник
       source:
         repoURL: "https://gitverse.ru/necrustulum/refact-agent.git"
-        targetRevision: "HEAD"  # Явно указываем ветку
+        targetRevision: "HEAD"
         path: "{{path}}"
       destination:
         server: "https://kubernetes.default.svc"
