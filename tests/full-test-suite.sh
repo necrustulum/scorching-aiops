@@ -46,7 +46,7 @@ kubectl apply -f apps/bootstrap/
 
 # 4. Waiting for applications to sync...
 echo "4. Waiting for applications to sync..."
-TIMEOUT=600
+TIMEOUT=900
 START_TIME=$(date +%s)
 
 while [ $(($(date +%s) - $START_TIME)) -lt $TIMEOUT ]; do
@@ -62,35 +62,42 @@ while [ $(($(date +%s) - $START_TIME)) -lt $TIMEOUT ]; do
     continue
   fi
   
+  # Check Tetragon CRD specifically
+  if kubectl get crd tracingpolicies.cilium.io &>/dev/null; then
+    echo "✅ Tetragon CRD installed"
+    CRD_READY=true
+  else
+    echo "⏳ Tetragon CRD not yet available..."
+    CRD_READY=false
+  fi
+  
   # Check if all applications are synced
-  if echo "$SYNC_STATUS" | grep -q "OutOfSync\|Unknown"; then
-    echo "⏳ Still waiting for applications to sync..."
+  UNSYNCED_COUNT=$(echo "$SYNC_STATUS" | grep -c "OutOfSync\|Unknown\|Missing" || true)
+  
+  if [ "$UNSYNCED_COUNT" -gt 0 ]; then
+    echo "⏳ Still waiting for $UNSYNCED_COUNT applications to sync..."
     sleep 30
   else
-    if echo "$SYNC_STATUS" | grep -q "Missing"; then
-      echo "⏳ Some applications are missing, waiting..."
-      sleep 30
+    echo "✅ All applications synced successfully!"
+    
+    # Final verification
+    echo "🔍 Final verification..."
+    
+    # Check Tetragon
+    if kubectl get crd tracingpolicies.cilium.io &>/dev/null; then
+      echo "✅ Tetragon CRD verified"
     else
-      echo "✅ All applications synced successfully!"
-      
-      # Additional check for Tetragon
-      echo "🔍 Checking Tetragon installation..."
-      if kubectl get crd tracingpolicies.cilium.io &>/dev/null; then
-        echo "✅ Tetragon CRD installed"
-      else
-        echo "❌ Tetragon CRD not found"
-      fi
-      
-      if kubectl -n kube-system get pods -l app.kubernetes.io/name=tetragon &>/dev/null; then
-        echo "✅ Tetragon pods running"
-        echo "📋 Tetragon pod status:"
-        kubectl -n kube-system get pods -l app.kubernetes.io/name=tetragon
-      else
-        echo "❌ Tetragon pods not found"
-      fi
-      
-      break
+      echo "❌ Tetragon CRD missing"
     fi
+    
+    if kubectl -n kube-system get pods -l app.kubernetes.io/name=tetragon &>/dev/null; then
+      echo "✅ Tetragon pods running"
+      kubectl -n kube-system get pods -l app.kubernetes.io/name=tetragon
+    else
+      echo "❌ Tetragon pods not found"
+    fi
+    
+    break
   fi
 done
 
@@ -100,9 +107,9 @@ if [ $(($(date +%s) - $START_TIME)) -ge $TIMEOUT ]; then
   echo "Current status:"
   kubectl get applications -n argocd -o wide
   echo ""
-  echo "🔍 Troubleshooting info:"
-  kubectl get crd | grep cilium.io || echo "No Cilium CRDs found"
-  kubectl -n kube-system get pods | grep tetragon || echo "No Tetragon pods found"
+  echo "Tetragon status:"
+  kubectl get crd | grep cilium.io || echo "No Tetragon CRDs found"
+  kubectl -n kube-system get pods -l app.kubernetes.io/name=tetragon || echo "No Tetragon pods found"
   exit 1
 fi
 
@@ -117,7 +124,5 @@ echo "🚀 Applications:"
 kubectl get applications -n argocd -o wide
 echo ""
 echo "🐙 Tetragon Status:"
+kubectl get crd | grep cilium.io
 kubectl -n kube-system get pods -l app.kubernetes.io/name=tetragon
-echo ""
-echo "📋 Tracing Policies:"
-kubectl get tracingpolicies.cilium.io -A

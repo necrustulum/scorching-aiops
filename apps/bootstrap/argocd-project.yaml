@@ -11,6 +11,7 @@ spec:
     - 'git@github.com:smallcloudai/refact.git'
     - 'https://gitflic.ru/project/necrustulum/refact-agent.git'
     - 'https://gitverse.ru/necrustulum/refact-agent.git'
+    - 'https://helm.cilium.io'
 
   destinations:
     - namespace: 'platform-*'
@@ -22,6 +23,10 @@ spec:
     - namespace: 'tetragon'
       server: 'https://kubernetes.default.svc'
     - namespace: 'webui'
+      server: 'https://kubernetes.default.svc'
+    - namespace: 'kube-system'
+      server: 'https://kubernetes.default.svc'
+    - namespace: '*'
       server: 'https://kubernetes.default.svc'
 
   clusterResourceWhitelist:

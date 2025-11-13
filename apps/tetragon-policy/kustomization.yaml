@@ -3,4 +3,3 @@ kind: Kustomization
 resources:
 - tracing-policy.yaml
 - tcp-connect.yaml
-- file-monitoring.yaml
