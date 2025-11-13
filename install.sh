@@ -123,33 +123,6 @@ EOF
     echo "✅ Cluster created"
 }
 
-# Install CRDs first
-install_crds() {
-    echo "📋 Installing CRDs..."
-    
-    # Try to install from official sources
-    if kubectl apply -f https://raw.githubusercontent.com/cilium/tetragon/main/crds/stable/crds.yaml 2>/dev/null; then
-        echo "✅ Tetragon CRDs installed from official source"
-    else
-        echo "⚠️  Failed to download Tetragon CRDs, using local backup..."
-        ./scripts/install-crds.sh
-    fi
-    
-    # Install OpenTelemetry CRDs
-    if kubectl apply -f https://github.com/open-telemetry/opentelemetry-operator/releases/latest/download/opentelemetry-operator.yaml 2>/dev/null; then
-        echo "✅ OpenTelemetry CRDs installed"
-    else
-        echo "❌ Failed to install OpenTelemetry CRDs"
-    fi
-    
-    # Wait for CRDs to be established
-    echo "⏳ Waiting for CRDs to be established..."
-    kubectl wait --for=condition=established crd/tracingpolicies.cilium.io --timeout=120s 2>/dev/null || echo "⚠️  CRD establishment check skipped"
-    kubectl wait --for=condition=established crd/opentelemetrycollectors.opentelemetry.io --timeout=120s 2>/dev/null || echo "⚠️  CRD establishment check skipped"
-    
-    echo "✅ CRDs installation completed"
-}
-
 # Install Argo CD
 install_argocd() {
     echo "📊 Installing Argo CD..."
@@ -175,12 +148,6 @@ bootstrap_platform() {
     
     # Apply root application
     kubectl apply -f apps/bootstrap/
-    
-    # Update repository URL in ApplicationSet if needed
-    if [ -n "${REPO_URL:-}" ]; then
-        kubectl patch applicationset platform-root -n argocd --type merge \
-            -p='{"spec": {"template": {"spec": {"source": {"repoURL": "'"${REPO_URL}"'"}}}}}'
-    fi
     
     echo "✅ Platform bootstrap initiated"
     
@@ -214,7 +181,6 @@ main() {
     install_tools
     configure_platform
     create_cluster
-    install_crds
     install_argocd
     bootstrap_platform
 }

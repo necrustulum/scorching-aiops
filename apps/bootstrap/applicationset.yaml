@@ -7,10 +7,6 @@ spec:
   generators:
   - list:
       elements:
-      - name: crds
-        path: apps/bootstrap/crds.yaml
-        project: platform-production
-        syncWave: "-2"
       - name: bootstrap
         path: apps/bootstrap
         project: platform-production
@@ -22,13 +18,13 @@ spec:
       - name: clickhouse
         path: apps/clickhouse
         project: platform-production
+        syncWave: "0"
+      - name: tetragon-helm
+        path: apps/tetragon-helm
+        project: platform-production
         syncWave: "1"
       - name: tetragon-policy
         path: apps/tetragon-policy
-        project: platform-production
-        syncWave: "1"
-      - name: tetragon
-        path: apps/tetragon
         project: platform-production
         syncWave: "2"
       - name: neo4j

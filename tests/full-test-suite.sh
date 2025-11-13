@@ -30,18 +30,8 @@ nodes:
     protocol: TCP
 EOF
 
-# 2. Installing CRDs...
-echo "2. Installing CRDs..."
-kubectl apply -f https://raw.githubusercontent.com/cilium/tetragon/main/crds/stable/crds.yaml
-kubectl apply -f https://github.com/open-telemetry/opentelemetry-operator/releases/latest/download/opentelemetry-operator.yaml
-
-# Wait for CRDs to be established
-echo "⏳ Waiting for CRDs to be established..."
-kubectl wait --for=condition=established crd/tracingpolicies.cilium.io --timeout=60s
-kubectl wait --for=condition=established crd/opentelemetrycollectors.opentelemetry.io --timeout=60s
-
-# 3. Installing ArgoCD...
-echo "3. Installing ArgoCD..."
+# 2. Installing ArgoCD...
+echo "2. Installing ArgoCD..."
 kubectl create namespace argocd --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -n argocd -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
 
@@ -50,12 +40,12 @@ echo "⏳ Waiting for Argo CD to be ready..."
 kubectl wait -n argocd --for=condition=available deployment/argocd-server --timeout=300s
 kubectl wait -n argocd --for=condition=available deployment/argocd-repo-server --timeout=300s
 
-# 4. Applying platform configuration...
-echo "4. Applying platform configuration..."
+# 3. Applying platform configuration...
+echo "3. Applying platform configuration..."
 kubectl apply -f apps/bootstrap/
 
-# 5. Waiting for applications to sync...
-echo "5. Waiting for applications to sync..."
+# 4. Waiting for applications to sync...
+echo "4. Waiting for applications to sync..."
 TIMEOUT=600
 START_TIME=$(date +%s)
 
@@ -82,6 +72,21 @@ while [ $(($(date +%s) - $START_TIME)) -lt $TIMEOUT ]; do
       sleep 30
     else
       echo "✅ All applications synced successfully!"
+      
+      # Additional check for Tetragon
+      echo "🔍 Checking Tetragon installation..."
+      if kubectl get crd tracingpolicies.cilium.io &>/dev/null; then
+        echo "✅ Tetragon CRD installed"
+      else
+        echo "❌ Tetragon CRD not found"
+      fi
+      
+      if kubectl -n kube-system get pods -l app.kubernetes.io/name=tetragon &>/dev/null; then
+        echo "✅ Tetragon pods running"
+      else
+        echo "❌ Tetragon pods not found"
+      fi
+      
       break
     fi
   fi
@@ -104,3 +109,6 @@ kubectl cluster-info
 echo ""
 echo "🚀 Applications:"
 kubectl get applications -n argocd -o wide
+echo ""
+echo "🐙 Tetragon Status:"
+kubectl -n kube-system get pods -l app.kubernetes.io/name=tetragon
