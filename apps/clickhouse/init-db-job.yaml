@@ -1,0 +1,55 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: clickhouse-init
+  namespace: platform-clickhouse
+spec:
+  template:
+    spec:
+      containers:
+      - name: init
+        image: clickhouse/clickhouse-client:24.3  # ✅ Более легкий образ
+        command: ["/bin/bash", "-c"]
+        args:
+          - |
+            echo "Waiting for ClickHouse to be ready..."
+            until clickhouse-client --host clickhouse --user default --password "$CLICKHOUSE_PASSWORD" -q "SELECT 1"; do
+              echo "ClickHouse not ready yet... waiting 5s"
+              sleep 5
+            done
+            
+            echo "Creating otel database and tables..."
+            clickhouse-client --host clickhouse --user default --password "$CLICKHOUSE_PASSWORD" -q "
+              CREATE DATABASE IF NOT EXISTS otel;
+              
+              CREATE TABLE IF NOT EXISTS otel.metrics (
+                timestamp DateTime64(9),
+                service_name LowCardinality(String),
+                metric_name LowCardinality(String), 
+                value Float64,
+                labels Map(LowCardinality(String), String)
+              ) ENGINE = MergeTree()
+              PARTITION BY toYYYYMM(timestamp)
+              ORDER BY (service_name, metric_name, timestamp);
+              
+              CREATE TABLE IF NOT EXISTS otel.incidents (
+                id String,
+                type String, 
+                severity String,
+                status String,
+                confidence Float64,
+                timestamp DateTime64(9),
+                resolved_at DateTime64(9) NULL,
+                description String
+              ) ENGINE = MergeTree()
+              ORDER BY (timestamp, id);
+            "
+            echo "✅ ClickHouse initialization completed!"
+        env:
+        - name: CLICKHOUSE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: clickhouse-auth
+              key: password
+      restartPolicy: OnFailure
+  backoffLimit: 3
