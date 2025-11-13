@@ -14,21 +14,6 @@ spec:
             endpoint: 0.0.0.0:4318
           grpc:
             endpoint: 0.0.0.0:4317
-      jaeger:
-        protocols:
-          grpc:
-            endpoint: 0.0.0.0:14250
-          thrift_http:
-            endpoint: 0.0.0.0:14268
-      zipkin:
-        endpoint: 0.0.0.0:9411
-      prometheus:
-        config:
-          scrape_configs:
-            - job_name: 'otel-collector'
-              scrape_interval: 30s
-              static_configs:
-                - targets: ['0.0.0.0:8889']
 
     processors:
       batch:
@@ -38,48 +23,31 @@ spec:
         check_interval: 1s
         limit_percentage: 75
         spike_limit_percentage: 15
-      resourcedetection:
-        detectors: [env, system]
-        timeout: 5s
-        system:
-          hostname_sources: [os]
 
     exporters:
       logging:
-        loglevel: debug
-      prometheus:
-        endpoint: "0.0.0.0:8889"
-        namespace: aiops
-        const_labels:
-          cluster: "aiops-platform"
-      otlp/correlator:
-        endpoint: "aiops-correlator.platform-aiops-correlator.svc:8080"
-        tls:
-          insecure: true
-        compression: gzip
-      loki:
-        endpoint: "http://loki.platform-observability.svc:3100/loki/api/v1/push"
-        labels:
-          resource:
-            "k8s.namespace.name": "k8s_namespace_name"
-            "k8s.pod.name": "k8s_pod_name"
-            "k8s.container.name": "k8s_container_name"
+        loglevel: info
+      clickhouse:
+        endpoint: tcp://clickhouse.platform-clickhouse.svc:9000
+        database: otel
+        username: default
+        password: clickhouse_password
+        timeout: 5s
+        logs_table_name: logs
+        traces_table_name: traces
+        metrics_table_name: metrics
 
     service:
       pipelines:
         traces:
-          receivers: [otlp, jaeger, zipkin]
-          processors: [batch, memory_limiter, resourcedetection]
-          exporters: [otlp/correlator, logging]
+          receivers: [otlp]
+          processors: [batch, memory_limiter]
+          exporters: [clickhouse, logging]
         metrics:
-          receivers: [otlp, prometheus]
-          processors: [batch, memory_limiter, resourcedetection]
-          exporters: [prometheus, logging]
+          receivers: [otlp]
+          processors: [batch, memory_limiter]
+          exporters: [clickhouse, logging]
         logs:
           receivers: [otlp]
-          processors: [batch, memory_limiter, resourcedetection]
-          exporters: [loki, logging]
-
-  env:
-    - name: GODEBUG
-      value: "x509ignoreCN=0"
+          processors: [batch, memory_limiter]
+          exporters: [clickhouse, logging]

@@ -3,55 +3,82 @@ kind: Deployment
 metadata:
   name: refact-agent
   namespace: platform-agent-server
+  labels:
+    app: refact-agent
 spec:
   replicas: 1
   selector:
-    matchLabels: { app: refact-agent }
+    matchLabels:
+      app: refact-agent
   template:
     metadata:
-      labels: { app: refact-agent }
+      labels:
+        app: refact-agent
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "8008"
         prometheus.io/path: "/metrics"
     spec:
       containers:
-      - name: agent
-        image: ghcr.io/smallcloudai/refact-agent:latest
+      - name: refact-agent
+        image: smallcloudai/refact-agent:latest
         ports:
-        - { containerPort: 8001, name: lsp }
-        - { containerPort: 8008, name: metrics }
+        - containerPort: 8001
+          name: lsp
+        - containerPort: 8008
+          name: metrics
         env:
+        - name: APIKEY
+          valueFrom:
+            secretKeyRef:
+              name: refact-agent-secrets
+              key: api-key
         - name: NEO4J_URI
           value: "bolt://neo4j.platform-neo4j.svc:7687"
         - name: NEO4J_USER
           valueFrom:
-            secretKeyRef: { name: neo4j-auth, key: username }
-        - name: NEO4J_PASS
+            secretKeyRef:
+              name: neo4j-auth
+              key: username
+        - name: NEO4J_PASSWORD
           valueFrom:
-            secretKeyRef: { name: neo4j-auth, key: password }
+            secretKeyRef:
+              name: neo4j-auth
+              key: password
         - name: CLICKHOUSE_DSN
-          value: "tcp://default:clickhouse_password@clickhouse.platform-clickhouse.svc:9000?database=otel"
-        readinessProbe:
-          httpGet: { path: /healthz, port: 8001 }
-          initialDelaySeconds: 10
-          periodSeconds: 5
+          valueFrom:
+            secretKeyRef:
+              name: clickhouse-auth
+              key: dsn
+        resources:
+          requests:
+            memory: "1Gi"
+            cpu: "500m"
+          limits:
+            memory: "2Gi"
+            cpu: "1000m"
         livenessProbe:
-          httpGet: { path: /healthz, port: 8001 }
+          httpGet:
+            path: /healthz
+            port: 8001
           initialDelaySeconds: 30
           periodSeconds: 10
-        resources:
-          requests: { cpu: '100m', memory: '256Mi' }
-          limits:   { cpu: '500m', memory: '1Gi' }
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 8001
+          initialDelaySeconds: 5
+          periodSeconds: 5
+
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: refact-agent
   namespace: platform-agent-server
-  labels: { monitoring: prometheus }
 spec:
-  selector: { app: refact-agent }
+  selector:
+    app: refact-agent
   ports:
   - name: lsp
     port: 8001

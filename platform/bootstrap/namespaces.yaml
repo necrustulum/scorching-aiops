@@ -3,46 +3,53 @@ kind: Namespace
 metadata:
   name: platform-observability
   labels:
-    name: platform-observability
+    kubernetes.io/metadata.name: platform-observability
 ---
 apiVersion: v1
 kind: Namespace
 metadata:
   name: platform-clickhouse
   labels:
-    name: platform-clickhouse
+    kubernetes.io/metadata.name: platform-clickhouse
 ---
 apiVersion: v1
 kind: Namespace
 metadata:
   name: platform-tetragon
   labels:
-    name: platform-tetragon
+    kubernetes.io/metadata.name: platform-tetragon
 ---
 apiVersion: v1
 kind: Namespace
 metadata:
   name: platform-neo4j
   labels:
-    name: platform-neo4j
+    kubernetes.io/metadata.name: platform-neo4j
 ---
 apiVersion: v1
 kind: Namespace
 metadata:
   name: platform-aiops-correlator
   labels:
-    name: platform-aiops-correlator
+    kubernetes.io/metadata.name: platform-aiops-correlator
 ---
 apiVersion: v1
 kind: Namespace
 metadata:
   name: platform-remediation-controller
   labels:
-    name: platform-remediation-controller
+    kubernetes.io/metadata.name: platform-remediation-controller
 ---
 apiVersion: v1
 kind: Namespace
 metadata:
   name: platform-webui
   labels:
-    name: platform-webui
+    kubernetes.io/metadata.name: platform-webui
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-agent-server
+  labels:
+    kubernetes.io/metadata.name: platform-agent-server

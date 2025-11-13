@@ -1,20 +1,20 @@
 ﻿apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
-  name: platform-root
+  name: platform-bootstrap
   namespace: argocd
 spec:
-  project: default
+  project: platform-production
   source:
-    repoURL: https://github.com/your-org/aiops-platform.git
-    targetRevision: HEAD
+    repoURL: "https://gitverse.ru/necrustulum/refact-agent.git"
+    targetRevision: "HEAD"
     path: platform/bootstrap
   destination:
-    server: https://kubernetes.default.svc
+    server: "https://kubernetes.default.svc"
     namespace: argocd
   syncPolicy:
     automated:
       prune: true
       selfHeal: true
     syncOptions:
-    - CreateNamespace=true
+    - "CreateNamespace=true"

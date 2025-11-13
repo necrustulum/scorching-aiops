@@ -1,16 +1,12 @@
 apiVersion: argoproj.io/v1alpha1
 kind: ApplicationSet
 metadata:
-  name: platform-root
+  name: platform-applications
   namespace: argocd
 spec:
   generators:
   - list:
       elements:
-      - name: bootstrap
-        path: apps/bootstrap
-        project: platform-production
-        syncWave: "0"
       - name: observability
         path: apps/observability
         project: platform-production
@@ -51,10 +47,7 @@ spec:
         path: apps/webui/frontend
         project: platform-production
         syncWave: "4"
-      - name: ollama
-        path: apps/ollama
-        project: platform-production
-        syncWave: "4"
+
   template:
     metadata:
       name: "platform-{{name}}"
@@ -73,9 +66,6 @@ spec:
         automated:
           prune: true
           selfHeal: true
-          allowEmpty: false
         syncOptions:
-        - CreateNamespace=true
-        - ApplyOutOfSyncOnly=true
-        - PrunePropagationPolicy=foreground
-        - PruneLast=true
+        - "CreateNamespace=true"
+        - "ApplyOutOfSyncOnly=true"
