@@ -94,13 +94,13 @@ metadata:
   namespace: platform-clickhouse
 data:
   config.xml: |
-    lickhousese>
+    <yandex>
       <logger>
         <level>information</level>
         <console>true</console>
       </logger>
       <listen_host>0.0.0.0</listen_host>
-    </clickhouse>
+    </yandex>
   init.sql: |
     CREATE DATABASE IF NOT EXISTS otel;
 
