@@ -1,0 +1,28 @@
+name: devinfra-mcp
+description: DevInfra tools MCP server (repo + k8s + GitOps)
+version: 1.0.0
+
+server:
+  command: python3
+  args:
+    - -m
+    - mcp.server.devinfra_tools
+  env:
+    REPO_ROOT: /workspace/repo
+    KUBECONFIG: /etc/kubernetes/admin.conf
+    GIT_REMOTE: origin
+    GIT_MAIN_BRANCH: HEAD
+
+tools:
+  - name: read_repo
+    description: Read files from the monorepo by glob
+  - name: write_repo
+    description: Apply unified diff and commit to branch
+  - name: generate_k8s_yaml
+    description: Store high-level spec and prepare directory for YAML generation
+  - name: validate_k8s_yaml
+    description: Validate manifests via kubectl --dry-run
+  - name: deploy_via_gitops
+    description: Commit & push branch for Argo CD sync
+  - name: run_tests
+    description: Run test command in the repo

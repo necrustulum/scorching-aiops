@@ -1,0 +1,23 @@
+# platform-devinfra-policies.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: devinfra-allow-agent-server
+  namespace: platform-devinfra
+spec:
+  podSelector:
+    matchLabels:
+      app: devinfra-agent
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: platform-webui
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: platform-agent-server
+      ports:
+        - protocol: TCP
+          port: 8000

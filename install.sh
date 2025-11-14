@@ -156,6 +156,9 @@ build_and_load_local_images() {
   docker build -t aiops-webui-local ./apps/webui/frontend
   kind load docker-image aiops-webui-local --name aiops-platform
 
+  docker build -t devinfra-agent-local ./services/devinfra_agent
+  kind load docker-image devinfra-agent-local --name aiops-platform
+
   log_success "Локальные образы загружены в kind (aiops-correlator-local, remediation-controller-local, aiops-webui-local)."
 }
 

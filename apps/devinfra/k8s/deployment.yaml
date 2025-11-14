@@ -1,0 +1,78 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-devinfra
+  labels:
+    kubernetes.io/metadata.name: platform-devinfra
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: devinfra-agent
+  namespace: platform-devinfra
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: devinfra-agent
+  namespace: platform-devinfra
+  labels:
+    app: devinfra-agent
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: devinfra-agent
+  template:
+    metadata:
+      labels:
+        app: devinfra-agent
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+    spec:
+      serviceAccountName: devinfra-agent
+      containers:
+        - name: devinfra-agent
+          image: devinfra-agent-local
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: REFACTAPIURL
+              value: "http://refact-agent.platform-agent-server.svc:8001/v1/chat/completions"
+            - name: REFACTAPIKEY
+              valueFrom:
+                secretKeyRef:
+                  name: refact-agent-secrets
+                  key: api-key
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+          readinessProbe:
+            httpGet:
+              path: /api/devinfra/health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /api/devinfra/health
+              port: 8000
+            initialDelaySeconds: 30
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: devinfra-agent
+  namespace: platform-devinfra
+spec:
+  selector:
+    app: devinfra-agent
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000

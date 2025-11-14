@@ -129,6 +129,12 @@ spec:
         syncWave: "4"
         namespace: platform-webui
 
+      - name: devinfra-agent
+        path: apps/devinfra
+        project: platform-production
+        syncWave: "3"
+        namespace: platform-devinfra
+
   template:
     metadata:
       name: "platform-{{name}}"
