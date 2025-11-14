@@ -1,0 +1,46 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: webui-frontend
+  namespace: platform-webui
+  labels:
+    app: webui-frontend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: webui-frontend
+  template:
+    metadata:
+      labels:
+        app: webui-frontend
+    spec:
+      containers:
+        - name: webui-frontend
+          image: aiops-webui-local
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3000
+              name: http
+          env:
+            - name: NODE_ENV
+              value: "production"
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "500m"
+              memory: "1Gi"

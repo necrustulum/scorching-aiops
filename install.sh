@@ -142,7 +142,7 @@ install_opentelemetry_operator() {
 }
 
 build_and_load_local_images() {
-  log_info "Собираем локальные образы aiops-correlator и remediation-controller и грузим их в kind..."
+  log_info "Собираем локальные образы aiops-correlator, remediation-controller и webui-frontend и грузим их в kind..."
 
   # 1) aiops-correlator
   docker build -t aiops-correlator-local ./services/aiops-correlator
@@ -152,7 +152,11 @@ build_and_load_local_images() {
   docker build -t remediation-controller-local ./services/remediation-controller
   kind load docker-image remediation-controller-local --name aiops-platform
 
-  log_success "Локальные образы загружены в kind (aiops-correlator-local, remediation-controller-local)."
+  # 3) webui-frontend (Next.js)
+  docker build -t aiops-webui-local ./apps/webui/frontend
+  kind load docker-image aiops-webui-local --name aiops-platform
+
+  log_success "Локальные образы загружены в kind (aiops-correlator-local, remediation-controller-local, aiops-webui-local)."
 }
 
 bootstrap_platform() {

@@ -71,42 +71,63 @@ spec:
         path: apps/observability
         project: platform-production
         syncWave: "1"
+        namespace: platform-observability
+
       - name: clickhouse
         path: apps/clickhouse
         project: platform-production
         syncWave: "1"
+        namespace: platform-clickhouse
+
       - name: tetragon
         path: apps/tetragon
         project: platform-production
         syncWave: "2"
+        namespace: platform-tetragon
+
       - name: tetragon-policy
         path: apps/tetragon-policy
         project: platform-production
         syncWave: "2"
+        namespace: platform-tetragon
+
       - name: neo4j
         path: apps/neo4j
         project: platform-production
         syncWave: "2"
+        namespace: platform-neo4j
+
       - name: aiops-correlator
         path: services/aiops-correlator/k8s
         project: platform-production
         syncWave: "3"
+        namespace: platform-aiops-correlator
+
       - name: remediation-controller
         path: services/remediation-controller/k8s
         project: platform-production
         syncWave: "3"
+        namespace: platform-remediation-controller
+
       - name: agent-server
         path: apps/agent-server
         project: platform-production
         syncWave: "3"
+        namespace: platform-agent-server
+
+      # Web UI backend (FastAPI)
       - name: webui-backend
-        path: apps/webui/backend
+        path: apps/webui/backend/k8s
         project: platform-production
         syncWave: "4"
+        namespace: platform-webui
+
+      # Web UI frontend (Next.js)
       - name: webui-frontend
-        path: apps/webui/frontend
+        path: apps/webui/frontend/k8s
         project: platform-production
         syncWave: "4"
+        namespace: platform-webui
 
   template:
     metadata:
@@ -121,7 +142,7 @@ spec:
         path: "{{path}}"
       destination:
         server: "https://kubernetes.default.svc"
-        namespace: "platform-{{name}}"
+        namespace: "{{namespace}}"
       syncPolicy:
         automated:
           prune: true
