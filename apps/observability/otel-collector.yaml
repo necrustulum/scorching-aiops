@@ -4,7 +4,6 @@ metadata:
   name: otel-collector
   namespace: platform-observability
 spec:
-  # Важно: используем contrib-образ, в нём есть clickhouse exporter
   image: otel/opentelemetry-collector-contrib:0.97.0
   mode: deployment
   replicas: 2
@@ -32,13 +31,11 @@ spec:
         loglevel: info
 
       clickhouse:
-        # Адрес ClickHouse в кластере
         endpoint: tcp://clickhouse.platform-clickhouse.svc:9000?dial_timeout=10s&compress=lz4
         database: otel
         username: default
         password: clickhouse_password
 
-        # Рекомендуемые опции из README clickhouseexporter
         async_insert: true
         create_schema: true
         timeout: 5s
