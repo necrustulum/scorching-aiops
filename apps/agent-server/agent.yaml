@@ -1,3 +1,4 @@
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -24,19 +25,17 @@ spec:
           image: smallcloud/refact_self_hosting:latest
           imagePullPolicy: IfNotPresent
           ports:
-            - containerPort: 8001
-              name: lsp
             - containerPort: 8008
-              name: metrics
+              name: http
           env:
-            # API ключ Refact: обязателен, должен быть реальным, не "CHANGE_ME"
+            # API‑ключ Refact: обязательно задать реальный, не "CHANGE_ME"
             - name: APIKEY
               valueFrom:
                 secretKeyRef:
                   name: refact-agent-secrets
                   key: api-key
 
-            # Интеграция с Neo4j (твоя логика AIOps)
+            # Интеграция с Neo4j (твоя AIOps‑логика)
             - name: NEO4J_URI
               value: "bolt://neo4j.platform-neo4j.svc:7687"
             - name: NEO4J_USER
@@ -57,40 +56,31 @@ spec:
                   name: clickhouse-auth
                   key: dsn
 
-            # Опционально: выбрать более лёгкую модель для CPU (см. таблицу в официальном README)
-            # Пример: medium модель, требующая меньше RAM
+            # Опционально: зафиксировать CPU‑модель полегче
             # - name: MODEL
-            #   value: "CONTRASTcode/medium/multi"
+            #   value: "thenlper/gte-base/cpu"
 
-          # ВАЖНО: ресурсы.
-          # Для self-hosted Refact официально рекомендуются несколько гигабайт RAM
-          # (для крупных моделей 8–12Gi и более). Для демо-стенда на kind/WSL
-          # разумный минимум — поднять лимит до 4–6Gi.
           resources:
             requests:
               cpu: "1"
               memory: "3Gi"
             limits:
               cpu: "2"
+              # memory специально не ограничиваем жёстко, чтобы не ловить OOM от K8s
+              # и упираться только в RAM WSL/Docker VM
 
-          livenessProbe:
-            httpGet:
-              path: /healthz
-              port: 8001
-            initialDelaySeconds: 60
-            periodSeconds: 10
-            timeoutSeconds: 2
-            failureThreshold: 5
-
+          # Readiness по WebUI/HTTP API Refact (порт 8008), как в официальном Docker run
           readinessProbe:
             httpGet:
-              path: /healthz
-              port: 8001
-            initialDelaySeconds: 20
-            periodSeconds: 5
-            timeoutSeconds: 2
-            failureThreshold: 3
+              path: /
+              port: 8008
+            initialDelaySeconds: 60
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 10
 
+          # Liveness можно не ставить: пусть pod живёт, пока реально не упадёт
+          # (если очень нужно — можно позже повесить / на 8008)
 ---
 apiVersion: v1
 kind: Service
@@ -101,9 +91,6 @@ spec:
   selector:
     app: refact-agent
   ports:
-    - name: lsp
-      port: 8001
-      targetPort: 8001
-    - name: metrics
+    - name: http
       port: 8008
       targetPort: 8008
