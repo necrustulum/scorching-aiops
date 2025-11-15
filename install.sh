@@ -338,23 +338,45 @@ EOF
 # -------------------------------
 # 7. OpenTelemetry Operator
 # -------------------------------
+# -------------------------------
+# 7. OpenTelemetry Operator
+# -------------------------------
 install_opentelemetry_operator() {
   log_info "Установка OpenTelemetry Operator..."
 
-  helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts >/dev/null 2>&1 || true
-  helm repo update >/dev/null 2>&1 || true
+  # 1. Гарантированно добавляем Helm‑репозиторий, если его ещё нет
+  if ! helm repo list 2>/dev/null | grep -q '^open-telemetry'; then
+    log_info "Добавляем Helm‑репозиторий open-telemetry..."
+    if ! helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts; then
+      log_warn "Не удалось добавить репозиторий open-telemetry — пропускаем установку оператора."
+      return 0
+    fi
+  fi
 
-  helm upgrade --install opentelemetry-operator open-telemetry/opentelemetry-operator \
-    --namespace opentelemetry-operator-system \
-    --create-namespace \
-    --set admissionWebhooks.certManager.enabled=false \
-    --set admissionWebhooks.autoGenerateCert.enabled=true
+  # 2. Обновляем индекс (если нет сети, не валим установку целиком)
+  if ! helm repo update; then
+    log_warn "Не удалось обновить Helm‑репозитории — пропускаем установку OpenTelemetry Operator."
+    return 0
+  fi
+
+  # 3. Ставим оператор; при ошибке не роняем весь install.sh
+  if ! helm upgrade --install opentelemetry-operator open-telemetry/opentelemetry-operator \
+      --namespace opentelemetry-operator-system \
+      --create-namespace \
+      --set admissionWebhooks.certManager.enabled=false \
+      --set admissionWebhooks.autoGenerateCert.enabled=true; then
+    log_warn "Не удалось установить OpenTelemetry Operator — платформа продолжит работу без него."
+    return 0
+  fi
 
   log_info "Ожидание готовности OpenTelemetry Operator..."
-  kubectl wait --for=condition=Ready pod \
-    -n opentelemetry-operator-system \
-    -l "app.kubernetes.io/instance=opentelemetry-operator" \
-    --timeout=300s
+  if ! kubectl wait --for=condition=Ready pod \
+      -n opentelemetry-operator-system \
+      -l "app.kubernetes.io/instance=opentelemetry-operator" \
+      --timeout=300s; then
+    log_warn "Поды OpenTelemetry Operator не успели перейти в Ready — продолжим установку без ожидания."
+    return 0
+  fi
 
   log_success "OpenTelemetry Operator установлен."
 }
