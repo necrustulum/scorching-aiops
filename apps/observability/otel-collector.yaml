@@ -4,12 +4,10 @@ metadata:
   name: otel-collector
   namespace: platform-observability
 spec:
-  # Можно оставить 0.139.0, но конфиг ниже будет работать и на 0.97.0.
   image: otel/opentelemetry-collector-contrib:0.139.0
   mode: deployment
   replicas: 2
-
-  config: |
+  config:
     receivers:
       otlp:
         protocols:
@@ -28,17 +26,13 @@ spec:
         send_batch_size: 10000
 
     exporters:
-      logging:
-        loglevel: info
-
+      debug:
+        verbosity: basic
       clickhouse:
-        # нативный порт ClickHouse
-        endpoint: tcp://clickhouse.platform-clickhouse.svc:9000?dial_timeout=10s
+        endpoint: "tcp://clickhouse.platform-clickhouse.svc:9000?dial_timeout=10s"
         database: otel
         username: default
         password: clickhouse_password
-
-        # простые имена таблиц, как в изначальном артефакте
         logs_table_name: logs
         traces_table_name: traces
         metrics_table_name: metrics
@@ -48,12 +42,12 @@ spec:
         traces:
           receivers: [otlp]
           processors: [memory_limiter, batch]
-          exporters: [clickhouse, logging]
+          exporters: [clickhouse, debug]
         metrics:
           receivers: [otlp]
           processors: [memory_limiter, batch]
-          exporters: [clickhouse, logging]
+          exporters: [clickhouse, debug]
         logs:
           receivers: [otlp]
           processors: [memory_limiter, batch]
-          exporters: [clickhouse, logging]
+          exporters: [clickhouse, debug]

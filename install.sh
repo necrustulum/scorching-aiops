@@ -118,65 +118,55 @@ install_argocd() {
 install_opentelemetry_operator() {
   log_info "Устанавливаем OpenTelemetry Operator (CRD для OpenTelemetryCollector, без cert-manager)..."
 
-  # Добавляем репозиторий и обновляем индекс
   helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts >/dev/null 2>&1 || true
   helm repo update >/dev/null 2>&1 || true
 
-  # Устанавливаем оператор:
-  # - без зависимости от cert-manager
-  # - с автогенерацией self-signed сертификата
   helm upgrade --install opentelemetry-operator open-telemetry/opentelemetry-operator \
     --namespace opentelemetry-operator-system \
     --create-namespace \
     --set admissionWebhooks.certManager.enabled=false \
     --set admissionWebhooks.autoGenerateCert.enabled=true
 
-  # Ждём готовности pod'ов по лейблу инстанса, а не по жёсткому имени Deployment
   log_info "Ждём готовности pods OpenTelemetry Operator..."
   kubectl wait --for=condition=Ready pod \
     -n opentelemetry-operator-system \
     -l "app.kubernetes.io/instance=opentelemetry-operator" \
     --timeout=300s
 
-  log_success "OpenTelemetry Operator установлен и готов (CRD opentelemetry.io/* доступны)."
+  log_success "OpenTelemetry Operator установлен и готов."
 }
 
 build_and_load_local_images() {
-  log_info "Собираем локальные образы aiops-correlator, remediation-controller и webui-frontend и грузим их в kind..."
+  log_info "Собираем локальные образы и грузим их в kind..."
 
-  # 1) aiops-correlator
   docker build -t aiops-correlator-local ./services/aiops-correlator
   kind load docker-image aiops-correlator-local --name aiops-platform
 
-  # 2) remediation-controller
   docker build -t remediation-controller-local ./services/remediation-controller
   kind load docker-image remediation-controller-local --name aiops-platform
 
-  # 3) webui-frontend (Next.js)
   docker build -t aiops-webui-local ./apps/webui/frontend
   kind load docker-image aiops-webui-local --name aiops-platform
 
   docker build -t devinfra-agent-local ./services/devinfra_agent
   kind load docker-image devinfra-agent-local --name aiops-platform
 
-  log_success "Локальные образы загружены в kind (aiops-correlator-local, remediation-controller-local, aiops-webui-local)."
+  log_success "Локальные образы загружены в kind (aiops-correlator-local, remediation-controller-local, aiops-webui-local, devinfra-agent-local)."
 }
 
 bootstrap_platform() {
   log_info "Применяем платформенные манифесты..."
 
-  # 1. AppProject (желателен, но не обязателен)
   if [ -f "platform-project.yaml" ]; then
     kubectl apply -f platform-project.yaml
-    log_success "platform-project.yaml (AppProject platform-production) применён."
+    log_success "platform-project.yaml применён."
   else
-    log_warn "platform-project.yaml не найден – Argo CD будет использовать project=default, пока не добавишь AppProject."
+    log_warn "platform-project.yaml не найден – будет использоваться project=default."
   fi
 
-  # 2. Основной platform.yaml: namespaces + ApplicationSet + часть RBAC/NP/дашбордов
   if [ -f "platform.yaml" ]; then
     if ! kubectl apply -f platform.yaml; then
-      log_warn "Некоторые ресурсы из platform.yaml не применились (например, HelmChart) – это ожидаемо, продолжаем."
+      log_warn "Некоторые ресурсы из platform.yaml могли не примениться (например, HelmChart) – продолжаем."
     fi
     log_success "platform.yaml применён."
   else
@@ -184,7 +174,6 @@ bootstrap_platform() {
     exit 1
   fi
 
-  # 3. Секреты (grafana-admin, neo4j-auth, clickhouse-auth, refact-agent-secrets)
   if [ -f "platform-secrets.yaml" ]; then
     kubectl apply -f platform-secrets.yaml
     log_success "platform-secrets.yaml применён."
@@ -192,19 +181,16 @@ bootstrap_platform() {
     log_warn "platform-secrets.yaml не найден – Neo4j/ClickHouse/Grafana/агент могут не стартовать."
   fi
 
-  # 4. Дополнительные сетевые политики
   if [ -f "platform-policies.yaml" ]; then
     kubectl apply -f platform-policies.yaml
     log_success "platform-policies.yaml применён."
   fi
 
-  # 5. Custom Prometheus metrics
   if [ -f "platform-metrics.yaml" ]; then
     kubectl apply -f platform-metrics.yaml
     log_success "platform-metrics.yaml применён."
   fi
 
-  # 6. RBAC (correlator, remediation-controller)
   if [ -f "platform-roles.yaml" ]; then
     kubectl apply -f platform-roles.yaml
     log_success "platform-roles.yaml применён."
@@ -247,7 +233,7 @@ main() {
   create_cluster
   install_argocd
   install_opentelemetry_operator
-  build_and_load_local_images 
+  build_and_load_local_images
   bootstrap_platform
   display_access_info
   log_success "Установка завершена."
