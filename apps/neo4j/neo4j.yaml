@@ -47,7 +47,7 @@ spec:
               value: "512m"
 
             # Отключаем строгую валидацию конфигурации
-            - name: NEO4J_server_config_strict__validation__enabled
+            - name: NEO4J_server_config_strict__validation_enabled
               value: "false"
 
             # Игнорируем авто-созданные NEO4J_PORT_* переменные
