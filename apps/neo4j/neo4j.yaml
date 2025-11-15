@@ -50,9 +50,9 @@ spec:
             - name: NEO4J_server_config_strict__validation_enabled
               value: "false"
 
-            # Игнорируем авто-созданные NEO4J_PORT_* переменные
+            # Игнорируем авто-созданные PORT_* переменные (PORT_7474_TCP_..., PORT_7687_TCP_...)
             - name: NEO4J_dbms_env_config_ignore__list
-              value: "NEO4J_PORT_7474_TCP_ADDR,NEO4J_PORT_7474_TCP_PORT,NEO4J_PORT_7687_TCP_ADDR,NEO4J_PORT_7687_TCP_PORT"
+              value: "PORT_7474_TCP_ADDR,PORT_7474_TCP_PORT,PORT_7687_TCP_ADDR,PORT_7687_TCP_PORT"
 
           volumeMounts:
             - name: data
