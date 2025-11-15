@@ -24,18 +24,19 @@ spec:
           ports:
             - containerPort: 8080
           env:
-            - name: NEO4JURI
+            - name: NEO4J_URI
               value: bolt://neo4j.platform-neo4j.svc:7687
-            - name: NEO4JUSER
+            - name: NEO4J_USER
               valueFrom:
                 secretKeyRef:
                   name: neo4j-auth
                   key: username
-            - name: NEO4JPASSWORD
+            - name: NEO4J_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: neo4j-auth
                   key: password
+
 ---
 apiVersion: v1
 kind: Service

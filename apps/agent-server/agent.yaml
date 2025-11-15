@@ -20,56 +20,77 @@ spec:
         prometheus.io/path: "/metrics"
     spec:
       containers:
-      - name: refact-agent
-        image: smallcloud/refact_self_hosting:latest
-        imagePullPolicy: IfNotPresent
-        ports:
-        - containerPort: 8001
-          name: lsp
-        - containerPort: 8008
-          name: metrics
-        env:
-        - name: APIKEY
-          valueFrom:
-            secretKeyRef:
-              name: refact-agent-secrets
-              key: api-key
-        - name: NEO4J_URI
-          value: "bolt://neo4j.platform-neo4j.svc:7687"
-        - name: NEO4J_USER
-          valueFrom:
-            secretKeyRef:
-              name: neo4j-auth
-              key: username
-        - name: NEO4J_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: neo4j-auth
-              key: password
-        - name: CLICKHOUSE_DSN
-          valueFrom:
-            secretKeyRef:
-              name: clickhouse-auth
-              key: dsn
-        resources:
-          requests:
-            memory: "1Gi"
-            cpu: "500m"
-          limits:
-            memory: "2Gi"
-            cpu: "1000m"
-        livenessProbe:
-          httpGet:
-            path: /healthz
-            port: 8001
-          initialDelaySeconds: 30
-          periodSeconds: 10
-        readinessProbe:
-          httpGet:
-            path: /healthz
-            port: 8001
-          initialDelaySeconds: 5
-          periodSeconds: 5
+        - name: refact-agent
+          image: smallcloud/refact_self_hosting:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8001
+              name: lsp
+            - containerPort: 8008
+              name: metrics
+          env:
+            # API ключ Refact: обязателен, должен быть реальным, не "CHANGE_ME"
+            - name: APIKEY
+              valueFrom:
+                secretKeyRef:
+                  name: refact-agent-secrets
+                  key: api-key
+
+            # Интеграция с Neo4j (твоя логика AIOps)
+            - name: NEO4J_URI
+              value: "bolt://neo4j.platform-neo4j.svc:7687"
+            - name: NEO4J_USER
+              valueFrom:
+                secretKeyRef:
+                  name: neo4j-auth
+                  key: username
+            - name: NEO4J_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: neo4j-auth
+                  key: password
+
+            # Интеграция с ClickHouse (DSN из секрета)
+            - name: CLICKHOUSE_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: clickhouse-auth
+                  key: dsn
+
+            # Опционально: выбрать более лёгкую модель для CPU (см. таблицу в официальном README)
+            # Пример: medium модель, требующая меньше RAM
+            # - name: MODEL
+            #   value: "CONTRASTcode/medium/multi"
+
+          # ВАЖНО: ресурсы.
+          # Для self-hosted Refact официально рекомендуются несколько гигабайт RAM
+          # (для крупных моделей 8–12Gi и более). Для демо-стенда на kind/WSL
+          # разумный минимум — поднять лимит до 4–6Gi.
+          resources:
+            requests:
+              cpu: "1"
+              memory: "3Gi"
+            limits:
+              cpu: "2"
+              memory: "6Gi"
+
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8001
+            initialDelaySeconds: 60
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 5
+
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8001
+            initialDelaySeconds: 20
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
 
 ---
 apiVersion: v1
@@ -81,9 +102,9 @@ spec:
   selector:
     app: refact-agent
   ports:
-  - name: lsp
-    port: 8001
-    targetPort: 8001
-  - name: metrics
-    port: 8008
-    targetPort: 8008
+    - name: lsp
+      port: 8001
+      targetPort: 8001
+    - name: metrics
+      port: 8008
+      targetPort: 8008
