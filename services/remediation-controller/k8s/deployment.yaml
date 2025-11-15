@@ -15,21 +15,30 @@ spec:
     spec:
       serviceAccountName: remediation-sa
       containers:
-      - name: controller
-        image: remediation-controller-local
-        imagePullPolicy: IfNotPresent
-        ports:
-        - containerPort: 8080
-        env:
-        - name: PORT
-          value: "8080"
-        resources:
-          requests:
-            memory: "128Mi"
-            cpu: "100m"
-          limits:
-            memory: "256Mi"
-            cpu: "200m"
+        - name: controller
+          image: remediation-controller-local
+          ports:
+            - containerPort: 8080
+          env:
+            - name: NEO4JURI
+              value: bolt://neo4j.platform-neo4j.svc:7687
+            - name: NEO4JUSER
+              valueFrom:
+                secretKeyRef:
+                  name: neo4j-auth
+                  key: username
+            - name: NEO4JPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: neo4j-auth
+                  key: password
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
 
 ---
 apiVersion: v1
