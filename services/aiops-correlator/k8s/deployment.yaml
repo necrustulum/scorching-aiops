@@ -15,7 +15,7 @@ spec:
     spec:
       containers:
       - name: correlator
-        image: aiops-correlator-local
+        image: ghcr.io/your-org/aiops-correlator:latest
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8080

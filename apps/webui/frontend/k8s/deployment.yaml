@@ -17,7 +17,7 @@ spec:
     spec:
       containers:
         - name: webui-frontend
-          image: aiops-webui-local
+          image: ghcr.io/your-org/aiops-webui:latest
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 3000
