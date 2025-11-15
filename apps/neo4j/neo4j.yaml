@@ -28,8 +28,8 @@ spec:
             - containerPort: 7687
               name: bolt
           env:
-            # Инициализация пароля по официальной документации Neo4j Docker
-            # NEO4J_AUTH задаёт ТОЛЬКО стартовый пароль до первого запуска.
+            # Официальный способ задать стартовый пароль:
+            # NEO4J_AUTH=neo4j/password
             - name: NEO4J_AUTH
               value: "neo4j/password"
 
@@ -63,7 +63,7 @@ spec:
               cpu: "500m"
               memory: "2Gi"
 
-          # Более мягкие пробы, чтобы не убивать Neo4j во время старта
+          # Мягкие проверки, чтобы не убивать Neo4j во время старта
           livenessProbe:
             httpGet:
               path: /

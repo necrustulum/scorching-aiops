@@ -18,7 +18,7 @@ spec:
     spec:
       serviceAccountName: remediation-sa
 
-      # Ждём, пока Neo4j реально откроет Bolt-порт, чтобы не падать по connection refused
+      # Ждём Neo4j, чтобы не ловить connection refused
       initContainers:
         - name: wait-for-neo4j
           image: busybox:1.36
@@ -32,7 +32,6 @@ spec:
                 sleep 3
               done
               echo "Neo4j is up, starting remediation-controller."
-          # небольшие лимиты, чтобы не мешать планировщику
           resources:
             requests:
               cpu: "10m"
@@ -47,14 +46,15 @@ spec:
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8080
+
           env:
-            # URL Neo4j (Bolt). Используем и официальный NEO4J_URI, и старый NEO4JURI.
+            # URL Neo4j (Bolt). Даём оба варианта, на случай если код ждёт старое имя.
             - name: NEO4J_URI
               value: "bolt://neo4j.platform-neo4j.svc:7687"
             - name: NEO4JURI
               value: "bolt://neo4j.platform-neo4j.svc:7687"
 
-            # Имя пользователя (оба варианта, чтобы код взял то, что ожидает)
+            # Имя пользователя (оба варианта: новое и старое)
             - name: NEO4J_USERNAME
               valueFrom:
                 secretKeyRef:
