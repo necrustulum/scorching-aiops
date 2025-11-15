@@ -18,7 +18,7 @@ spec:
     spec:
       serviceAccountName: remediation-sa
 
-      # Ждём Neo4j, чтобы не ловить connection refused
+      # Ждём Neo4j, чтобы не ловить connection refused на VerifyConnectivity
       initContainers:
         - name: wait-for-neo4j
           image: busybox:1.36
@@ -46,10 +46,8 @@ spec:
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8080
-
           env:
-            # Ровно то, что читает main.go:
-            # NEO4J_URI (с дефолтом), NEO4J_USER, NEO4J_PASSWORD
+            # Ровно то, что читает main.go
             - name: NEO4J_URI
               value: "bolt://neo4j.platform-neo4j.svc:7687"
             - name: NEO4J_USER
@@ -62,7 +60,6 @@ spec:
                 secretKeyRef:
                   name: neo4j-auth
                   key: password
-
           resources:
             requests:
               cpu: "100m"
@@ -94,18 +91,29 @@ kind: ClusterRole
 metadata:
   name: remediation-role
 rules:
+  # Доступ к Pod'ам для рестартов
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "delete"]
+
+  # Доступ к деплойментам / ReplicaSet'ам для scale/rollback
   - apiGroups: ["apps"]
     resources: ["deployments", "replicasets"]
     verbs: ["get", "list", "patch", "update"]
+
   - apiGroups: ["apps"]
     resources: ["deployments/scale"]
     verbs: ["get", "update"]
+
   - apiGroups: ["apps"]
     resources: ["deployments/rollback"]
     verbs: ["create"]
+
+  # НОВОЕ: права читать список namespaces (как требует NewRemediationController)
+  # Это кластерный ресурс, поэтому нужен ClusterRole с ресурсом "namespaces".
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
