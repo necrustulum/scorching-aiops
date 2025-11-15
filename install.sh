@@ -338,9 +338,6 @@ EOF
 # -------------------------------
 # 7. OpenTelemetry Operator
 # -------------------------------
-# -------------------------------
-# 7. OpenTelemetry Operator
-# -------------------------------
 install_opentelemetry_operator() {
   log_info "Установка OpenTelemetry Operator..."
 

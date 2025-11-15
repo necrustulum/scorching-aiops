@@ -48,31 +48,16 @@ spec:
             - containerPort: 8080
 
           env:
-            # URL Neo4j (Bolt). Даём оба варианта, на случай если код ждёт старое имя.
+            # Ровно то, что читает main.go:
+            # NEO4J_URI (с дефолтом), NEO4J_USER, NEO4J_PASSWORD
             - name: NEO4J_URI
               value: "bolt://neo4j.platform-neo4j.svc:7687"
-            - name: NEO4JURI
-              value: "bolt://neo4j.platform-neo4j.svc:7687"
-
-            # Имя пользователя (оба варианта: новое и старое)
-            - name: NEO4J_USERNAME
+            - name: NEO4J_USER
               valueFrom:
                 secretKeyRef:
                   name: neo4j-auth
                   key: username
-            - name: NEO4JUSER
-              valueFrom:
-                secretKeyRef:
-                  name: neo4j-auth
-                  key: username
-
-            # Пароль (оба варианта)
             - name: NEO4J_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: neo4j-auth
-                  key: password
-            - name: NEO4JPASSWORD
               valueFrom:
                 secretKeyRef:
                   name: neo4j-auth
