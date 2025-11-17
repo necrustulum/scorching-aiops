@@ -1,20 +1,67 @@
-apiVersion: argoproj.io/v1alpha1
-kind: Application
+apiVersion: apps/v1
+kind: Deployment
 metadata:
-  name: platform-webui-backend
-  namespace: argocd
+  name: webui-backend
+  namespace: platform-webui
+  labels:
+    app: webui-backend
 spec:
-  project: platform-production
-  source:
-    repoURL: "https://gitverse.ru/necrustulum/refact-agent.git"
-    targetRevision: "HEAD"
-    path: apps/webui/backend
-  destination:
-    server: https://kubernetes.default.svc
-    namespace: platform-webui
-  syncPolicy:
-    automated:
-      prune: true
-      selfHeal: true
-    syncOptions:
-    - CreateNamespace=true
+  replicas: 1
+  selector:
+    matchLabels:
+      app: webui-backend
+  template:
+    metadata:
+      labels:
+        app: webui-backend
+    spec:
+      containers:
+        - name: webui-backend
+          # ВАЖНО: имя образа должно совпадать с тем, как ты его собираешь и загружаешь в kind.
+          # Если ты билдишь по-другому — поменяй строку image.
+          image: ghcr.io/your-org/aiops-webui-backend:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+          env:
+            # Настройки Neo4j для api.py
+            - name: NEO4J_URI
+              value: "bolt://neo4j.platform-neo4j.svc:7687"
+            - name: NEO4J_USER
+              valueFrom:
+                secretKeyRef:
+                  name: neo4j-auth
+                  key: username
+            - name: NEO4J_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: neo4j-auth
+                  key: password
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 20
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: webui-backend
+  namespace: platform-webui
+  labels:
+    app: webui-backend
+spec:
+  selector:
+    app: webui-backend
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+  type: ClusterIP

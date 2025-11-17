@@ -4,6 +4,7 @@ const nextConfig = {
     return [
       {
         source: "/api/:path*",
+        // имя и порт сервиса backend'а в Kubernetes:
         destination:
           "http://aiops-webui-backend.platform-webui.svc:8000/api/:path*",
       },
