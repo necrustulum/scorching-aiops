@@ -1,7 +1,7 @@
 // apps/webui/frontend/app/layout.tsx
 import type { Metadata } from "next";
-import "./globals.css";
-import { GlassNavbar } from "@/components/GlassNavbar";
+import "../styles/globals.css";
+import { GlassNavbar } from "../components/GlassNavbar";
 
 export const metadata: Metadata = {
   title: "AIOps Platform",
