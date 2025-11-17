@@ -169,6 +169,16 @@ build_services() {
   docker build -t ghcr.io/your-org/mcp-aiops-server:latest .
   cd ../..
 
+  # Web UI backend (FastAPI)
+  log_info "Сборка Web UI backend..."
+  cd apps/webui/backend
+  if [ -f "Dockerfile" ]; then
+    docker build -t ghcr.io/your-org/aiops-webui-backend:latest .
+  else
+    log_warn "apps/webui/backend/Dockerfile не найден — backend не будет собран."
+  fi
+  cd ../../..
+
   # Web UI (Next.js)
   log_info "Сборка Web UI (frontend)..."
   cd apps/webui/frontend
@@ -408,6 +418,7 @@ load_images_to_kind() {
     "ghcr.io/your-org/remediation-controller:latest"
     "ghcr.io/your-org/mcp-aiops-server:latest"
     "ghcr.io/your-org/aiops-webui:latest"
+    "ghcr.io/your-org/aiops-webui-backend:latest"
   )
 
   for image in "${images[@]}"; do
