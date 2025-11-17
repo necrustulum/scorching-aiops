@@ -1,7 +1,7 @@
 /** @type {import('postcss-load-config').Config} */
 module.exports = {
   plugins: {
-    tailwindcss: {},
-    autoprefixer: {},
+    "@tailwindcss/postcss": {},  // новый плагин для Tailwind v4
+    // autoprefixer сейчас не обязателен — Tailwind v4 уже добавляет префиксы сам
   },
 };
