@@ -338,26 +338,36 @@ EOF
 # -------------------------------
 # 7. OpenTelemetry Operator
 # -------------------------------
+# -------------------------------
+# 7. OpenTelemetry Operator
+# -------------------------------
 install_opentelemetry_operator() {
-  log_info "Установка OpenTelemetry Operator..."
+  log_info "Установка OpenTelemetry Operator из GitVerse Helm-репозитория..."
 
-  # 1. Гарантированно добавляем Helm‑репозиторий, если его ещё нет
-  if ! helm repo list 2>/dev/null | grep -q '^open-telemetry'; then
-    log_info "Добавляем Helm‑репозиторий open-telemetry..."
-    if ! helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts; then
-      log_warn "Не удалось добавить репозиторий open-telemetry — пропускаем установку оператора."
+  # 1. Namespace под оператор (идемпотентно)
+  kubectl create namespace opentelemetry-operator-system \
+    --dry-run=client -o yaml | kubectl apply -f - || true
+
+  # 2. Добавляем твой Helm-репозиторий на GitVerse
+  #    Чарт уже запакован туда как opentelemetry-operator-0.99.0
+  if ! helm repo list 2>/dev/null | grep -q '^otel-local'; then
+    log_info "Добавляем Helm-репозиторий otel-local (GitVerse)..."
+    if ! helm repo add otel-local https://gitverse.ru/api/packages/necrustulum/helm; then
+      log_warn "Не удалось добавить репозиторий otel-local — пропускаем установку OpenTelemetry Operator."
       return 0
     fi
   fi
 
-  # 2. Обновляем индекс (если нет сети, не валим установку целиком)
+  # 3. Обновляем индекс (если нет сети до GitVerse, не валим установку целиком)
   if ! helm repo update; then
-    log_warn "Не удалось обновить Helm‑репозитории — пропускаем установку OpenTelemetry Operator."
+    log_warn "Не удалось обновить Helm-репозитории — пропускаем установку OpenTelemetry Operator."
     return 0
   fi
 
-  # 3. Ставим оператор; при ошибке не роняем весь install.sh
-  if ! helm upgrade --install opentelemetry-operator open-telemetry/opentelemetry-operator \
+  # 4. Ставим / обновляем оператор из otel-local/opentelemetry-operator
+  if ! helm upgrade --install opentelemetry-operator \
+      otel-local/opentelemetry-operator \
+      --version 0.99.0 \
       --namespace opentelemetry-operator-system \
       --create-namespace \
       --set admissionWebhooks.certManager.enabled=false \
@@ -366,6 +376,7 @@ install_opentelemetry_operator() {
     return 0
   fi
 
+  # 5. Ждём готовности подов оператора (но не роняем установку, если они долго стартуют)
   log_info "Ожидание готовности OpenTelemetry Operator..."
   if ! kubectl wait --for=condition=Ready pod \
       -n opentelemetry-operator-system \
@@ -375,7 +386,7 @@ install_opentelemetry_operator() {
     return 0
   fi
 
-  log_success "OpenTelemetry Operator установлен."
+  log_success "OpenTelemetry Operator установлен (GitVerse)."
 }
 
 # -------------------------------
