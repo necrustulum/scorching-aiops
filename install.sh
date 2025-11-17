@@ -194,7 +194,6 @@ MODE=""
 ADMIN_USER=""
 ADMIN_EMAIL=""
 GRAFANA_PASSWORD=""
-ARGOCD_PASSWORD=""
 NEO4J_PASSWORD=""
 
 configure_platform() {
@@ -208,7 +207,6 @@ configure_platform() {
 
   # Надёжные пароли
   GRAFANA_PASSWORD=$(openssl rand -base64 12 2>/dev/null || date +%s | sha256sum | base64 | head -c 12)
-  ARGOCD_PASSWORD=$(openssl rand -base64 12 2>/dev/null || date +%s | sha256sum | base64 | head -c 12)
   NEO4J_PASSWORD=$(openssl rand -base64 12 2>/dev/null || date +%s | sha256sum | base64 | head -c 12)
 
   cat > platform-config.yaml <<EOF
@@ -221,7 +219,6 @@ auth:
   admin_user: ${ADMIN_USER}
   admin_email: ${ADMIN_EMAIL}
   grafana_password: ${GRAFANA_PASSWORD}
-  argocd_password: ${ARGOCD_PASSWORD}
   neo4j_password: ${NEO4J_PASSWORD}
 
 features:
@@ -289,7 +286,34 @@ EOF
 }
 
 # -------------------------------
-# 6. Установка Argo CD
+# 6. metrics-server (для HPA)
+# -------------------------------
+install_metrics_server() {
+  log_info "Установка metrics-server..."
+
+  if kubectl -n kube-system get deploy metrics-server >/dev/null 2>&1; then
+    log_info "metrics-server уже установлен — пропускаем."
+    return 0
+  fi
+
+  if [ ! -f "apps/metrics-server/metrics-server.yaml" ]; then
+    log_warn "apps/metrics-server/metrics-server.yaml не найден — пропускаем установку metrics-server."
+    return 0
+  fi
+
+  kubectl apply -f apps/metrics-server/metrics-server.yaml
+
+  log_info "Ожидание готовности metrics-server..."
+  if ! kubectl -n kube-system rollout status deploy/metrics-server --timeout=180s; then
+    log_warn "metrics-server не успел перейти в Ready за 180 секунд, HPA могут быть Degraded."
+    return 0
+  fi
+
+  log_success "metrics-server установлен."
+}
+
+# -------------------------------
+# 7. Установка Argo CD
 # -------------------------------
 install_argocd() {
   log_info "Установка Argo CD..."
@@ -300,13 +324,6 @@ install_argocd() {
   log_info "Ожидание готовности Argo CD..."
   kubectl wait -n argocd --for=condition=available deployment/argocd-server --timeout=300s
   kubectl wait -n argocd --for=condition=available deployment/argocd-repo-server --timeout=300s
-
-  # Обновить пароль admin, если получилось сгенерировать
-  if [ -n "${ARGOCD_PASSWORD}" ]; then
-    log_info "Обновление пароля admin Argo CD..."
-    kubectl -n argocd patch secret argocd-secret \
-      -p '{"stringData": {"admin.password": "'"${ARGOCD_PASSWORD}"'"}}' >/dev/null 2>&1 || true
-  fi
 
   # Ingress (опционально, под nginx ingress)
   kubectl apply -n argocd -f - <<EOF
@@ -336,17 +353,14 @@ EOF
 }
 
 # -------------------------------
-# 7. OpenTelemetry Operator
+# 8. OpenTelemetry Operator
 # -------------------------------
 install_opentelemetry_operator() {
   log_info "Установка OpenTelemetry Operator из GitVerse Helm-репозитория..."
 
-  # 1. Namespace под оператор (идемпотентно)
   kubectl create namespace opentelemetry-operator-system \
     --dry-run=client -o yaml | kubectl apply -f - || true
 
-  # 2. Добавляем твой Helm-репозиторий на GitVerse
-  #    Чарт уже запакован туда как opentelemetry-operator-0.99.0
   if ! helm repo list 2>/dev/null | grep -q '^otel-local'; then
     log_info "Добавляем Helm-репозиторий otel-local (GitVerse)..."
     if ! helm repo add otel-local https://gitverse.ru/api/packages/necrustulum/helm; then
@@ -355,13 +369,11 @@ install_opentelemetry_operator() {
     fi
   fi
 
-  # 3. Обновляем индекс (если нет сети до GitVerse, не валим установку целиком)
   if ! helm repo update; then
     log_warn "Не удалось обновить Helm-репозитории — пропускаем установку OpenTelemetry Operator."
     return 0
   fi
 
-  # 4. Ставим / обновляем оператор из otel-local/opentelemetry-operator
   if ! helm upgrade --install opentelemetry-operator \
       otel-local/opentelemetry-operator \
       --version 0.99.0 \
@@ -373,7 +385,6 @@ install_opentelemetry_operator() {
     return 0
   fi
 
-  # 5. Ждём готовности подов оператора (но не роняем установку, если они долго стартуют)
   log_info "Ожидание готовности OpenTelemetry Operator..."
   if ! kubectl wait --for=condition=Ready pod \
       -n opentelemetry-operator-system \
@@ -387,7 +398,7 @@ install_opentelemetry_operator() {
 }
 
 # -------------------------------
-# 8. Загрузка Docker‑образов в kind
+# 9. Загрузка Docker‑образов в kind
 # -------------------------------
 load_images_to_kind() {
   log_info "Загрузка Docker‑образов в kind‑кластер \"${CLUSTER_NAME}\"..."
@@ -410,7 +421,7 @@ load_images_to_kind() {
 }
 
 # -------------------------------
-# 9. Bootstrap платформы (platform*.yaml)
+# 10. Bootstrap платформы (platform*.yaml)
 # -------------------------------
 bootstrap_platform() {
   log_info "Применение платформенных манифестов..."
@@ -458,7 +469,7 @@ bootstrap_platform() {
 }
 
 # -------------------------------
-# 10. Health‑check
+# 11. Health‑check
 # -------------------------------
 health_check() {
   log_info "Проверка состояния кластера и основных компонентов..."
@@ -488,7 +499,7 @@ health_check() {
 }
 
 # -------------------------------
-# 11. Cleanup временных файлов
+# 12. Cleanup временных файлов
 # -------------------------------
 cleanup() {
   log_info "Очистка временных файлов..."
@@ -497,7 +508,7 @@ cleanup() {
 }
 
 # -------------------------------
-# 12. Основной поток установки
+# 13. Основной поток установки
 # -------------------------------
 run_install() {
   log_info "Запуск установки AIOps Platform..."
@@ -508,6 +519,7 @@ run_install() {
   create_cluster
   build_services
   load_images_to_kind
+  install_metrics_server
   install_argocd
   install_opentelemetry_operator
   bootstrap_platform
@@ -523,7 +535,9 @@ run_install() {
    kubectl port-forward -n argocd svc/argocd-server 8080:443 --address 0.0.0.0 &
    Открыть: https://localhost:8080
    Логин:    admin
-   Пароль:   ${ARGOCD_PASSWORD:-"<смотри секрет argocd-initial-admin-secret>"}
+   Пароль:   <смотри secret argocd-initial-admin-secret>
+
+   kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath="{.data.password}" | base64 -d; echo
 
 2) Web UI:
    kubectl port-forward -n platform-webui svc/webui-frontend 3000:80 --address 0.0.0.0 &
@@ -565,7 +579,7 @@ Options:
   3. Интерактивная конфигурация платформы
   4. Создание kind‑кластера
   5. Сборка всех сервисов и загрузка образов в kind
-  6. Установка Argo CD и OpenTelemetry Operator
+  6. Установка metrics-server, Argo CD и OpenTelemetry Operator
   7. Применение platform*.yaml
   8. Базовые health‑checks
 EOF
@@ -577,7 +591,6 @@ EOF
       cleanup
       ;;
     *)
-      # Полная установка
       run_install
       ;;
   esac
