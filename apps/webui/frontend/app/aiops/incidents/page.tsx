@@ -1,7 +1,7 @@
-'use client';
+"use client";
 
-import React, { useState, useEffect } from 'react';
-import axios from 'axios';
+import React, { useState, useEffect } from "react";
+import axios from "axios";
 
 interface Incident {
   id: string;
@@ -9,8 +9,8 @@ interface Incident {
   confidence: number;
   timestamp: string;
   description: string;
-  severity: 'low' | 'medium' | 'high' | 'critical';
-  status: 'new' | 'investigating' | 'remediating' | 'resolved' | 'failed';
+  severity: "low" | "medium" | "high" | "critical";
+  status: "new" | "investigating" | "remediating" | "resolved" | "failed";
   remediation_playbook?: string;
   remediation_success?: boolean;
 }
@@ -32,7 +32,9 @@ interface RCAGraph {
 
 export default function IncidentsPage() {
   const [incidents, setIncidents] = useState<Incident[]>([]);
-  const [selectedIncident, setSelectedIncident] = useState<Incident | null>(null);
+  const [selectedIncident, setSelectedIncident] = useState<Incident | null>(
+    null
+  );
   const [rcaGraph, setRcaGraph] = useState<RCAGraph | null>(null);
   const [loading, setLoading] = useState(true);
   const [remediating, setRemediating] = useState<string | null>(null);
@@ -45,10 +47,10 @@ export default function IncidentsPage() {
 
   const fetchIncidents = async () => {
     try {
-      const response = await axios.get('/api/incidents');
-      setIncidents(response.data.incidents);
+      const response = await axios.get("/api/incidents");
+      setIncidents(response.data.incidents ?? response.data ?? []);
     } catch (error) {
-      console.error('Failed to fetch incidents:', error);
+      console.error("Failed to fetch incidents:", error);
     } finally {
       setLoading(false);
     }
@@ -59,7 +61,7 @@ export default function IncidentsPage() {
       const response = await axios.get(`/api/incidents/${incidentId}/rca`);
       setRcaGraph(response.data);
     } catch (error) {
-      console.error('Failed to fetch RCA:', error);
+      console.error("Failed to fetch RCA:", error);
     }
   };
 
@@ -69,7 +71,7 @@ export default function IncidentsPage() {
       await axios.post(`/api/remediate/${incidentId}`);
       await fetchIncidents();
     } catch (error) {
-      console.error('Failed to trigger remediation:', error);
+      console.error("Failed to trigger remediation:", error);
     } finally {
       setRemediating(null);
     }
@@ -82,165 +84,235 @@ export default function IncidentsPage() {
 
   const getStatusColor = (status: string) => {
     switch (status) {
-      case 'new': return 'bg-red-100 text-red-800';
-      case 'investigating': return 'bg-yellow-100 text-yellow-800';
-      case 'remediating': return 'bg-blue-100 text-blue-800';
-      case 'resolved': return 'bg-green-100 text-green-800';
-      default: return 'bg-gray-100 text-gray-800';
+      case "new":
+        return "bg-rose-500/20 text-rose-100 border border-rose-300/40";
+      case "investigating":
+        return "bg-amber-500/20 text-amber-100 border border-amber-300/40";
+      case "remediating":
+        return "bg-sky-500/20 text-sky-100 border border-sky-300/40";
+      case "resolved":
+        return "bg-emerald-500/20 text-emerald-100 border border-emerald-300/40";
+      case "failed":
+        return "bg-red-600/20 text-red-100 border border-red-400/50";
+      default:
+        return "bg-slate-500/20 text-slate-100 border border-slate-300/40";
     }
   };
 
   const getSeverityColor = (severity: string) => {
     switch (severity) {
-      case 'critical': return 'bg-red-500';
-      case 'high': return 'bg-orange-500';
-      case 'medium': return 'bg-yellow-500';
-      case 'low': return 'bg-green-500';
-      default: return 'bg-gray-500';
+      case "critical":
+        return "bg-red-500 shadow-red-500/60";
+      case "high":
+        return "bg-orange-500 shadow-orange-500/60";
+      case "medium":
+        return "bg-amber-400 shadow-amber-400/60";
+      case "low":
+        return "bg-emerald-400 shadow-emerald-400/60";
+      default:
+        return "bg-slate-400 shadow-slate-400/60";
     }
   };
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-        <div className="text-xl">Loading incidents...</div>
+      <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 flex items-center justify-center text-slate-100">
+        <div className="rounded-2xl border border-white/15 bg-white/10 px-6 py-4 shadow-xl shadow-slate-900/70 backdrop-blur-xl">
+          Загружаем инциденты...
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="mb-8">
-          <h1 className="text-3xl font-bold text-gray-900">AIOps Platform</h1>
-          <p className="text-gray-600">Incident Management & Root Cause Analysis</p>
+    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-slate-50">
+      <div className="pointer-events-none fixed inset-0 -z-10">
+        <div className="absolute -left-32 top-10 h-72 w-72 rounded-full bg-cyan-500/25 blur-3xl" />
+        <div className="absolute right-0 top-1/3 h-80 w-80 rounded-full bg-violet-500/25 blur-3xl" />
+        <div className="absolute -bottom-24 left-1/4 h-64 w-64 rounded-full bg-emerald-500/20 blur-3xl" />
+      </div>
+
+      <div className="mx-auto flex min-h-screen max-w-6xl flex-col px-4 py-6">
+        <div className="mb-6">
+          <h1 className="text-3xl font-semibold tracking-tight">
+            Инциденты и RCA
+          </h1>
+          <p className="mt-1 text-sm text-slate-200/80">
+            Живой список инцидентов, результаты автоматического RCA и запуск
+            авто‑ремедиаций.
+          </p>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Incidents List */}
-          <div className="lg:col-span-1">
-            <div className="bg-white rounded-lg shadow">
-              <div className="px-4 py-5 sm:px-6 border-b border-gray-200">
-                <h3 className="text-lg font-medium text-gray-900">Recent Incidents</h3>
-              </div>
-              <div className="divide-y divide-gray-200">
-                {incidents.map((incident) => (
-                  <div
-                    key={incident.id}
-                    className={`p-4 hover:bg-gray-50 cursor-pointer transition-colors ${
-                      selectedIncident?.id === incident.id ? 'bg-blue-50' : ''
-                    }`}
-                    onClick={() => selectIncident(incident)}
-                  >
-                    <div className="flex items-center justify-between mb-2">
-                      <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${getStatusColor(incident.status)}`}>
-                        {incident.status}
-                      </span>
-                      <span className={`w-3 h-3 rounded-full ${getSeverityColor(incident.severity)}`}></span>
-                    </div>
-                    <h4 className="text-sm font-medium text-gray-900 mb-1">
-                      {incident.type}
-                    </h4>
-                    <p className="text-sm text-gray-600 mb-2">
-                      {incident.description}
-                    </p>
-                    <div className="flex justify-between items-center text-xs text-gray-500">
-                      <span>{(incident.confidence * 100).toFixed(1)}% confidence</span>
-                      <span>{new Date(incident.timestamp).toLocaleString()}</span>
-                    </div>
+        <div className="grid gap-5 lg:grid-cols-3">
+          {/* Список инцидентов */}
+          <div className="rounded-2xl border border-white/15 bg-white/10 p-4 shadow-xl shadow-slate-900/60 backdrop-blur-2xl lg:col-span-1">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-sm font-medium text-slate-100">
+                Последние инциденты
+              </h2>
+              <span className="text-xs text-slate-300/80">
+                {incidents.length} шт.
+              </span>
+            </div>
+            <div className="divide-y divide-white/10">
+              {incidents.map((incident) => (
+                <button
+                  key={incident.id}
+                  onClick={() => selectIncident(incident)}
+                  className={`w-full cursor-pointer rounded-xl px-3 py-3 text-left transition-colors ${
+                    selectedIncident?.id === incident.id
+                      ? "bg-white/15 shadow-inner shadow-cyan-500/30"
+                      : "hover:bg-white/10"
+                  }`}
+                >
+                  <div className="mb-2 flex items-center justify-between">
+                    <span
+                      className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium ${getStatusColor(
+                        incident.status
+                      )}`}
+                    >
+                      {incident.status}
+                    </span>
+                    <span
+                      className={`h-3 w-3 rounded-full shadow ${getSeverityColor(
+                        incident.severity
+                      )}`}
+                    />
                   </div>
-                ))}
-              </div>
+                  <h4 className="mb-1 text-sm font-medium text-slate-50">
+                    {incident.type}
+                  </h4>
+                  <p className="mb-2 line-clamp-2 text-xs text-slate-200/80">
+                    {incident.description}
+                  </p>
+                  <div className="flex items-center justify-between text-[11px] text-slate-300/80">
+                    <span>{(incident.confidence * 100).toFixed(1)}% conf.</span>
+                    <span>
+                      {new Date(incident.timestamp).toLocaleString("ru-RU")}
+                    </span>
+                  </div>
+                </button>
+              ))}
             </div>
           </div>
 
-          {/* Incident Details */}
-          <div className="lg:col-span-2">
+          {/* Детали инцидента + RCA */}
+          <div className="rounded-2xl border border-white/15 bg-white/10 p-4 shadow-xl shadow-slate-900/60 backdrop-blur-2xl lg:col-span-2">
             {selectedIncident ? (
-              <div className="bg-white rounded-lg shadow">
-                <div className="px-4 py-5 sm:px-6 border-b border-gray-200">
-                  <div className="flex justify-between items-center">
-                    <h3 className="text-lg font-medium text-gray-900">
-                      Incident Details
-                    </h3>
-                    <div className="flex space-x-2">
-                      {selectedIncident.status === 'new' && (
-                        <button
-                          onClick={() => triggerRemediation(selectedIncident.id)}
-                          disabled={remediating === selectedIncident.id}
-                          className="inline-flex items-center px-3 py-1.5 border border-transparent text-xs font-medium rounded text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 disabled:opacity-50"
-                        >
-                          {remediating === selectedIncident.id ? 'Remediating...' : 'Auto-Remediate'}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="px-4 py-5 sm:p-6">
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
-                    <div>
-                      <h4 className="text-sm font-medium text-gray-900 mb-2">Basic Information</h4>
-                      <dl className="space-y-2">
-                        <div>
-                          <dt className="text-sm text-gray-600">Type</dt>
-                          <dd className="text-sm text-gray-900">{selectedIncident.type}</dd>
-                        </div>
-                        <div>
-                          <dt className="text-sm text-gray-600">Severity</dt>
-                          <dd className="text-sm text-gray-900 capitalize">{selectedIncident.severity}</dd>
-                        </div>
-                        <div>
-                          <dt className="text-sm text-gray-600">Confidence</dt>
-                          <dd className="text-sm text-gray-900">{(selectedIncident.confidence * 100).toFixed(1)}%</dd>
-                        </div>
-                      </dl>
-                    </div>
-
-                    <div>
-                      <h4 className="text-sm font-medium text-gray-900 mb-2">Timeline</h4>
-                      <dl className="space-y-2">
-                        <div>
-                          <dt className="text-sm text-gray-600">Detected</dt>
-                          <dd className="text-sm text-gray-900">
-                            {new Date(selectedIncident.timestamp).toLocaleString()}
-                          </dd>
-                        </div>
-                        {selectedIncident.remediation_playbook && (
-                          <div>
-                            <dt className="text-sm text-gray-600">Playbook</dt>
-                            <dd className="text-sm text-gray-900">{selectedIncident.remediation_playbook}</dd>
-                          </div>
-                        )}
-                      </dl>
-                    </div>
-                  </div>
-
+              <>
+                <div className="mb-4 flex items-center justify-between">
                   <div>
-                    <h4 className="text-sm font-medium text-gray-900 mb-4">Root Cause Analysis</h4>
-                    {rcaGraph ? (
-                      <div className="bg-gray-50 rounded-lg p-4">
-                        <div className="text-sm text-gray-600">
-                          {rcaGraph.nodes.length} nodes, {rcaGraph.relationships.length} relationships
-                        </div>
-                        {/* Graph visualization would be implemented with a library like vis-network */}
-                        <div className="mt-2 h-64 bg-white border rounded flex items-center justify-center">
-                          <span className="text-gray-500">RCA Graph Visualization</span>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="text-center py-8 text-gray-500">
-                        No RCA data available
-                      </div>
+                    <h3 className="text-lg font-semibold text-slate-50">
+                      Детали инцидента
+                    </h3>
+                    <p className="text-xs text-slate-200/80">
+                      ID: {selectedIncident.id}
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    {selectedIncident.status === "new" && (
+                      <button
+                        onClick={() => triggerRemediation(selectedIncident.id)}
+                        disabled={remediating === selectedIncident.id}
+                        className="glass-button"
+                      >
+                        {remediating === selectedIncident.id
+                          ? "Запуск ремедиации..."
+                          : "Auto-Remediate"}
+                      </button>
                     )}
                   </div>
                 </div>
-              </div>
-            ) : (
-              <div className="bg-white rounded-lg shadow p-8 text-center">
-                <div className="text-gray-500">
-                  Select an incident to view details
+
+                <div className="mb-6 grid gap-4 md:grid-cols-2">
+                  <div className="rounded-xl bg-slate-950/60 p-4 ring-1 ring-white/10">
+                    <h4 className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-300">
+                      Основная информация
+                    </h4>
+                    <dl className="space-y-2 text-sm">
+                      <div>
+                        <dt className="text-slate-300/80">Тип</dt>
+                        <dd className="text-slate-50">
+                          {selectedIncident.type}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-slate-300/80">Severity</dt>
+                        <dd className="capitalize text-slate-50">
+                          {selectedIncident.severity}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-slate-300/80">Confidence</dt>
+                        <dd className="text-slate-50">
+                          {(selectedIncident.confidence * 100).toFixed(1)}%
+                        </dd>
+                      </div>
+                    </dl>
+                  </div>
+
+                  <div className="rounded-xl bg-slate-950/60 p-4 ring-1 ring-white/10">
+                    <h4 className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-300">
+                      Таймлайн
+                    </h4>
+                    <dl className="space-y-2 text-sm">
+                      <div>
+                        <dt className="text-slate-300/80">Обнаружен</dt>
+                        <dd className="text-slate-50">
+                          {new Date(
+                            selectedIncident.timestamp
+                          ).toLocaleString("ru-RU")}
+                        </dd>
+                      </div>
+                      {selectedIncident.remediation_playbook && (
+                        <div>
+                          <dt className="text-slate-300/80">Playbook</dt>
+                          <dd className="text-slate-50">
+                            {selectedIncident.remediation_playbook}
+                          </dd>
+                        </div>
+                      )}
+                      {selectedIncident.remediation_success !== undefined && (
+                        <div>
+                          <dt className="text-slate-300/80">
+                            Результат ремедиации
+                          </dt>
+                          <dd className="text-slate-50">
+                            {selectedIncident.remediation_success
+                              ? "успешно"
+                              : "ошибка"}
+                          </dd>
+                        </div>
+                      )}
+                    </dl>
+                  </div>
                 </div>
+
+                <div>
+                  <h4 className="mb-3 text-sm font-semibold text-slate-100">
+                    Root Cause Analysis
+                  </h4>
+                  {rcaGraph ? (
+                    <div className="rounded-xl bg-slate-950/60 p-4 ring-1 ring-white/10">
+                      <div className="text-xs text-slate-300/80">
+                        {rcaGraph.nodes.length} узлов,{" "}
+                        {rcaGraph.relationships.length} связей в графе RCA.
+                      </div>
+                      <div className="mt-3 flex h-64 items-center justify-center rounded-lg bg-slate-900/80 text-xs text-slate-400">
+                        {/* сюда можно потом подвесить vis-network / cytoscape.js */}
+                        Визуализация графа RCA (Neo4j)
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl bg-slate-950/60 p-6 text-center text-sm text-slate-400 ring-1 ring-white/10">
+                      Для выбранного инцидента пока нет данных RCA.
+                    </div>
+                  )}
+                </div>
+              </>
+            ) : (
+              <div className="flex h-full items-center justify-center text-sm text-slate-300">
+                Выбери инцидент слева, чтобы посмотреть детали и RCA.
               </div>
             )}
           </div>

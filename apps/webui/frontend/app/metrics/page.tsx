@@ -1,11 +1,23 @@
-'use client';
+"use client";
 
-import React, { useState, useEffect } from 'react';
-import axios from 'axios';
+import React, { useState, useEffect } from "react";
+import axios from "axios";
 import {
-  LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid,
-  Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell
-} from 'recharts';
+  LineChart,
+  Line,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Legend,
+  ResponsiveContainer,
+  PieChart,
+  Pie,
+  Cell,
+  ReferenceLine,
+} from "recharts";
 
 interface PlatformMetrics {
   mttr_minutes: number;
@@ -22,244 +34,368 @@ interface TimeSeriesData {
   accuracy: number;
 }
 
-const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#8884D8'];
+interface SeverityPoint {
+  name: string;
+  value: number;
+}
+
+const COLORS = ["#ef4444", "#fb923c", "#facc15", "#22c55e"];
 
 export default function MetricsPage() {
   const [metrics, setMetrics] = useState<PlatformMetrics | null>(null);
   const [timeSeriesData, setTimeSeriesData] = useState<TimeSeriesData[]>([]);
+  const [severityData, setSeverityData] = useState<SeverityPoint[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    fetchMetrics();
-    fetchTimeSeriesData();
-    const interval = setInterval(fetchMetrics, 30000);
+    fetchAll();
+    const interval = setInterval(fetchAll, 30000);
     return () => clearInterval(interval);
   }, []);
 
+  const fetchAll = async () => {
+    await Promise.all([fetchMetrics(), fetchTimeSeriesData(), fetchSeverity()]);
+  };
+
   const fetchMetrics = async () => {
     try {
-      const response = await axios.get('/api/metrics');
+      const response = await axios.get("/api/metrics");
+      // backend: агрегирует MTTR, RCA accuracy и т.п. из ClickHouse/Prometheus
       setMetrics(response.data);
     } catch (error) {
-      console.error('Failed to fetch metrics:', error);
+      console.error("Failed to fetch metrics summary:", error);
     } finally {
       setLoading(false);
     }
   };
 
   const fetchTimeSeriesData = async () => {
-    // Mock time series data - in real app, this would come from API
-    const mockData: TimeSeriesData[] = [
-      { timestamp: '2024-01-15T10:00:00Z', mttr: 18.5, incidents: 5, accuracy: 0.82 },
-      { timestamp: '2024-01-15T11:00:00Z', mttr: 16.2, incidents: 3, accuracy: 0.85 },
-      { timestamp: '2024-01-15T12:00:00Z', mttr: 14.8, incidents: 2, accuracy: 0.87 },
-      { timestamp: '2024-01-15T13:00:00Z', mttr: 13.5, incidents: 4, accuracy: 0.84 },
-      { timestamp: '2024-01-15T14:00:00Z', mttr: 12.1, incidents: 1, accuracy: 0.89 },
-    ];
-    setTimeSeriesData(mockData);
+    try {
+      const response = await axios.get("/api/metrics/timeseries");
+      // ожидаем массив { timestamp, mttr, incidents, accuracy }
+      setTimeSeriesData(response.data.series ?? response.data ?? []);
+    } catch (error) {
+      console.error("Failed to fetch time series metrics:", error);
+    }
   };
 
-  const kpiData = metrics ? [
-    { name: 'MTTR', value: metrics.mttr_minutes, target: 15, unit: 'min' },
-    { name: 'RCA Accuracy', value: metrics.rca_accuracy * 100, target: 85, unit: '%' },
-    { name: 'Autonomous Remediations', value: metrics.autonomous_remediations, target: 70, unit: '' },
-    { name: 'Active Incidents', value: metrics.active_incidents, target: 5, unit: '' },
-  ] : [];
+  const fetchSeverity = async () => {
+    try {
+      const response = await axios.get("/api/metrics/severity");
+      // ожидаем формат { critical, high, medium, low } или сразу массив
+      const data = response.data;
+      if (Array.isArray(data)) {
+        setSeverityData(data);
+      } else {
+        const prepared: SeverityPoint[] = [
+          { name: "Critical", value: data.critical ?? 0 },
+          { name: "High", value: data.high ?? 0 },
+          { name: "Medium", value: data.medium ?? 0 },
+          { name: "Low", value: data.low ?? 0 },
+        ];
+        setSeverityData(prepared);
+      }
+    } catch (error) {
+      console.error("Failed to fetch severity distribution:", error);
+    }
+  };
+
+  const kpiData =
+    metrics &&
+    [
+      { name: "MTTR", value: metrics.mttr_minutes, target: 15, unit: "мин" },
+      {
+        name: "RCA Accuracy",
+        value: metrics.rca_accuracy * 100,
+        target: 85,
+        unit: "%",
+      },
+      {
+        name: "Autonomous Remediations",
+        value: metrics.autonomous_remediations,
+        target: 70,
+        unit: "",
+      },
+      {
+        name: "Active Incidents",
+        value: metrics.active_incidents,
+        target: 5,
+        unit: "",
+      },
+    ];
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-        <div className="text-xl">Loading metrics...</div>
+      <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 flex items-center justify-center text-slate-100">
+        <div className="rounded-2xl border border-white/15 bg-white/10 px-6 py-4 shadow-xl shadow-slate-900/70 backdrop-blur-xl">
+          Загружаем метрики платформы...
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="mb-8">
-          <h1 className="text-3xl font-bold text-gray-900">Platform Metrics & KPIs</h1>
-          <p className="text-gray-600">Real-time monitoring of AIOps platform performance</p>
+    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-slate-50">
+      <div className="pointer-events-none fixed inset-0 -z-10">
+        <div className="absolute -left-32 top-10 h-72 w-72 rounded-full bg-cyan-500/25 blur-3xl" />
+        <div className="absolute right-0 top-1/3 h-80 w-80 rounded-full bg-violet-500/25 blur-3xl" />
+        <div className="absolute -bottom-24 left-1/4 h-64 w-64 rounded-full bg-emerald-500/20 blur-3xl" />
+      </div>
+
+      <div className="mx-auto max-w-6xl px-4 py-6">
+        <div className="mb-6">
+          <h1 className="text-3xl font-semibold tracking-tight">
+            Метрики и KPI AIOps-платформы
+          </h1>
+          <p className="mt-1 text-sm text-slate-200/80">
+            Данные агрегируются в backend из ClickHouse/Prometheus и
+            обновляются каждые 30 секунд.
+          </p>
         </div>
 
-        {/* KPI Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
-          {kpiData.map((kpi, index) => (
-            <div key={kpi.name} className="bg-white rounded-lg shadow p-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm font-medium text-gray-600">{kpi.name}</p>
-                  <p className="text-2xl font-bold text-gray-900 mt-2">
-                    {kpi.value.toFixed(1)}{kpi.unit}
-                  </p>
-                </div>
-                <div className={`w-12 h-12 rounded-full flex items-center justify-center ${
-                  kpi.value <= kpi.target ? 'bg-green-100 text-green-600' : 'bg-red-100 text-red-600'
-                }`}>
-                  {kpi.value <= kpi.target ? '✓' : '⚠'}
-                </div>
-              </div>
-              <div className="mt-4">
-                <div className="flex justify-between text-sm text-gray-600">
-                  <span>Target: {kpi.target}{kpi.unit}</span>
-                  <span>{((kpi.value / kpi.target) * 100).toFixed(0)}%</span>
-                </div>
-                <div className="w-full bg-gray-200 rounded-full h-2 mt-1">
+        {/* KPI карточки */}
+        {kpiData && (
+          <div className="mb-6 grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+            {kpiData.map((kpi) => (
+              <div
+                key={kpi.name}
+                className="glass-panel flex flex-col justify-between"
+              >
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-xs font-medium text-slate-200/80">
+                      {kpi.name}
+                    </p>
+                    <p className="mt-2 text-2xl font-semibold text-slate-50">
+                      {kpi.value.toFixed(1)}
+                      {kpi.unit}
+                    </p>
+                  </div>
                   <div
-                    className={`h-2 rounded-full ${
-                      kpi.value <= kpi.target ? 'bg-green-600' : 'bg-red-600'
+                    className={`flex h-10 w-10 items-center justify-center rounded-full text-xs font-semibold ${
+                      kpi.value <= kpi.target
+                        ? "bg-emerald-400/20 text-emerald-200"
+                        : "bg-rose-500/20 text-rose-100"
                     }`}
-                    style={{ width: `${Math.min((kpi.value / kpi.target) * 100, 100)}%` }}
-                  ></div>
+                  >
+                    {kpi.value <= kpi.target ? "OK" : "HIGH"}
+                  </div>
+                </div>
+                <div className="mt-3">
+                  <div className="flex justify-between text-[11px] text-slate-300/80">
+                    <span>
+                      Цель: {kpi.target}
+                      {kpi.unit}
+                    </span>
+                    <span>
+                      {((kpi.value / kpi.target) * 100).toFixed(0)}
+                      %
+                    </span>
+                  </div>
+                  <div className="mt-1 h-1.5 w-full rounded-full bg-slate-800/80">
+                    <div
+                      className={`h-1.5 rounded-full ${
+                        kpi.value <= kpi.target
+                          ? "bg-emerald-400"
+                          : "bg-rose-400"
+                      }`}
+                      style={{
+                        width: `${Math.min(
+                          (kpi.value / kpi.target) * 100,
+                          100
+                        )}%`,
+                      }}
+                    />
+                  </div>
                 </div>
               </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
 
-        {/* Charts Grid */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Чарты */}
+        <div className="grid gap-4 lg:grid-cols-2">
           {/* MTTR Trend */}
-          <div className="bg-white rounded-lg shadow p-6">
-            <h3 className="text-lg font-medium text-gray-900 mb-4">MTTR Trend (Last 5 Hours)</h3>
-            <ResponsiveContainer width="100%" height={300}>
+          <div className="glass-panel">
+            <h3 className="mb-3 text-sm font-medium text-slate-100">
+              MTTR (последние окна наблюдения)
+            </h3>
+            <ResponsiveContainer width="100%" height={260}>
               <LineChart data={timeSeriesData}>
-                <CartesianGrid strokeDasharray="3 3" />
-                <XAxis 
-                  dataKey="timestamp" 
-                  tickFormatter={(value) => new Date(value).toLocaleTimeString()}
+                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                <XAxis
+                  dataKey="timestamp"
+                  tickFormatter={(value) =>
+                    new Date(value).toLocaleTimeString("ru-RU", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })
+                  }
+                  stroke="#cbd5f5"
                 />
-                <YAxis />
+                <YAxis stroke="#cbd5f5" />
                 <Tooltip />
                 <Legend />
-                <Line 
-                  type="monotone" 
-                  dataKey="mttr" 
-                  stroke="#0088FE" 
-                  name="MTTR (minutes)"
+                <Line
+                  type="monotone"
+                  dataKey="mttr"
+                  stroke="#38bdf8"
+                  name="MTTR, мин"
                   strokeWidth={2}
                 />
-                <Line 
-                  type="monotone" 
-                  dataKey={15} 
-                  stroke="#FF6B6B" 
-                  name="Target MTTR"
+                <ReferenceLine
+                  y={15}
+                  stroke="#fb7185"
                   strokeDasharray="5 5"
-                  strokeWidth={1}
+                  label={{
+                    value: "Target 15m",
+                    position: "top",
+                    fill: "#fb7185",
+                    fontSize: 11,
+                  }}
                 />
               </LineChart>
             </ResponsiveContainer>
           </div>
 
           {/* Incident Volume */}
-          <div className="bg-white rounded-lg shadow p-6">
-            <h3 className="text-lg font-medium text-gray-900 mb-4">Incident Volume</h3>
-            <ResponsiveContainer width="100%" height={300}>
+          <div className="glass-panel">
+            <h3 className="mb-3 text-sm font-medium text-slate-100">
+              Объём инцидентов
+            </h3>
+            <ResponsiveContainer width="100%" height={260}>
               <BarChart data={timeSeriesData}>
-                <CartesianGrid strokeDasharray="3 3" />
-                <XAxis 
+                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                <XAxis
                   dataKey="timestamp"
-                  tickFormatter={(value) => new Date(value).toLocaleTimeString()}
+                  tickFormatter={(value) =>
+                    new Date(value).toLocaleTimeString("ru-RU", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })
+                  }
+                  stroke="#cbd5f5"
                 />
-                <YAxis />
+                <YAxis stroke="#cbd5f5" />
                 <Tooltip />
                 <Legend />
-                <Bar dataKey="incidents" name="Incidents" fill="#00C49F" />
+                <Bar
+                  dataKey="incidents"
+                  name="Инциденты"
+                  fill="#22c55e"
+                  radius={[6, 6, 0, 0]}
+                />
               </BarChart>
             </ResponsiveContainer>
           </div>
 
           {/* RCA Accuracy */}
-          <div className="bg-white rounded-lg shadow p-6">
-            <h3 className="text-lg font-medium text-gray-900 mb-4">RCA Accuracy</h3>
-            <ResponsiveContainer width="100%" height={300}>
+          <div className="glass-panel">
+            <h3 className="mb-3 text-sm font-medium text-slate-100">
+              Точность RCA
+            </h3>
+            <ResponsiveContainer width="100%" height={260}>
               <LineChart data={timeSeriesData}>
-                <CartesianGrid strokeDasharray="3 3" />
-                <XAxis 
+                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                <XAxis
                   dataKey="timestamp"
-                  tickFormatter={(value) => new Date(value).toLocaleTimeString()}
+                  tickFormatter={(value) =>
+                    new Date(value).toLocaleTimeString("ru-RU", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })
+                  }
+                  stroke="#cbd5f5"
                 />
-                <YAxis tickFormatter={(value) => `${(value * 100).toFixed(0)}%`} />
-                <Tooltip formatter={(value) => [`${(Number(value) * 100).toFixed(1)}%`, 'Accuracy']} />
+                <YAxis
+                  stroke="#cbd5f5"
+                  tickFormatter={(value) =>
+                    `${(Number(value) * 100).toFixed(0)}%`
+                  }
+                />
+                <Tooltip
+                  formatter={(value: any) => [
+                    `${(Number(value) * 100).toFixed(1)}%`,
+                    "Accuracy",
+                  ]}
+                />
                 <Legend />
-                <Line 
-                  type="monotone" 
-                  dataKey="accuracy" 
-                  stroke="#FFBB28" 
-                  name="RCA Accuracy"
+                <Line
+                  type="monotone"
+                  dataKey="accuracy"
+                  stroke="#facc15"
+                  name="RCA accuracy"
                   strokeWidth={2}
                 />
-                <Line 
-                  type="monotone" 
-                  dataKey={0.85} 
-                  stroke="#FF6B6B" 
-                  name="Target Accuracy"
+                <ReferenceLine
+                  y={0.85}
+                  stroke="#fb7185"
                   strokeDasharray="5 5"
-                  strokeWidth={1}
+                  label={{
+                    value: "Target 85%",
+                    position: "top",
+                    fill: "#fb7185",
+                    fontSize: 11,
+                  }}
                 />
               </LineChart>
             </ResponsiveContainer>
           </div>
 
-          {/* Incident Severity Distribution */}
-          <div className="bg-white rounded-lg shadow p-6">
-            <h3 className="text-lg font-medium text-gray-900 mb-4">Incident Severity Distribution</h3>
-            <ResponsiveContainer width="100%" height={300}>
+          {/* Severity Distribution */}
+          <div className="glass-panel">
+            <h3 className="mb-3 text-sm font-medium text-slate-100">
+              Распределение инцидентов по severity
+            </h3>
+            <ResponsiveContainer width="100%" height={260}>
               <PieChart>
                 <Pie
-                  data={[
-                    { name: 'Critical', value: 2 },
-                    { name: 'High', value: 5 },
-                    { name: 'Medium', value: 8 },
-                    { name: 'Low', value: 12 }
-                  ]}
+                  data={severityData}
                   cx="50%"
                   cy="50%"
-                  labelLine={false}
-                  label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
                   outerRadius={80}
-                  fill="#8884d8"
                   dataKey="value"
+                  labelLine={false}
+                  label={({ name, percent }) =>
+                    `${name} ${(percent * 100).toFixed(0)}%`
+                  }
                 >
-                  {[
-                    { name: 'Critical', value: 2 },
-                    { name: 'High', value: 5 },
-                    { name: 'Medium', value: 8 },
-                    { name: 'Low', value: 12 }
-                  ].map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
+                  {severityData.map((entry, index) => (
+                    <Cell
+                      key={`cell-${index}`}
+                      fill={COLORS[index % COLORS.length]}
+                    />
                   ))}
                 </Pie>
-                <Tooltip formatter={(value) => [value, 'Count']} />
+                <Tooltip formatter={(value) => [value, "Count"]} />
               </PieChart>
             </ResponsiveContainer>
           </div>
         </div>
 
-        {/* Platform Health Status */}
-        <div className="mt-8 bg-white rounded-lg shadow p-6">
-          <h3 className="text-lg font-medium text-gray-900 mb-4">Platform Health Status</h3>
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-            <div className="text-center p-4 bg-green-50 rounded-lg">
-              <div className="text-2xl font-bold text-green-600">✓</div>
-              <p className="text-sm font-medium text-green-800 mt-2">Correlator</p>
-              <p className="text-xs text-green-600">Healthy</p>
-            </div>
-            <div className="text-center p-4 bg-green-50 rounded-lg">
-              <div className="text-2xl font-bold text-green-600">✓</div>
-              <p className="text-sm font-medium text-green-800 mt-2">Neo4j</p>
-              <p className="text-xs text-green-600">Connected</p>
-            </div>
-            <div className="text-center p-4 bg-green-50 rounded-lg">
-              <div className="text-2xl font-bold text-green-600">✓</div>
-              <p className="text-sm font-medium text-green-800 mt-2">Tetragon</p>
-              <p className="text-xs text-green-600">Streaming</p>
-            </div>
-            <div className="text-center p-4 bg-green-50 rounded-lg">
-              <div className="text-2xl font-bold text-green-600">✓</div>
-              <p className="text-sm font-medium text-green-800 mt-2">Remediation</p>
-              <p className="text-xs text-green-600">Active</p>
-            </div>
+        {/* Health Status */}
+        <div className="mt-6 glass-panel">
+          <h3 className="mb-3 text-sm font-medium text-slate-100">
+            Состояние ключевых компонентов
+          </h3>
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            {[
+              { name: "Correlator", status: "Healthy" },
+              { name: "Neo4j", status: "Connected" },
+              { name: "Tetragon", status: "Streaming" },
+              { name: "Remediation", status: "Active" },
+            ].map((item) => (
+              <div
+                key={item.name}
+                className="rounded-xl bg-emerald-500/10 p-4 text-center ring-1 ring-emerald-400/40"
+              >
+                <div className="text-2xl font-bold text-emerald-300">✓</div>
+                <p className="mt-1 text-sm font-medium text-emerald-100">
+                  {item.name}
+                </p>
+                <p className="text-xs text-emerald-200/80">{item.status}</p>
+              </div>
+            ))}
           </div>
         </div>
       </div>

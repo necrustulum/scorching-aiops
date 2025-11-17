@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, Depends, BackgroundTasks
+from fastapi import FastAPI, HTTPException, Depends, BackgroundTasks, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from neo4j import GraphDatabase
@@ -9,6 +9,7 @@ import logging
 from datetime import datetime, timedelta
 from pydantic import BaseModel
 import asyncio
+import requests
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -16,7 +17,7 @@ logger = logging.getLogger(__name__)
 app = FastAPI(
     title="AIOps Platform API",
     version="2.0.0",
-    description="Root Cause Analysis and Autonomous Remediation Platform"
+    description="Root Cause Analysis and Autonomous Remediation Platform",
 )
 
 app.add_middleware(
@@ -27,22 +28,63 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
 class Neo4jConnection:
     def __init__(self):
         self.driver = GraphDatabase.driver(
             os.getenv("NEO4J_URI", "bolt://neo4j.platform-neo4j.svc:7687"),
             auth=(
                 os.getenv("NEO4J_USER", "neo4j"),
-                os.getenv("NEO4J_PASSWORD", "password")
-            )
+                os.getenv("NEO4J_PASSWORD", "password"),
+            ),
         )
-    
+
     def get_session(self):
         return self.driver.session()
 
+
 neo4j_conn = Neo4jConnection()
 
-# Pydantic модели
+# ClickHouse & Refact configuration
+CLICKHOUSE_HTTP_URL = os.getenv(
+    "CLICKHOUSE_HTTP_URL",
+    "http://clickhouse.platform-clickhouse.svc:8123",
+)
+CLICKHOUSE_USER = os.getenv("CLICKHOUSE_USER", "default")
+CLICKHOUSE_PASSWORD = os.getenv("CLICKHOUSE_PASSWORD", "clickhouse_password")
+
+REFACT_URL = os.getenv(
+    "REFACT_URL",
+    "http://refact-agent.platform-agent-server.svc:8008",
+)
+REFACT_MODEL = os.getenv("REFACT_MODEL", "gpt-4o-mini")
+REFACT_API_KEY = os.getenv("REFACT_API_KEY", "")
+
+
+def ch_query(sql: str) -> List[Dict[str, Any]]:
+    """
+    Simple HTTP client for ClickHouse with FORMAT JSON.
+    """
+    query = sql.strip()
+    if not query.lower().endswith("format json"):
+        query += " FORMAT JSON"
+    auth = (CLICKHOUSE_USER, CLICKHOUSE_PASSWORD)
+    resp = requests.post(
+        CLICKHOUSE_HTTP_URL,
+        params={"query": query},
+        auth=auth,
+        timeout=10,
+    )
+    if resp.status_code != 200:
+        raise HTTPException(
+            status_code=500,
+            detail=f"ClickHouse error: {resp.text[:200]}",
+        )
+    data = resp.json()
+    return data.get("data", [])
+
+
+# Pydantic models
 class IncidentBase(BaseModel):
     type: str
     confidence: float
@@ -50,25 +92,76 @@ class IncidentBase(BaseModel):
     severity: str
     status: str
 
+
 class IncidentCreate(IncidentBase):
     root_cause_service: Optional[str] = None
     affected_services: List[str] = []
+
 
 class RemediationRequest(BaseModel):
     playbook: str
     parameters: Optional[Dict[str, Any]] = {}
 
+
 class RCARequest(BaseModel):
     incident_id: str
     depth: Optional[int] = 3
 
+
+class PlatformMetrics(BaseModel):
+    mttr_minutes: float
+    rca_accuracy: float
+    autonomous_remediations: int
+    total_incidents: int
+    active_incidents: int
+
+
+class TimeSeriesPoint(BaseModel):
+    timestamp: datetime
+    mttr: Optional[float] = None
+    incidents: int
+    accuracy: Optional[float] = None
+
+
+class SeverityPoint(BaseModel):
+    name: str
+    value: int
+
+
+class MetricsTimeSeriesResponse(BaseModel):
+    series: List[TimeSeriesPoint]
+    forecast_incidents_next_hour: Optional[float] = None
+    forecast_mttr_next_hour: Optional[float] = None
+
+
+class Ticket(BaseModel):
+    ticket_id: str
+    incident_id: str
+    status: str
+    owner: Optional[str] = None
+    created_at: datetime
+
+
+class IncidentExplanation(BaseModel):
+    incident_id: str
+    explanation: str
+    model: str
+
+
 @app.get("/")
 async def root():
     return {
-        "message": "AIOps Platform API", 
+        "message": "AIOps Platform API",
         "version": "2.0.0",
-        "features": ["RCA Analysis", "Autonomous Remediation", "eBPF Correlation"]
+        "features": [
+            "RCA Analysis",
+            "Autonomous Remediation",
+            "eBPF Correlation",
+            "ClickHouse Metrics",
+            "LLM-based RCA explanation",
+        ],
     }
+
 
 @app.get("/api/health")
 async def health():
@@ -79,56 +172,71 @@ async def health():
     except Exception as e:
         db_healthy = False
         logger.error(f"Neo4j health check failed: {e}")
-    
+
+    # Простая проверка ClickHouse
+    try:
+        ch_query("SELECT 1")
+        ch_healthy = True
+    except Exception as e:
+        ch_healthy = False
+        logger.error(f"ClickHouse health check failed: {e}")
+
     return {
-        "status": "healthy" if db_healthy else "degraded",
+        "status": "healthy" if (db_healthy and ch_healthy) else "degraded",
         "timestamp": datetime.now().isoformat(),
-        "database": "connected" if db_healthy else "disconnected"
+        "database": "connected" if db_healthy else "disconnected",
+        "clickhouse": "connected" if ch_healthy else "disconnected",
     }
+
 
 @app.get("/api/incidents")
 async def get_incidents(
     limit: int = 50,
     status: Optional[str] = None,
-    severity: Optional[str] = None
+    severity: Optional[str] = None,
+    tenant: Optional[str] = None,
 ):
-    """Get incidents with optional filtering"""
+    """Get incidents with optional filtering (status, severity, tenant/namespace)."""
     try:
         with neo4j_conn.get_session() as session:
             query = """
             MATCH (rca:RCAFinding)
             WHERE ($status IS NULL OR rca.status = $status)
               AND ($severity IS NULL OR rca.severity = $severity)
+              AND ($tenant IS NULL OR rca.tenant = $tenant OR rca.namespace = $tenant)
             OPTIONAL MATCH (rca)-[:ROOT_CAUSE]->(cause)
             OPTIONAL MATCH (rca)-[:AFFECTS]->(affected)
-            RETURN rca, 
+            RETURN rca,
                    cause,
                    collect(DISTINCT affected) as affected_services,
                    [(rca)-[:ROOT_CAUSE]->(cause) | properties(cause)] as root_causes
             ORDER BY rca.timestamp DESC
             LIMIT $limit
             """
-            
-            result = session.run(query, {
-                "limit": limit,
-                "status": status,
-                "severity": severity
-            })
-            
+
+            result = session.run(
+                query,
+                {
+                    "limit": limit,
+                    "status": status,
+                    "severity": severity,
+                    "tenant": tenant,
+                },
+            )
+
             incidents = []
             for record in result:
                 rca = record["rca"]
                 cause = record["cause"]
                 affected_services = record["affected_services"]
                 root_causes = record["root_causes"]
-                
-                # Convert Neo4j datetime to string
+
                 timestamp = rca.get("timestamp")
-                if hasattr(timestamp, 'iso_format'):
+                if hasattr(timestamp, "iso_format"):
                     timestamp_str = timestamp.iso_format()
                 else:
                     timestamp_str = str(timestamp)
-                
+
                 incident = {
                     "id": rca.get("id"),
                     "type": rca.get("type", "unknown"),
@@ -141,28 +249,32 @@ async def get_incidents(
                     "remediation_success": rca.get("remediation_success"),
                     "remediation_timestamp": rca.get("remediation_timestamp"),
                     "root_cause": dict(cause) if cause else None,
-                    "affected_services": [dict(service) for service in affected_services if service],
-                    "root_causes": root_causes
+                    "affected_services": [
+                        dict(service) for service in affected_services if service
+                    ],
+                    "root_causes": root_causes,
                 }
                 incidents.append(incident)
-            
+
             return {
                 "incidents": incidents,
                 "total": len(incidents),
                 "filters": {
                     "status": status,
                     "severity": severity,
-                    "limit": limit
-                }
+                    "tenant": tenant,
+                    "limit": limit,
+                },
             }
-            
+
     except Exception as e:
         logger.error(f"Error fetching incidents: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+
 @app.get("/api/incidents/{incident_id}")
 async def get_incident(incident_id: str):
-    """Get specific incident details"""
+    """Get specific incident details."""
     try:
         with neo4j_conn.get_session() as session:
             query = """
@@ -171,278 +283,590 @@ async def get_incident(incident_id: str):
             OPTIONAL MATCH (rca)-[:AFFECTS]->(affected)
             RETURN rca, cause, collect(DISTINCT affected) as affected_services
             """
-            
+
             result = session.run(query, {"incident_id": incident_id})
             record = result.single()
-            
+
             if not record:
                 raise HTTPException(status_code=404, detail="Incident not found")
-            
+
             rca = record["rca"]
             cause = record["cause"]
             affected_services = record["affected_services"]
-            
+
+            timestamp = rca.get("timestamp")
+            timestamp_str = (
+                timestamp.iso_format()
+                if hasattr(timestamp, "iso_format")
+                else str(timestamp)
+            )
+
             return {
                 "incident": {
                     "id": rca.get("id"),
                     "type": rca.get("type"),
                     "confidence": rca.get("confidence"),
-                    "timestamp": rca.get("timestamp").iso_format() if hasattr(rca.get("timestamp"), 'iso_format') else str(rca.get("timestamp")),
+                    "timestamp": timestamp_str,
                     "description": rca.get("description"),
                     "severity": rca.get("severity"),
                     "status": rca.get("status"),
                     "root_cause": dict(cause) if cause else None,
-                    "affected_services": [dict(service) for service in affected_services]
+                    "affected_services": [dict(service) for service in affected_services],
                 }
             }
-            
+
     except Exception as e:
         logger.error(f"Error fetching incident {incident_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+
 @app.get("/api/incidents/{incident_id}/rca")
 async def get_incident_rca(incident_id: str, depth: int = 3):
-    """Get RCA graph for incident with configurable depth"""
+    """Get RCA graph for incident with configurable depth."""
     try:
         with neo4j_conn.get_session() as session:
             query = """
             MATCH (rca:RCAFinding {id: $incident_id})
             OPTIONAL MATCH path = (rca)-[rels*1..$depth]->(node)
-            WITH rca, 
+            WITH rca,
                  [n IN nodes(path) | n] as path_nodes,
                  [r IN rels(path) | r] as path_rels
             RETURN rca,
                    REDUCE(s = [], n IN path_nodes | CASE WHEN n IS NOT NULL THEN s + n ELSE s END) as nodes,
                    REDUCE(s = [], r IN path_rels | CASE WHEN r IS NOT NULL THEN s + r ELSE s END) as relationships
             """
-            
-            result = session.run(query, {
-                "incident_id": incident_id,
-                "depth": depth
-            })
-            
+
+            result = session.run(
+                query,
+                {
+                    "incident_id": incident_id,
+                    "depth": depth,
+                },
+            )
+
             record = result.single()
             if not record:
                 raise HTTPException(status_code=404, detail="Incident not found")
-            
+
             rca_node = record["rca"]
             nodes = record["nodes"] or []
             relationships = record["relationships"] or []
-            
-            # Build graph response
+
             graph_nodes = []
             graph_relationships = []
             node_ids = set()
-            
-            # Add RCA node
+
             rca_props = dict(rca_node)
-            graph_nodes.append({
-                "id": f"rca_{rca_props['id']}",
-                "type": "rca",
-                "labels": list(rca_node.labels),
-                "properties": rca_props
-            })
+            graph_nodes.append(
+                {
+                    "id": f"rca_{rca_props['id']}",
+                    "type": "rca",
+                    "labels": list(rca_node.labels),
+                    "properties": rca_props,
+                }
+            )
             node_ids.add(rca_node.id)
-            
-            # Process all nodes in path
+
             for node in nodes:
                 if node.id not in node_ids:
-                    graph_nodes.append({
-                        "id": f"node_{node.id}",
-                        "type": "service" if "Service" in node.labels else "process" if "Process" in node.labels else "resource",
-                        "labels": list(node.labels),
-                        "properties": dict(node)
-                    })
+                    graph_nodes.append(
+                        {
+                            "id": f"node_{node.id}",
+                            "type": "service"
+                            if "Service" in node.labels
+                            else "process"
+                            if "Process" in node.labels
+                            else "resource",
+                            "labels": list(node.labels),
+                            "properties": dict(node),
+                        }
+                    )
                     node_ids.add(node.id)
-            
-            # Process all relationships
+
             for rel in relationships:
-                graph_relationships.append({
-                    "id": f"rel_{rel.id}",
-                    "type": rel.type,
-                    "source": f"node_{rel.start_node.id}",
-                    "target": f"node_{rel.end_node.id}",
-                    "properties": dict(rel)
-                })
-            
+                graph_relationships.append(
+                    {
+                        "id": f"rel_{rel.id}",
+                        "type": rel.type,
+                        "source": f"node_{rel.start_node.id}",
+                        "target": f"node_{rel.end_node.id}",
+                        "properties": dict(rel),
+                    }
+                )
+
             return {
                 "incident": rca_props,
                 "graph": {
                     "nodes": graph_nodes,
-                    "relationships": graph_relationships
+                    "relationships": graph_relationships,
                 },
                 "metadata": {
                     "total_nodes": len(graph_nodes),
                     "total_relationships": len(graph_relationships),
-                    "depth": depth
-                }
+                    "depth": depth,
+                },
             }
-            
+
     except Exception as e:
         logger.error(f"Error fetching RCA for incident {incident_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+
+def build_rca_subgraph_json(incident_id: str) -> Dict[str, Any]:
+    """
+    Small RCA subgraph around incident for LLM explanation.
+    """
+    cypher = """
+    MATCH (i:RCAFinding {id: $id})
+    OPTIONAL MATCH path = (i)-[*1..3]-(n)
+    WITH i, nodes(path) AS ns, relationships(path) AS rs
+    UNWIND ns AS n
+    UNWIND rs AS r
+    WITH i, collect(DISTINCT n) AS nodes, collect(DISTINCT r) AS rels
+    RETURN i, nodes, rels
+    """
+    with neo4j_conn.get_session() as session:
+        rec = session.run(cypher, id=incident_id).single()
+        if not rec:
+            return {}
+        i = rec["i"]
+        nodes = rec["nodes"]
+        rels = rec["rels"]
+
+    def serialize_node(n):
+        return {
+            "id": str(n.id),
+            "labels": list(n.labels),
+            "properties": dict(n),
+        }
+
+    def serialize_rel(r):
+        return {
+            "id": str(r.id),
+            "type": r.type,
+            "start": str(r.start_node.id),
+            "end": str(r.end_node.id),
+            "properties": dict(r),
+        }
+
+    return {
+        "incident": serialize_node(i),
+        "nodes": [serialize_node(n) for n in nodes],
+        "relationships": [serialize_rel(r) for r in rels],
+    }
+
+
+@app.get(
+    "/api/incidents/{incident_id}/explanation", response_model=IncidentExplanation
+)
+async def explain_incident_rca(incident_id: str):
+    """
+    LLM-based explanation of RCA via Refact (OpenAI-compatible API).
+    """
+    graph_json = build_rca_subgraph_json(incident_id)
+    if not graph_json:
+        raise HTTPException(status_code=404, detail="Incident graph not found")
+
+    prompt = (
+        "Ты — AIOps-ассистент для Kubernetes-платформы.\n"
+        "Ниже дан JSON-фрагмент графа инцидента из Neo4j (узлы и связи).\n"
+        "Объясни на русском, какой узел является корневой причиной инцидента, "
+        "почему, и какие шаги ремедиации уже выполнены или требуются.\n\n"
+        f"{json.dumps(graph_json, ensure_ascii=False)}\n"
+    )
+
+    headers = {"Content-Type": "application/json"}
+    if REFACT_API_KEY:
+        headers["Authorization"] = f"Bearer {REFACT_API_KEY}"
+
+    payload = {
+        "model": REFACT_MODEL,
+        "messages": [
+            {
+                "role": "system",
+                "content": "Ты помогаешь SRE-инженеру разбирать инциденты.",
+            },
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": 0.2,
+        "max_tokens": 400,
+    }
+
+    try:
+        resp = requests.post(
+            f"{REFACT_URL.rstrip('/')}/v1/chat/completions",
+            json=payload,
+            headers=headers,
+            timeout=30,
+        )
+        resp.raise_for_status()
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Refact error: {e}")
+
+    data = resp.json()
+    try:
+        explanation_text = data["choices"][0]["message"]["content"]
+    except Exception:
+        raise HTTPException(status_code=500, detail="Invalid LLM response")
+
+    return IncidentExplanation(
+        incident_id=incident_id,
+        explanation=explanation_text,
+        model=REFACT_MODEL,
+    )
+
+
+def ensure_ticket_for_incident(
+    incident_id: str,
+    owner: Optional[str] = None,
+    status: Optional[str] = None,
+) -> Ticket:
+    """
+    Create or update :Ticket node linked to :RCAFinding incident.
+    """
+    ticket_id = f"INC-{incident_id}"
+    cypher = """
+    MATCH (i:RCAFinding {id: $incident_id})
+    MERGE (t:Ticket {ticket_id: $ticket_id})
+    ON CREATE SET
+      t.status = coalesce($status, 'open'),
+      t.owner = $owner,
+      t.created_at = datetime()
+    ON MATCH SET
+      t.status = coalesce($status, t.status),
+      t.owner = coalesce($owner, t.owner)
+    MERGE (t)-[:FOR_INCIDENT]->(i)
+    RETURN t.ticket_id AS ticket_id, i.id AS incident_id,
+           t.status AS status, t.owner AS owner, t.created_at AS created_at
+    """
+    with neo4j_conn.get_session() as session:
+        rec = session.run(
+            cypher,
+            incident_id=incident_id,
+            ticket_id=ticket_id,
+            status=status,
+            owner=owner,
+        ).single()
+        if not rec:
+            raise HTTPException(status_code=500, detail="Failed to create ticket")
+        created_at = rec["created_at"]
+        if hasattr(created_at, "to_native"):
+            created_at = created_at.to_native()
+        return Ticket(
+            ticket_id=rec["ticket_id"],
+            incident_id=rec["incident_id"],
+            status=rec["status"],
+            owner=rec["owner"],
+            created_at=created_at,
+        )
+
+
+@app.post("/api/incidents/{incident_id}/tickets", response_model=Ticket)
+async def create_ticket_for_incident(
+    incident_id: str,
+    owner: Optional[str] = Query(None),
+):
+    """
+    Explicitly create/update ITSM-like ticket for incident.
+    """
+    return ensure_ticket_for_incident(incident_id, owner=owner, status="open")
+
+
+@app.get("/api/incidents/{incident_id}/tickets", response_model=List[Ticket])
+async def list_tickets_for_incident(incident_id: str):
+    """
+    List tickets linked to incident.
+    """
+    cypher = """
+    MATCH (t:Ticket)-[:FOR_INCIDENT]->(i:RCAFinding {id: $incident_id})
+    RETURN t.ticket_id AS ticket_id, i.id AS incident_id,
+           t.status AS status, t.owner AS owner, t.created_at AS created_at
+    ORDER BY t.created_at DESC
+    """
+    with neo4j_conn.get_session() as session:
+        result = session.run(cypher, incident_id=incident_id)
+        tickets: List[Ticket] = []
+        for rec in result:
+            created_at = rec["created_at"]
+            if hasattr(created_at, "to_native"):
+                created_at = created_at.to_native()
+            tickets.append(
+                Ticket(
+                    ticket_id=rec["ticket_id"],
+                    incident_id=rec["incident_id"],
+                    status=rec["status"],
+                    owner=rec["owner"],
+                    created_at=created_at,
+                )
+            )
+    return tickets
+
+
 @app.post("/api/remediate/{incident_id}")
 async def trigger_remediation(
-    incident_id: str, 
+    incident_id: str,
     request: RemediationRequest,
-    background_tasks: BackgroundTasks
+    background_tasks: BackgroundTasks,
 ):
-    """Trigger remediation playbook for incident"""
+    """Trigger remediation playbook for incident."""
     try:
         with neo4j_conn.get_session() as session:
-            # Verify incident exists
             result = session.run(
                 "MATCH (rca:RCAFinding {id: $id}) RETURN rca",
-                {"id": incident_id}
+                {"id": incident_id},
             )
             if not result.single():
                 raise HTTPException(status_code=404, detail="Incident not found")
-            
-            # Update incident status
-            session.run("""
+
+            session.run(
+                """
             MATCH (rca:RCAFinding {id: $id})
             SET rca.status = 'remediating',
                 rca.remediation_playbook = $playbook,
                 rca.remediation_started = datetime(),
                 rca.remediation_parameters = $parameters
-            """, {
-                "id": incident_id,
-                "playbook": request.playbook,
-                "parameters": request.parameters or {}
-            })
-            
-            # Start background remediation task
-            background_tasks.add_task(
-                execute_remediation, 
-                incident_id, 
-                request.playbook, 
-                request.parameters or {}
+            """,
+                {
+                    "id": incident_id,
+                    "playbook": request.playbook,
+                    "parameters": request.parameters or {},
+                },
             )
-            
-            return {
-                "status": "remediation_triggered",
-                "incident_id": incident_id,
-                "playbook": request.playbook,
-                "message": f"Remediation playbook '{request.playbook}' has been triggered"
-            }
-            
+
+        # создаём/обновляем тикет в статусе "in_progress"
+        ensure_ticket_for_incident(
+            incident_id, status="in_progress", owner=None
+        )
+
+        background_tasks.add_task(
+            execute_remediation,
+            incident_id,
+            request.playbook,
+            request.parameters or {},
+        )
+
+        return {
+            "status": "remediation_triggered",
+            "incident_id": incident_id,
+            "playbook": request.playbook,
+            "message": f"Remediation playbook '{request.playbook}' has been triggered",
+        }
+
     except Exception as e:
         logger.error(f"Error triggering remediation: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-async def execute_remediation(incident_id: str, playbook: str, parameters: Dict[str, Any]):
-    """Execute remediation in background"""
+
+async def execute_remediation(
+    incident_id: str, playbook: str, parameters: Dict[str, Any]
+):
+    """Execute remediation in background."""
     try:
-        logger.info(f"Starting remediation for incident {incident_id} with playbook {playbook}")
-        
-        # Simulate remediation execution
-        await asyncio.sleep(10)  # Simulate work
-        
-        # Determine success based on playbook type
+        logger.info(
+            f"Starting remediation for incident {incident_id} with playbook {playbook}"
+        )
+
+        await asyncio.sleep(10)
+
         success = True
         if "rollback" in playbook:
-            # Rollback operations might fail
-            success = True  # Simulate success
-        
+            success = True
+
         with neo4j_conn.get_session() as session:
-            session.run("""
+            session.run(
+                """
             MATCH (rca:RCAFinding {id: $id})
             SET rca.status = 'resolved',
                 rca.remediation_success = $success,
                 rca.remediation_completed = datetime(),
                 rca.remediation_duration = duration.between(rca.remediation_started, datetime()).minutes
-            """, {
-                "id": incident_id,
-                "success": success
-            })
-        
-        logger.info(f"Successfully remediated incident {incident_id} with playbook {playbook}")
-        
+            """,
+                {
+                    "id": incident_id,
+                    "success": success,
+                },
+            )
+
+        # обновляем тикет
+        ensure_ticket_for_incident(
+            incident_id, status="resolved" if success else "failed"
+        )
+
+        logger.info(
+            f"Successfully remediated incident {incident_id} with playbook {playbook}"
+        )
+
     except Exception as e:
         logger.error(f"Remediation failed for {incident_id}: {e}")
         with neo4j_conn.get_session() as session:
-            session.run("""
+            session.run(
+                """
             MATCH (rca:RCAFinding {id: $id})
             SET rca.status = 'failed',
                 rca.remediation_success = false,
                 rca.remediation_error = $error
-            """, {
-                "id": incident_id,
-                "error": str(e)
-            })
+            """,
+                {
+                    "id": incident_id,
+                    "error": str(e),
+                },
+            )
+        ensure_ticket_for_incident(incident_id, status="failed")
 
-@app.get("/api/metrics")
-async def get_platform_metrics():
-    """Get platform KPIs and metrics"""
-    try:
-        with neo4j_conn.get_session() as session:
-            # Calculate MTTR (Mean Time to Resolution)
-            mttr_result = session.run("""
-            MATCH (rca:RCAFinding)
-            WHERE rca.remediation_completed IS NOT NULL 
-              AND rca.remediation_started IS NOT NULL
-            RETURN avg(duration.between(rca.remediation_started, rca.remediation_completed).minutes) as avg_mttr
-            """)
-            mttr_record = mttr_result.single()
-            avg_mttr = mttr_record["avg_mttr"] or 0
-            
-            # Calculate RCA accuracy
-            accuracy_result = session.run("""
-            MATCH (rca:RCAFinding)
-            RETURN count(*) as total_incidents,
-                   sum(CASE WHEN rca.confidence >= 0.7 THEN 1 ELSE 0 END) as high_confidence_incidents
-            """)
-            acc_record = accuracy_result.single()
-            total_incidents = acc_record["total_incidents"] or 0
-            high_confidence = acc_record["high_confidence_incidents"] or 0
-            rca_accuracy = high_confidence / total_incidents if total_incidents > 0 else 0
-            
-            # Count autonomous remediations
-            auto_result = session.run("""
-            MATCH (rca:RCAFinding {remediation_success: true})
-            RETURN count(*) as successful_remediations
-            """)
-            auto_remediations = auto_result.single()["successful_remediations"] or 0
-            
-            # Count incidents by status
-            status_result = session.run("""
-            MATCH (rca:RCAFinding)
-            RETURN rca.status as status, count(*) as count
-            """)
-            incidents_by_status = {
-                record["status"]: record["count"] 
-                for record in status_result
-            }
-            
-            # Count incidents by severity
-            severity_result = session.run("""
-            MATCH (rca:RCAFinding)
-            RETURN rca.severity as severity, count(*) as count
-            """)
-            incidents_by_severity = {
-                record["severity"]: record["count"]
-                for record in severity_result
-            }
-            
-            return {
-                "mttr_minutes": round(avg_mttr, 2),
-                "rca_accuracy": round(rca_accuracy, 3),
-                "autonomous_remediations": auto_remediations,
-                "total_incidents": total_incidents,
-                "incidents_by_status": incidents_by_status,
-                "incidents_by_severity": incidents_by_severity,
-                "active_incidents": incidents_by_status.get("new", 0) + incidents_by_status.get("investigating", 0),
-                "timestamp": datetime.now().isoformat()
-            }
-            
-    except Exception as e:
-        logger.error(f"Error calculating metrics: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/metrics", response_model=PlatformMetrics)
+async def get_platform_metrics(tenant: Optional[str] = Query(None)):
+    """
+    Aggregated platform KPIs from ClickHouse otel.incidents (last 24h).
+    """
+    tenant_filter = ""
+    if tenant:
+        tenant_filter = f" AND labels['tenant'] = '{tenant}'"
+
+    sql = f"""
+        SELECT
+          avgIf(dateDiff('minute', timestamp, resolved_at), resolved_at IS NOT NULL) AS mttr_minutes,
+          avg(confidence) AS rca_accuracy,
+          count() AS total_incidents,
+          countIf(status != 'resolved') AS active_incidents
+        FROM otel.incidents
+        WHERE timestamp >= now() - INTERVAL 24 HOUR
+        {tenant_filter}
+    """
+    rows = ch_query(sql)
+    if not rows:
+        return PlatformMetrics(
+            mttr_minutes=0.0,
+            rca_accuracy=0.0,
+            autonomous_remediations=0,
+            total_incidents=0,
+            active_incidents=0,
+        )
+
+    row = rows[0]
+
+    sql_rem = f"""
+        SELECT count() AS c
+        FROM otel.incidents
+        WHERE timestamp >= now() - INTERVAL 24 HOUR
+          AND status = 'resolved'
+          AND description ILIKE '%auto-remediation%'
+        {tenant_filter}
+    """
+    rem_rows = ch_query(sql_rem)
+    auto_rem = rem_rows[0]["c"] if rem_rows else 0
+
+    return PlatformMetrics(
+        mttr_minutes=row["mttr_minutes"] or 0.0,
+        rca_accuracy=row["rca_accuracy"] or 0.0,
+        autonomous_remediations=auto_rem,
+        total_incidents=row["total_incidents"],
+        active_incidents=row["active_incidents"],
+    )
+
+
+@app.get("/api/metrics/timeseries", response_model=MetricsTimeSeriesResponse)
+async def get_metrics_timeseries(
+    tenant: Optional[str] = Query(None),
+    window_hours: int = 4,
+    step_minutes: int = 10,
+):
+    """
+    Time series of MTTR/incident volume/accuracy + simple linear forecast.
+    """
+    tenant_filter = ""
+    if tenant:
+        tenant_filter = f" AND labels['tenant'] = '{tenant}'"
+
+    sql = f"""
+        SELECT
+          toStartOfInterval(timestamp, INTERVAL {step_minutes} MINUTE) AS ts,
+          avgIf(dateDiff('minute', timestamp, resolved_at), resolved_at IS NOT NULL) AS mttr,
+          count() AS incidents,
+          avg(confidence) AS accuracy
+        FROM otel.incidents
+        WHERE timestamp >= now() - INTERVAL {window_hours} HOUR
+        {tenant_filter}
+        GROUP BY ts
+        ORDER BY ts
+    """
+    rows = ch_query(sql)
+
+    series: List[TimeSeriesPoint] = [
+        TimeSeriesPoint(
+            timestamp=row["ts"],
+            mttr=row["mttr"],
+            incidents=row["incidents"],
+            accuracy=row["accuracy"],
+        )
+        for row in rows
+    ]
+
+    def linear_forecast(points: List[TimeSeriesPoint], attr: str) -> Optional[float]:
+        if len(points) < 2:
+            return None
+        xs = list(range(len(points)))
+        ys = [getattr(p, attr) or 0.0 for p in points]
+        n = len(xs)
+        sum_x = sum(xs)
+        sum_y = sum(ys)
+        sum_xy = sum(x * y for x, y in zip(xs, ys))
+        sum_x2 = sum(x * x for x in xs)
+        denom = n * sum_x2 - sum_x * sum_x
+        if denom == 0:
+            return ys[-1]
+        a = (n * sum_xy - sum_x * sum_y) / denom
+        b = (sum_y - a * sum_x) / n
+        next_x = n
+        return a * next_x + b
+
+    forecast_incidents = linear_forecast(series, "incidents")
+    forecast_mttr = linear_forecast(series, "mttr")
+
+    return MetricsTimeSeriesResponse(
+        series=series,
+        forecast_incidents_next_hour=forecast_incidents,
+        forecast_mttr_next_hour=forecast_mttr,
+    )
+
+
+@app.get("/api/metrics/severity", response_model=List[SeverityPoint])
+async def get_severity_distribution(
+    tenant: Optional[str] = Query(None),
+    window_hours: int = 24,
+):
+    """
+    Severity distribution of incidents over time window.
+    """
+    tenant_filter = ""
+    if tenant:
+        tenant_filter = f" AND labels['tenant'] = '{tenant}'"
+
+    sql = f"""
+        SELECT severity, count() AS c
+        FROM otel.incidents
+        WHERE timestamp >= now() - INTERVAL {window_hours} HOUR
+        {tenant_filter}
+        GROUP BY severity
+    """
+    rows = ch_query(sql)
+
+    mapping = {
+        "critical": "Critical",
+        "high": "High",
+        "medium": "Medium",
+        "low": "Low",
+    }
+    result: List[SeverityPoint] = []
+    for row in rows:
+        name = mapping.get(row["severity"], row["severity"])
+        result.append(SeverityPoint(name=name, value=row["c"]))
+    return result
+
 
 @app.get("/api/playbooks")
 async def get_playbooks():
-    """Get available remediation playbooks"""
+    """Get available remediation playbooks."""
     return {
         "playbooks": [
             {
@@ -454,35 +878,35 @@ async def get_playbooks():
                         "metric": "pod_restart_count",
                         "operator": ">",
                         "value": 3,
-                        "duration": "5m"
+                        "duration": "5m",
                     }
                 ],
                 "parameters": {
                     "namespace": {"type": "string", "required": True},
-                    "pod_name": {"type": "string", "required": True}
+                    "pod_name": {"type": "string", "required": True},
                 },
                 "estimated_duration": "2m",
-                "risk": "low"
+                "risk": "low",
             },
             {
                 "name": "scale-up",
                 "description": "Scale up deployment due to high load",
-                "type": "immediate", 
+                "type": "immediate",
                 "conditions": [
                     {
                         "metric": "service_p99_latency",
                         "operator": ">",
                         "value": 2000,
-                        "duration": "3m"
+                        "duration": "3m",
                     }
                 ],
                 "parameters": {
                     "deployment": {"type": "string", "required": True},
                     "namespace": {"type": "string", "required": True},
-                    "replicas": {"type": "integer", "default": 3}
+                    "replicas": {"type": "integer", "default": 3},
                 },
                 "estimated_duration": "1m",
-                "risk": "medium"
+                "risk": "medium",
             },
             {
                 "name": "rollback-deployment",
@@ -490,18 +914,18 @@ async def get_playbooks():
                 "type": "immediate",
                 "conditions": [
                     {
-                        "metric": "deployment_error_rate", 
+                        "metric": "deployment_error_rate",
                         "operator": ">",
                         "value": 0.1,
-                        "duration": "2m"
+                        "duration": "2m",
                     }
                 ],
                 "parameters": {
                     "deployment": {"type": "string", "required": True},
-                    "namespace": {"type": "string", "required": True}
+                    "namespace": {"type": "string", "required": True},
                 },
                 "estimated_duration": "3m",
-                "risk": "medium"
+                "risk": "medium",
             },
             {
                 "name": "canary-rollout",
@@ -512,46 +936,57 @@ async def get_playbooks():
                         "metric": "deployment_success_rate",
                         "operator": "<",
                         "value": 0.95,
-                        "duration": "5m"
+                        "duration": "5m",
                     }
                 ],
                 "parameters": {
                     "deployment": {"type": "string", "required": True},
                     "namespace": {"type": "string", "required": True},
-                    "steps": {"type": "array", "default": [10, 25, 50, 100]}
+                    "steps": {"type": "array", "default": [10, 25, 50, 100]},
                 },
                 "estimated_duration": "15m",
-                "risk": "low"
-            }
+                "risk": "low",
+            },
         ]
     }
 
+
 @app.get("/api/providers")
 async def get_ai_providers():
-    """Get available AI providers for analysis"""
+    """Get available AI providers for analysis."""
     return {
         "providers": [
             {
                 "name": "ollama",
                 "models": ["llama3.1:8b", "codellama:7b", "qwen2.5-coder:1.5b"],
                 "type": "local",
-                "capabilities": ["rca_analysis", "remediation_suggestion"]
+                "capabilities": ["rca_analysis", "remediation_suggestion"],
             },
             {
                 "name": "openai",
-                "models": ["gpt-4", "gpt-3.5-turbo"], 
+                "models": ["gpt-4", "gpt-3.5-turbo"],
                 "type": "external",
-                "capabilities": ["rca_analysis", "remediation_suggestion", "root_cause_explanation"]
+                "capabilities": [
+                    "rca_analysis",
+                    "remediation_suggestion",
+                    "root_cause_explanation",
+                ],
             },
             {
                 "name": "anthropic",
                 "models": ["claude-3-5-sonnet-latest", "claude-3-opus-latest"],
                 "type": "external",
-                "capabilities": ["rca_analysis", "remediation_suggestion", "root_cause_explanation"]
-            }
+                "capabilities": [
+                    "rca_analysis",
+                    "remediation_suggestion",
+                    "root_cause_explanation",
+                ],
+            },
         ]
     }
 
+
 if __name__ == "__main__":
     import uvicorn
+
     uvicorn.run(app, host="0.0.0.0", port=8000, log_level="info")
