@@ -1,6 +1,6 @@
 // apps/webui/frontend/app/layout.tsx
 import type { Metadata } from "next";
-import "../styles/globals.css";
+import "./globals.css";
 import { GlassNavbar } from "../components/GlassNavbar";
 
 export const metadata: Metadata = {
