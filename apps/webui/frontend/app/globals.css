@@ -1,4 +1,7 @@
-/* Базовый фон в стиле Apple / liquid glass */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
 body {
   margin: 0;
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text",
