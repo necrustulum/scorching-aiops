@@ -7,10 +7,6 @@
    Базовая типографика и цвета (Apple-style)
    ============================================ */
 @layer base {
-  * {
-    @apply border-border;
-  }
-
   html {
     @apply antialiased;
     font-feature-settings: "rlig" 1, "calt" 1, "ss01" 1;
@@ -31,7 +27,6 @@
     overflow-x: hidden;
   }
 
-  /* Улучшенная читаемость текста */
   h1,
   h2,
   h3,
@@ -204,6 +199,12 @@
       box-shadow: 0 0 40px currentColor;
     }
   }
+
+  /* Утилита для маленького текста */
+  .text-11px {
+    font-size: 11px;
+    line-height: 1.4;
+  }
 }
 
 /* ============================================
@@ -220,16 +221,4 @@
 
 ::-webkit-scrollbar-thumb {
   @apply bg-slate-700/70 rounded-xl hover:bg-slate-600/80;
-}
-
-/* ============================================
-   Дополнительные утилиты для текста
-   ============================================ */
-.text-balance {
-  text-wrap: balance;
-}
-
-.text-11px {
-  font-size: 11px;
-  line-height: 1.4;
 }
