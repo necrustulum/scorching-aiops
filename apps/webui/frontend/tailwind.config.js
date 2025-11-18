@@ -9,13 +9,6 @@ const config: Config = {
   ],
   theme: {
     extend: {
-      colors: {
-        border: "hsl(var(--border))",
-        input: "hsl(var(--input))",
-        ring: "hsl(var(--ring))",
-        background: "hsl(var(--background))",
-        foreground: "hsl(var(--foreground))",
-      },
       backdropBlur: {
         xs: "2px",
       },
@@ -33,9 +26,6 @@ const config: Config = {
           "Arial",
           "sans-serif",
         ],
-      },
-      animation: {
-        "pulse-glow": "pulse-glow 2.5s ease-in-out infinite",
       },
     },
   },
