@@ -2,8 +2,8 @@
 
 import React, { useState, useEffect } from "react";
 import axios from "axios";
-import { GlassPanel } from "../../../components/GlassPanel"; 
-import RCAGraph from "../../components/RCAGraph"; 
+import { GlassPanel } from "../../../components/GlassPanel";
+import RCAGraph from "../../../components/RCAGraph";
 
 interface Incident {
   id: string;
@@ -71,6 +71,7 @@ export default function IncidentsPage() {
   const fetchRCA = async (incidentId: string) => {
     try {
       const res = await axios.get(`/api/incidents/${incidentId}/rca`);
+      // если бэкенд вернёт { graph: {nodes, relationships} }, можно заменить на res.data.graph
       setRcaGraph(res.data);
     } catch (e) {
       console.error("Failed to fetch RCA", e);
@@ -101,7 +102,6 @@ export default function IncidentsPage() {
     setRemediating(incidentId);
     try {
       await axios.post(`/api/remediate/${incidentId}`);
-      // перезагружаем список инцидентов
       const res = await axios.get("/api/incidents");
       setIncidents(res.data.incidents ?? res.data ?? []);
     } catch (e) {
@@ -167,12 +167,12 @@ export default function IncidentsPage() {
 
   return (
     <div className="page-fade">
-      <h1 className="text-3xl font-semibold tracking-tight text-slate-50">
+      <h1 className="text-2xl sm:text-3xl md:text-4xl font-semibold tracking-tight text-slate-50">
         Инциденты и RCA
       </h1>
-      <p className="mt-1 text-sm text-slate-200/80">
-        Живой список инцидентов, результаты автоматического RCA, запуск
-        авто‑ремедиаций и объяснения LLM по графу Neo4j.
+      <p className="mt-1 text-xs sm:text-sm text-slate-200/80">
+        Живой список инцидентов, результаты автоматического RCA, запуск авто‑ремедиаций
+        и объяснения LLM по графу Neo4j.
       </p>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,0.7fr)_minmax(0,1fr)] xl:grid-cols-[minmax(0,0.75fr)_minmax(0,1.25fr)]">

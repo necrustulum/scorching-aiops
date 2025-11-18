@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import axios from "axios";
-import { GlassPanel } from "../../components/GlassPanel";  
+import { GlassPanel } from "../../components/GlassPanel";
 
 type DevInfraResponse = {
   plan?: string;
@@ -70,10 +70,10 @@ export default function DevInfraChatPage() {
 
   return (
     <div className="page-fade">
-      <h1 className="text-3xl font-semibold tracking-tight text-slate-50">
+      <h1 className="text-2xl sm:text-3xl md:text-4xl font-semibold tracking-tight text-slate-50">
         DevInfra‑чат
       </h1>
-      <p className="mt-1 text-sm text-slate-200/80">
+      <p className="mt-1 text-xs sm:text-sm text-slate-200/80">
         Формулируй высокоуровневые запросы, а агент сгенерирует план, diff и GitOps‑деплой в Kubernetes.
       </p>
 
@@ -127,7 +127,8 @@ export default function DevInfraChatPage() {
           )}
 
           <p className="mt-3 text-11px text-slate-300/80">
-            Под капотом: вызовы `/api/devinfra/plan` и `/api/devinfra/apply`, которые проксируют запросы к бэкенду с Refact/OpenHands‑агентом и Argo CD.
+            Под капотом: вызовы `/api/devinfra/plan` и `/api/devinfra/apply`,
+            которые проксируют запросы к бэкенду с Refact/OpenHands‑агентом и Argo CD.
           </p>
         </GlassPanel>
 

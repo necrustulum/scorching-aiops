@@ -1,3 +1,4 @@
+// apps/webui/frontend/components/GlassNavbar.tsx
 "use client";
 
 import Link from "next/link";
@@ -22,7 +23,7 @@ const navItems: NavItem[] = [
 
 export const GlassNavbar: React.FC = () => {
   const pathname = usePathname();
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [open, setOpen] = useState(false);
 
   const isActive = useMemo(
     () => (href: string) =>
@@ -33,8 +34,8 @@ export const GlassNavbar: React.FC = () => {
   );
 
   return (
-    <header className="mb-6 w-full">
-      <nav className="glass-nav relative">
+    <header className="mb-4 w-full">
+      <nav className="glass-nav">
         {/* Лого */}
         <div className="flex items-center gap-3">
           <div className="relative h-9 w-9">
@@ -45,13 +46,13 @@ export const GlassNavbar: React.FC = () => {
               AIOps Platform
             </span>
             <span className="text-[10px] font-medium text-slate-400">
-              Observability • RCA • AI
+              Observability · RCA · AI
             </span>
           </div>
         </div>
 
-        {/* Desktop navigation */}
-        <div className="hidden items-center gap-1 lg:flex">
+        {/* Десктоп-меню */}
+        <div className="hidden items-center gap-1 md:flex">
           {navItems.map((item) =>
             item.external ? (
               <a
@@ -59,7 +60,7 @@ export const GlassNavbar: React.FC = () => {
                 href={item.href}
                 target="_blank"
                 rel="noreferrer"
-                className="relative rounded-full px-4 py-2 text-sm font-medium text-slate-300 transition-all hover:bg-white/10 hover:text-slate-50"
+                className="rounded-full px-4 py-2 text-sm font-medium text-slate-300 transition-all hover:bg-white/10 hover:text-slate-50"
               >
                 {item.label}
               </a>
@@ -69,8 +70,8 @@ export const GlassNavbar: React.FC = () => {
                 href={item.href}
                 className={
                   isActive(item.href)
-                    ? "relative rounded-full bg-gradient-to-br from-cyan-400/20 to-blue-500/20 px-4 py-2 text-sm font-semibold text-cyan-300 shadow-lg shadow-cyan-500/20 backdrop-blur-xl"
-                    : "relative rounded-full px-4 py-2 text-sm font-medium text-slate-300 transition-all hover:bg-white/10 hover:text-slate-50"
+                    ? "rounded-full bg-gradient-to-br from-cyan-400/20 to-blue-500/20 px-4 py-2 text-sm font-semibold text-cyan-300 shadow-lg shadow-cyan-500/20 backdrop-blur-xl"
+                    : "rounded-full px-4 py-2 text-sm font-medium text-slate-300 transition-all hover:bg-white/10 hover:text-slate-50"
                 }
               >
                 {item.label}
@@ -79,19 +80,46 @@ export const GlassNavbar: React.FC = () => {
           )}
         </div>
 
-        {/* Mobile menu button */}
+        {/* Кнопка меню на мобилке */}
         <button
-          className="lg:hidden rounded-lg p-2 text-slate-300 hover:bg-white/10 hover:text-slate-50 transition-colors"
-          onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-          aria-label="Toggle menu"
+          type="button"
+          className="md:hidden rounded-lg p-2 text-slate-300 transition-colors hover:bg-white/10 hover:text-slate-50"
+          onClick={() => setOpen(!open)}
+          aria-label="Открыть меню"
         >
-          {mobileMenuOpen ? <X size={24} /> : <Menu size={24} />}
+          {open ? <X size={22} /> : <Menu size={22} />}
         </button>
+      </nav>
 
-        {/* Mobile navigation */}
-        {mobileMenuOpen && (
-          <div className="absolute left-0 right-0 top-full mt-2 lg:hidden">
-            <div className="glass-panel flex flex-col gap-2 p-4">
+      {/* Мобильное меню — полноэкранный оверлей, не накладывается частично */}
+      {open && (
+        <div className="fixed inset-0 z-40 bg-slate-950/80 backdrop-blur-xl md:hidden">
+          <div className="mx-auto mt-4 flex w-full max-w-6xl flex-col px-3">
+            <div className="glass-nav justify-between">
+              <div className="flex items-center gap-3">
+                <div className="relative h-9 w-9">
+                  <div className="absolute inset-0 rounded-2xl bg-gradient-to-br from-cyan-400 via-blue-500 to-violet-500 shadow-lg shadow-cyan-500/40" />
+                </div>
+                <div className="flex flex-col">
+                  <span className="text-sm font-semibold tracking-wide text-slate-50">
+                    AIOps Platform
+                  </span>
+                  <span className="text-[10px] font-medium text-slate-400">
+                    Observability · RCA · AI
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="rounded-lg p-2 text-slate-300 hover:bg-white/10 hover:text-slate-50"
+                onClick={() => setOpen(false)}
+                aria-label="Закрыть меню"
+              >
+                <X size={22} />
+              </button>
+            </div>
+
+            <div className="mt-3 glass-panel flex flex-col gap-1">
               {navItems.map((item) =>
                 item.external ? (
                   <a
@@ -99,8 +127,8 @@ export const GlassNavbar: React.FC = () => {
                     href={item.href}
                     target="_blank"
                     rel="noreferrer"
-                    className="rounded-lg px-4 py-2 text-sm font-medium text-slate-300 transition-all hover:bg-white/10 hover:text-slate-50"
-                    onClick={() => setMobileMenuOpen(false)}
+                    className="rounded-lg px-3 py-2 text-sm font-medium text-slate-200 transition-all hover:bg-white/10 hover:text-slate-50"
+                    onClick={() => setOpen(false)}
                   >
                     {item.label}
                   </a>
@@ -110,10 +138,10 @@ export const GlassNavbar: React.FC = () => {
                     href={item.href}
                     className={
                       isActive(item.href)
-                        ? "rounded-lg bg-gradient-to-br from-cyan-400/20 to-blue-500/20 px-4 py-2 text-sm font-semibold text-cyan-300"
-                        : "rounded-lg px-4 py-2 text-sm font-medium text-slate-300 transition-all hover:bg-white/10 hover:text-slate-50"
+                        ? "rounded-lg bg-gradient-to-br from-cyan-400/20 to-blue-500/20 px-3 py-2 text-sm font-semibold text-cyan-300"
+                        : "rounded-lg px-3 py-2 text-sm font-medium text-slate-200 transition-all hover:bg-white/10 hover:text-slate-50"
                     }
-                    onClick={() => setMobileMenuOpen(false)}
+                    onClick={() => setOpen(false)}
                   >
                     {item.label}
                   </Link>
@@ -121,8 +149,8 @@ export const GlassNavbar: React.FC = () => {
               )}
             </div>
           </div>
-        )}
-      </nav>
+        </div>
+      )}
     </header>
   );
 };

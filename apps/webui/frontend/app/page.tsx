@@ -38,10 +38,10 @@ export default function OverviewPage() {
 
   return (
     <div className="page-fade">
-      <h1 className="text-3xl font-semibold tracking-tight text-slate-50">
+      <h1 className="text-2xl sm:text-3xl md:text-4xl font-semibold tracking-tight text-slate-50">
         Обзор AIOps‑платформы
       </h1>
-      <p className="mt-1 text-sm text-slate-200/80">
+      <p className="mt-1 text-xs sm:text-sm text-slate-200/80">
         Инциденты, RCA‑графы, авто‑ремедиации и DevOps‑агент в одном стеклянном интерфейсе поверх Kubernetes и GitOps.
       </p>
 
