@@ -54,8 +54,8 @@ export default function OverviewPage() {
             MTTR, точность RCA и доля полностью автономных ремедиаций.
           </p>
 
-          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            <div className="glass-panel bg-slate-950/80 p-4 ring-1 ring-white/5">
+          <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="glass-tile">
               <p className="text-xs font-medium text-slate-200/80">
                 MTTR
               </p>
@@ -67,7 +67,7 @@ export default function OverviewPage() {
               </p>
             </div>
 
-            <div className="glass-panel bg-slate-950/80 p-4 ring-1 ring-white/5">
+            <div className="glass-tile">
               <p className="text-xs font-medium text-slate-200/80">
                 Точность RCA
               </p>
@@ -79,7 +79,7 @@ export default function OverviewPage() {
               </p>
             </div>
 
-            <div className="glass-panel bg-slate-950/80 p-4 ring-1 ring-white/5">
+            <div className="glass-tile">
               <p className="text-xs font-medium text-slate-200/80">
                 Авто‑ремедиации
               </p>
@@ -91,7 +91,7 @@ export default function OverviewPage() {
               </p>
             </div>
 
-            <div className="glass-panel bg-slate-950/80 p-4 ring-1 ring-white/5">
+            <div className="glass-tile">
               <p className="text-xs font-medium text-slate-200/80">
                 Всего инцидентов
               </p>
@@ -100,7 +100,7 @@ export default function OverviewPage() {
               </p>
             </div>
 
-            <div className="glass-panel bg-slate-950/80 p-4 ring-1 ring-white/5">
+            <div className="glass-tile">
               <p className="text-xs font-medium text-slate-200/80">
                 Активные инциденты
               </p>

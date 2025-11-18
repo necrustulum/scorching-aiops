@@ -132,11 +132,11 @@ export default function MetricsPage() {
       </p>
 
       {/* KPI‑плитки */}
-      <div className="mt-4 grid gap-3 md:grid-cols-3">
+      <div className="mt-4 grid gap-4 md:grid-cols-3">
         {kpiData.map((kpi) => (
           <div
             key={kpi.name}
-            className="glass-panel flex flex-col justify-between bg-slate-950/80"
+            className="glass-tile flex flex-col justify-between"
           >
             <div className="flex items-center justify-between">
               <p className="text-xs font-medium text-slate-200/80">

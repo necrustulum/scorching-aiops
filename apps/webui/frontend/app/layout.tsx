@@ -17,12 +17,28 @@ export default function RootLayout({
 }) {
   return (
     <html lang="ru" suppressHydrationWarning>
-      <body className="min-h-screen bg-slate-950 text-slate-50">
-        <div className="mx-auto flex min-h-screen w-full max-w-6xl flex-col px-3 py-3 sm:px-4 md:px-6 lg:px-8">
-          <GlassNavbar />
-          <main className="mt-4 flex-1 w-full">{children}</main>
-          <footer className="mt-6 border-t border-white/10 py-3 text-center text-[11px] text-slate-400">
-            AIOps Platform © 2025 · Kubernetes · Neo4j · eBPF · LLM
+      {/* не перекрашиваем body, оставляем градиент и огни из globals.css */}
+      <body className="min-h-screen text-slate-50">
+        <div className="flex min-h-screen w-full flex-col">
+          {/* Навбар по центру, но на всю ширину экрана */}
+          <header className="w-full">
+            <div className="mx-auto w-full max-w-6xl px-3 py-3 sm:px-4 md:px-6 lg:px-8">
+              <GlassNavbar />
+            </div>
+          </header>
+
+          {/* Контент: тянется по высоте, центрируется по ширине */}
+          <main className="flex-1 w-full">
+            <div className="mx-auto w-full max-w-6xl px-3 pb-6 sm:px-4 md:px-6 lg:px-8">
+              {children}
+            </div>
+          </main>
+
+          {/* Футер на всю ширину, но текст выровнен по контейнеру */}
+          <footer className="w-full border-t border-white/10">
+            <div className="mx-auto w-full max-w-6xl px-3 py-3 text-center text-[11px] text-slate-400 sm:px-4 md:px-6 lg:px-8">
+              AIOps Platform © 2025 · Kubernetes · Neo4j · eBPF · LLM
+            </div>
           </footer>
         </div>
       </body>
