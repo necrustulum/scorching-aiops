@@ -1,0 +1,71 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rca-heuristics
+  namespace: platform-correlator
+data:
+  heuristics.yaml: |
+    rules:
+      - name: "latency_cascade"
+        description: "DB latency causing API timeouts and frontend errors"
+        conditions:
+          - metric: "db_p99_latency"
+            operator: ">"
+            threshold: 1000
+            duration: "2m"
+          - metric: "api_p99_latency" 
+            operator: ">"
+            threshold: 2000
+            duration: "1m"
+          - metric: "frontend_error_rate"
+            operator: ">"
+            threshold: 0.05
+            duration: "1m"
+        confidence: 0.85
+        severity: "high"
+        
+      - name: "oom_restart_cascade"
+        description: "Pod OOM causing restarts and latency degradation"
+        conditions:
+          - metric: "pod_oom_events"
+            operator: ">"
+            threshold: 1
+            duration: "5m"
+          - metric: "pod_restart_count"
+            operator: ">"
+            threshold: 3
+            duration: "5m"
+          - metric: "service_p99_latency"
+            operator: ">"
+            threshold: 5000
+            duration: "2m"
+        confidence: 0.90
+        severity: "high"
+        
+      - name: "network_degradation"
+        description: "Network issues causing service disruptions"
+        conditions:
+          - metric: "tcp_retransmit_rate"
+            operator: ">"
+            threshold: 0.1
+            duration: "3m"
+          - metric: "service_timeout_rate"
+            operator: ">"
+            threshold: 0.2
+            duration: "2m"
+        confidence: 0.75
+        severity: "medium"
+        
+      - name: "cpu_saturation"
+        description: "CPU saturation causing request queueing"
+        conditions:
+          - metric: "container_cpu_usage"
+            operator: ">"
+            threshold: 0.9
+            duration: "3m"
+          - metric: "request_queue_length"
+            operator: ">"
+            threshold: 100
+            duration: "1m"
+        confidence: 0.80
+        severity: "medium"
