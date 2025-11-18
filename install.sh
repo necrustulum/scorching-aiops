@@ -310,20 +310,29 @@ install_metrics_server() {
 install_kafka() {
   log_info "Установка Strimzi Kafka Operator..."
 
+  # Namespace для Kafka
   kubectl create namespace kafka --dry-run=client -o yaml | kubectl apply -f -
 
+  # Если оператор уже есть — выходим
   if kubectl get deployment -n kafka strimzi-cluster-operator >/dev/null 2>&1; then
     log_info "Strimzi Kafka Operator уже установлен — пропускаем."
     return 0
   fi
 
-  log_info "Применение Strimzi CRDs и Operator..."
-  kubectl create -f 'https://strimzi.io/install/latest?namespace=kafka' -n kafka
+  # 1) Применяем локальный манифест Strimzi, без доступа к интернету
+  if [ -f "apps/kafka/strimzi-kafka-operator.yaml" ]; then
+    log_info "Применение локального манифеста Strimzi из apps/kafka/strimzi-kafka-operator.yaml..."
+    kubectl apply -f apps/kafka/strimzi-kafka-operator.yaml -n kafka
+  else
+    log_error "apps/kafka/strimzi-kafka-operator.yaml не найден. Скачай его заранее (curl -L ... > apps/kafka/strimzi-kafka-operator.yaml)."
+    exit 1
+  fi
 
   log_info "Ожидание готовности Strimzi Cluster Operator..."
   kubectl wait --for=condition=Ready pod -n kafka -l name=strimzi-cluster-operator --timeout=300s \
     || log_warn "Strimzi Operator не успел перейти в Ready"
 
+  # 2) Создаём Kafka‑кластер (CR Kafka)
   log_info "Создание Kafka-кластера (1 broker, ephemeral storage)..."
   kubectl apply -n kafka -f - <<'EOF'
 apiVersion: kafka.strimzi.io/v1beta2
@@ -362,6 +371,7 @@ EOF
   kubectl wait --for=condition=Ready kafka/kafka -n kafka --timeout=600s \
     || log_warn "Kafka-кластер не успел перейти в Ready"
 
+  # 3) Топики для eBPF и OTel
   log_info "Создание Kafka-топиков ebpf-events и otel-spans..."
   kubectl apply -n kafka -f - <<'EOF'
 apiVersion: kafka.strimzi.io/v1beta2
