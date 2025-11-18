@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from "react";
 import axios from "axios";
 import { GlassPanel } from "../../../components/GlassPanel";
-import RCAGraph from "../../../components/RCAGraph";
+import RCAGraph from "../../components/RCAGraph";
 
 interface Incident {
   id: string;
