@@ -1,0 +1,50 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aiops-correlator
+  namespace: platform-aiops-correlator
+  labels:
+    app: aiops-correlator
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: aiops-correlator
+  template:
+    metadata:
+      labels:
+        app: aiops-correlator
+    spec:
+      serviceAccountName: aiops-correlator
+      containers:
+      - name: correlator
+        image: ghcr.io/your-org/aiops-correlator:latest
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 8080
+          name: http
+          protocol: TCP
+        envFrom:
+        - configMapRef:
+            name: aiops-correlator-config
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          timeoutSeconds: 3

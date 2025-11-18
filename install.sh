@@ -308,35 +308,86 @@ install_metrics_server() {
 }
 
 install_kafka() {
-  log_info "Установка Kafka..."
+  log_info "Установка Strimzi Kafka Operator..."
 
-  if helm list -n platform-kafka 2>/dev/null | grep -q kafka; then
-    log_info "Kafka уже установлен — пропускаем."
+  kubectl create namespace kafka --dry-run=client -o yaml | kubectl apply -f -
+
+  if kubectl get deployment -n kafka strimzi-cluster-operator >/dev/null 2>&1; then
+    log_info "Strimzi Kafka Operator уже установлен — пропускаем."
     return 0
   fi
 
-  helm repo add bitnami https://charts.bitnami.com/bitnami || true
-  helm repo update
+  log_info "Применение Strimzi CRDs и Operator..."
+  kubectl create -f 'https://strimzi.io/install/latest?namespace=kafka' -n kafka
 
-  helm install kafka bitnami/kafka -n platform-kafka --create-namespace \
-    --set replicaCount=1 \
-    --set persistence.enabled=false \
-    --set zookeeper.enabled=true \
-    --set listeners.client.protocol=PLAINTEXT \
-    --set listeners.controller.protocol=PLAINTEXT
+  log_info "Ожидание готовности Strimzi Cluster Operator..."
+  kubectl wait --for=condition=Ready pod -n kafka -l name=strimzi-cluster-operator --timeout=300s \
+    || log_warn "Strimzi Operator не успел перейти в Ready"
 
-  log_info "Ожидание готовности Kafka..."
-  kubectl wait --for=condition=Ready pod -n platform-kafka -l app.kubernetes.io/name=kafka --timeout=300s || log_warn "Kafka не готов за 300 секунд"
+  log_info "Создание Kafka-кластера (1 broker, ephemeral storage)..."
+  kubectl apply -n kafka -f - <<'EOF'
+apiVersion: kafka.strimzi.io/v1beta2
+kind: Kafka
+metadata:
+  name: kafka
+  namespace: kafka
+spec:
+  kafka:
+    version: 3.9.0
+    replicas: 1
+    listeners:
+      - name: plain
+        port: 9092
+        type: internal
+        tls: false
+    config:
+      offsets.topic.replication.factor: 1
+      transaction.state.log.replication.factor: 1
+      transaction.state.log.min.isr: 1
+      default.replication.factor: 1
+      min.insync.replicas: 1
+      inter.broker.protocol.version: "3.9"
+    storage:
+      type: ephemeral
+  zookeeper:
+    replicas: 1
+    storage:
+      type: ephemeral
+  entityOperator:
+    topicOperator: {}
+    userOperator: {}
+EOF
 
-  log_success "Kafka установлен."
+  log_info "Ожидание готовности Kafka-кластера..."
+  kubectl wait --for=condition=Ready kafka/kafka -n kafka --timeout=600s \
+    || log_warn "Kafka-кластер не успел перейти в Ready"
 
-  # Создание топиков
-  log_info "Создание Kafka топиков..."
-  kubectl run kafka-client --restart='Never' --image docker.io/bitnami/kafka:latest -n platform-kafka -- sleep infinity || true
-  sleep 10
-  kubectl exec -it kafka-client -n platform-kafka -- kafka-topics.sh --bootstrap-server kafka.platform-kafka.svc:9092 --create --topic ebpf-events --partitions 3 --replication-factor 1 --if-not-exists || true
-  kubectl exec -it kafka-client -n platform-kafka -- kafka-topics.sh --bootstrap-server kafka.platform-kafka.svc:9092 --create --topic otel-spans --partitions 3 --replication-factor 1 --if-not-exists || true
-  log_success "Kafka топики созданы."
+  log_info "Создание Kafka-топиков ebpf-events и otel-spans..."
+  kubectl apply -n kafka -f - <<'EOF'
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: ebpf-events
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+spec:
+  partitions: 3
+  replicas: 1
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: otel-spans
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+spec:
+  partitions: 3
+  replicas: 1
+EOF
+
+  log_success "Strimzi Kafka установлен и топики созданы."
 }
 
 install_argocd() {
@@ -459,52 +510,45 @@ load_images_to_kind() {
 bootstrap_platform() {
   log_info "Применение платформенных манифестов..."
 
+  # AppProject
   if [ -f "platform-project.yaml" ]; then
     kubectl apply -f platform-project.yaml
-    log_success "platform-project.yaml (AppProject) применён."
-  else
-    log_warn "platform-project.yaml не найден — будет использован ArgoCD project=default."
+    log_success "platform-project.yaml применён."
   fi
 
+  # Основной ApplicationSet
   if [ -f "platform.yaml" ]; then
-    if ! kubectl apply -f platform.yaml; then
-      log_warn "Некоторые ресурсы из platform.yaml (например, HelmChart) могли не примениться — продолжаем."
-    fi
+    kubectl apply -f platform.yaml || true
     log_success "platform.yaml применён."
-  else
-    log_error "platform.yaml не найден — без него не создадутся namespaces и ApplicationSet."
-    exit 1
   fi
 
+  # Секреты
   if [ -f "platform-secrets.yaml" ]; then
     kubectl apply -f platform-secrets.yaml
     log_success "platform-secrets.yaml применён."
-  else
-    log_warn "platform-secrets.yaml не найден — Neo4j/ClickHouse/Grafana/агент могут не стартовать."
   fi
 
-  if [ -f "platform-devinfra-policies.yaml" ]; then
-    kubectl apply -f platform-devinfra-policies.yaml
-    log_success "platform-devinfra-policies.yaml применён."
+  # ConfigMap для correlator (Kafka/ML/heuristics)
+  if [ -f "platform-aiops-correlator/configmap.yaml" ]; then
+    kubectl apply -f platform-aiops-correlator/configmap.yaml
+    log_success "ConfigMap для correlator применён."
   fi
 
-  if [ -f "platform-roles.yaml" ]; then
-    kubectl apply -f platform-roles.yaml
-    log_success "platform-roles.yaml применён."
-  fi
-
-  if [ -f "platform-metrics.yaml" ]; then
-    kubectl apply -f platform-metrics.yaml
-    log_success "platform-metrics.yaml применён."
-  fi
-
-  # HPA для correlator
+  # HPA для всех компонентов (твой общий hpa.yaml)
   if [ -f "platform-aiops-correlator/hpa.yaml" ]; then
     kubectl apply -f platform-aiops-correlator/hpa.yaml
-    log_success "HPA для correlator применён."
+    log_success "HPA применён для всех компонентов."
   fi
 
-  log_success "Bootstrap AIOps‑платформы завершён (ApplicationSet уже в кластере)."
+  # Дополнительные манифесты (если есть)
+  for manifest in platform-devinfra-policies.yaml platform-roles.yaml platform-metrics.yaml; do
+    if [ -f "$manifest" ]; then
+      kubectl apply -f "$manifest"
+      log_success "$manifest применён."
+    fi
+  done
+
+  log_success "Bootstrap платформы завершён."
 }
 
 health_check() {

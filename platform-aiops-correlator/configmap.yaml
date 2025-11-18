@@ -1,0 +1,16 @@
+# platform-aiops-correlator/configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aiops-correlator-config
+  namespace: platform-aiops-correlator
+data:
+  ENABLE_KAFKA: "true"
+  # Bootstrap-сервис Strimzi Kafka (Kafka CR с именем "kafka" в ns "kafka")
+  KAFKA_BROKERS: "kafka-kafka-bootstrap.kafka.svc:9092"
+
+  # Путь до эвристик внутри контейнера correlator'а
+  HEURISTICS_PATH: "/app/heuristics.yaml"
+
+  # URL ML‑сервиса аномалий в namespace platform-ml
+  ML_DETECTOR_URL: "http://ml-anomaly-detector.platform-ml.svc:8000"

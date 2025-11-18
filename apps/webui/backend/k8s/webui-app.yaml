@@ -17,14 +17,11 @@ spec:
     spec:
       containers:
         - name: webui-backend
-          # ВАЖНО: имя образа должно совпадать с тем, как ты его собираешь и загружаешь в kind.
-          # Если ты билдишь по-другому — поменяй строку image.
           image: ghcr.io/your-org/aiops-webui-backend:latest
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8000
           env:
-            # Настройки Neo4j для api.py
             - name: NEO4J_URI
               value: "bolt://neo4j.platform-neo4j.svc:7687"
             - name: NEO4J_USER
@@ -49,6 +46,13 @@ spec:
               port: 8000
             initialDelaySeconds: 10
             periodSeconds: 20
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
 ---
 apiVersion: v1
 kind: Service

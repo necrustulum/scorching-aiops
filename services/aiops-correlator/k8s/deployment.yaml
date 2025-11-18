@@ -19,6 +19,12 @@ spec:
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8080
+        # 1) тянем Kafka/HEURISTICS/ML_URL из ConfigMap
+        envFrom:
+        - configMapRef:
+            name: aiops-correlator-config
+
+        # 2) Neo4j по-прежнему из секрета (как было)
         env:
         - name: NEO4J_URI
           value: "bolt://neo4j.platform-neo4j.svc:7687"
@@ -32,6 +38,7 @@ spec:
             secretKeyRef:
               name: neo4j-auth
               key: password
+
         resources:
           requests:
             memory: "256Mi"
