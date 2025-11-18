@@ -1,13 +1,10 @@
+// apps/webui/frontend/next.config.js
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  async rewrites() {
-    return [
-      {
-        source: "/api/:path*",
-        destination:
-          "http://webui-backend.platform-webui.svc:8000/api/:path*",
-      },
-    ];
+  output: 'standalone',
+  reactStrictMode: true,
+  experimental: {
+    optimizeCss: true,
   },
 };
 
