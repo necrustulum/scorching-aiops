@@ -1,4 +1,3 @@
-// apps/webui/frontend/components/RCAGraph.tsx
 "use client";
 
 import React, { useEffect, useRef } from "react";
@@ -88,6 +87,7 @@ export default function RCAGraph({
         smooth: {
           enabled: true,
           type: "dynamic",
+          roundness: 0.5,  // ← ДОБАВЛЕНО, чтобы удовлетворить тип Edge
         },
       })),
     );
