@@ -3,9 +3,12 @@
 
 import React, { useEffect, useRef } from "react";
 import { DataSet, Network } from "vis-network/standalone";
+import type { Data, Node, Edge } from "vis-network";
+import "vis-network/styles/vis-network.css";
 
 interface RCANode {
   id: string;
+  type?: string;
   labels: string[];
   properties: Record<string, any>;
 }
@@ -26,14 +29,49 @@ interface RCAGraphProps {
 
 function LegendDot({ color, label }: { color: string; label: string }) {
   return (
-    <div className="flex items-center gap-1 text-[11px] text-slate-200/85">
+    <span className="inline-flex items-center gap-1 text-[11px] text-slate-200/85">
       <span
-        className="inline-block h-2 w-2 rounded-full"
+        className="inline-block h-2.5 w-2.5 rounded-full shadow"
         style={{ backgroundColor: color }}
       />
       <span>{label}</span>
-    </div>
+    </span>
   );
+}
+
+function getNodeColor(type?: string): string {
+  const normalized = (type ?? "").toLowerCase();
+  const colors: Record<string, string> = {
+    rca: "#fb7185",
+    rcafinding: "#fb7185",
+    service: "#34d399",
+    process: "#38bdf8",
+    resource: "#e5e7eb",
+  };
+  return colors[normalized] ?? "#f97316";
+}
+
+function getNodeShape(type?: string): string {
+  const normalized = (type ?? "").toLowerCase();
+  const shapes: Record<string, string> = {
+    rca: "diamond",
+    rcafinding: "diamond",
+    service: "box",
+    process: "ellipse",
+    resource: "database",
+  };
+  return shapes[normalized] ?? "box";
+}
+
+function getEdgeColor(etype: string): string {
+  const normalized = (etype ?? "").toUpperCase();
+  const colors: Record<string, string> = {
+    ROOTCAUSE: "#fb7185",
+    AFFECTS: "#fb923c",
+    CALLS: "#38bdf8",
+    DEPENDSON: "#22c55e",
+  };
+  return colors[normalized] ?? "#cbd5f5";
 }
 
 export default function RCAGraph({
@@ -47,88 +85,114 @@ export default function RCAGraph({
   useEffect(() => {
     if (!graphRef.current) return;
 
-    const visNodes = new DataSet(
+    // --- Nodes (типизированный DataSet<Node>) ---
+    const visNodes = new DataSet<Node>(
       nodes.map((node) => ({
         id: node.id,
         label:
           node.properties?.name ??
-          node.properties?.id ??
+          node.properties?.service ??
+          node.properties?.pod ??
           node.labels?.[0] ??
-          node.id,
-        title: JSON.stringify(node.properties, null, 2),
-        shape: "dot",
-        size: node.labels.includes("RootCause")
-          ? 26
-          : node.labels.includes("Service")
-          ? 20
-          : 14,
-        color: node.labels.includes("RootCause")
-          ? "#fb7185"
-          : node.labels.includes("Service")
-          ? "#22c55e"
-          : node.labels.includes("Process")
-          ? "#38bdf8"
-          : "#e5e7eb",
+          "node",
+        title: [
+          `Type: ${node.type ?? node.labels?.[0] ?? "unknown"}`,
+          node.labels?.length ? `Labels: ${node.labels.join(", ")}` : "",
+          ...Object.entries(node.properties ?? {}).map(
+            ([key, value]) => `${key}: ${value}`,
+          ),
+        ]
+          .filter(Boolean)
+          .join("\n"),
+        color: getNodeColor(node.type ?? node.labels?.[0]),
+        shape: getNodeShape(node.type ?? node.labels?.[0]),
+        font: {
+          size: 13,
+          color: "#e5e7eb",
+        },
+        margin: { top: 8, right: 10, bottom: 8, left: 10 },
       })),
     );
 
-    const visEdges = new DataSet(
+    // --- Edges (типизированный DataSet<Edge>) ---
+    const visEdges = new DataSet<Edge>(
       relationships.map((rel) => ({
         id: rel.id,
         from: rel.source,
         to: rel.target,
         label: rel.type,
+        title: [
+          `Type: ${rel.type}`,
+          ...Object.entries(rel.properties ?? {}).map(
+            ([key, value]) => `${key}: ${value}`,
+          ),
+        ]
+          .filter(Boolean)
+          .join("\n"),
+        color: getEdgeColor(rel.type),
         arrows: "to",
-        color: {
-          color: "rgba(148, 163, 184, 0.7)",
-        },
         font: {
-          color: "#cbd5f5",
-          size: 10,
+          size: 11,
+          color: "#e5e7eb",
           align: "horizontal",
         },
+        // smooth со roundness, как требует тип Edge.smooth
         smooth: {
           enabled: true,
           type: "dynamic",
+          roundness: 0.5,
         },
       })),
     );
 
-    const data = { nodes: visNodes, edges: visEdges };
-    const options = {
-      autoResize: true,
+    // --- Data для Network (строго типизированный Data) ---
+    const data: Data = {
+      nodes: visNodes,
+      edges: visEdges,
+    };
+
+    const options: any = {
       layout: {
         improvedLayout: true,
+        hierarchical: {
+          enabled: true,
+          direction: "UD",
+          sortMethod: "directed",
+          levelSeparation: 120,
+          nodeSpacing: 120,
+        },
       },
       physics: {
         enabled: true,
         stabilization: {
           iterations: 120,
         },
-        barnesHut: {
-          gravitationalConstant: -3000,
-          springLength: 130,
-          damping: 0.35,
-        },
       },
       interaction: {
-        hover: true,
-        navigationButtons: false,
-        keyboard: false,
-        zoomView: true,
+        dragNodes: true,
         dragView: true,
+        zoomView: true,
+        tooltipDelay: 120,
+        hover: true,
       },
       nodes: {
-        font: {
-          color: "#e5e7eb",
-          size: 12,
-          face: "system-ui",
-        },
         borderWidth: 1,
+        shadow: {
+          enabled: true,
+          color: "rgba(15,23,42,0.85)",
+          size: 18,
+          x: 0,
+          y: 6,
+        },
       },
       edges: {
-        width: 1,
-        smooth: true,
+        shadow: {
+          enabled: true,
+          color: "rgba(15,23,42,0.85)",
+          size: 12,
+          x: 0,
+          y: 4,
+        },
       },
     };
 
@@ -155,12 +219,13 @@ export default function RCAGraph({
             Root Cause Analysis — Neo4j
           </h3>
           <p className="text-11px text-slate-300/85">
-            Визуализация каузального графа: RCA‑узел, сервисы, ресурсы и зависимости.
+            Визуализация каузального графа: RCA‑узел, сервисы, ресурсы и
+            зависимости.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-200/85">
+        <div className="flex flex-wrap items-center gap-2">
           <LegendDot color="#fb7185" label="RCA" />
-          <LegendDot color="#22c55e" label="Service" />
+          <LegendDot color="#34d399" label="Service" />
           <LegendDot color="#38bdf8" label="Process" />
           <LegendDot color="#e5e7eb" label="Resource" />
         </div>
