@@ -1,25 +1,39 @@
+// apps/webui/frontend/app/components/RCAGraph.tsx
 "use client";
 
 import React, { useEffect, useRef } from "react";
 import { DataSet, Network } from "vis-network/standalone";
-import type { Data, Node, Edge } from "vis-network";
-import "vis-network/styles/vis-network.css";
+
+interface RCANode {
+  id: string;
+  labels: string[];
+  properties: Record<string, any>;
+}
+
+interface RCARelationship {
+  id: string;
+  type: string;
+  source: string;
+  target: string;
+  properties: Record<string, any>;
+}
 
 interface RCAGraphProps {
-  nodes: {
-    id: string;
-    type?: string;
-    labels: string[];
-    properties: any;
-  }[];
-  relationships: {
-    id: string;
-    type: string;
-    source: string;
-    target: string;
-    properties: any;
-  }[];
+  nodes: RCANode[];
+  relationships: RCARelationship[];
   height?: string;
+}
+
+function LegendDot({ color, label }: { color: string; label: string }) {
+  return (
+    <div className="flex items-center gap-1 text-[11px] text-slate-200/85">
+      <span
+        className="inline-block h-2 w-2 rounded-full"
+        style={{ backgroundColor: color }}
+      />
+      <span>{label}</span>
+    </div>
+  );
 }
 
 export default function RCAGraph({
@@ -33,124 +47,109 @@ export default function RCAGraph({
   useEffect(() => {
     if (!graphRef.current) return;
 
-    // --- Nodes (vis-network) ---
-    const visNodes = new DataSet<Node>(
+    const visNodes = new DataSet(
       nodes.map((node) => ({
         id: node.id,
         label:
           node.properties?.name ??
-          node.properties?.service ??
-          node.properties?.pod ??
+          node.properties?.id ??
           node.labels?.[0] ??
-          "node",
-        title: [
-          `Type: ${node.type ?? node.labels?.[0] ?? "unknown"}`,
-          node.labels?.length ? `Labels: ${node.labels.join(", ")}` : "",
-          ...Object.entries(node.properties ?? {}).map(
-            ([key, value]) => `${key}: ${value}`,
-          ),
-        ]
-          .filter(Boolean)
-          .join("\n"),
-        color: getNodeColor(node.type ?? node.labels?.[0]),
-        shape: getNodeShape(node.type ?? node.labels?.[0]),
-        font: {
-          size: 13,
-          color: "#e5e7eb",
-        },
-        margin: { top: 8, right: 10, bottom: 8, left: 10 },
+          node.id,
+        title: JSON.stringify(node.properties, null, 2),
+        shape: "dot",
+        size: node.labels.includes("RootCause")
+          ? 26
+          : node.labels.includes("Service")
+          ? 20
+          : 14,
+        color: node.labels.includes("RootCause")
+          ? "#fb7185"
+          : node.labels.includes("Service")
+          ? "#22c55e"
+          : node.labels.includes("Process")
+          ? "#38bdf8"
+          : "#e5e7eb",
       })),
     );
 
-    // --- Edges (vis-network) ---
-    const visEdges = new DataSet<Edge>(
+    const visEdges = new DataSet(
       relationships.map((rel) => ({
         id: rel.id,
         from: rel.source,
         to: rel.target,
         label: rel.type,
-        title: [
-          `Type: ${rel.type}`,
-          ...Object.entries(rel.properties ?? {}).map(
-            ([key, value]) => `${key}: ${value}`,
-          ),
-        ]
-          .filter(Boolean)
-          .join("\n"),
-        color: getEdgeColor(rel.type),
         arrows: "to",
+        color: {
+          color: "rgba(148, 163, 184, 0.7)",
+        },
         font: {
-          size: 11,
-          color: "#e5e7eb",
+          color: "#cbd5f5",
+          size: 10,
           align: "horizontal",
         },
         smooth: {
           enabled: true,
           type: "dynamic",
-          roundness: 0.5,  // ← ДОБАВЛЕНО, чтобы удовлетворить тип Edge
         },
       })),
     );
 
-    const data: Data = {
-      nodes: visNodes,
-      edges: visEdges,
-    };
-
-    const options: any = {
+    const data = { nodes: visNodes, edges: visEdges };
+    const options = {
+      autoResize: true,
       layout: {
         improvedLayout: true,
-        hierarchical: {
-          enabled: true,
-          direction: "UD",
-          sortMethod: "directed",
-          levelSeparation: 120,
-          nodeSpacing: 120,
-        },
       },
       physics: {
         enabled: true,
         stabilization: {
           iterations: 120,
         },
+        barnesHut: {
+          gravitationalConstant: -3000,
+          springLength: 130,
+          damping: 0.35,
+        },
       },
       interaction: {
-        dragNodes: true,
-        dragView: true,
+        hover: true,
+        navigationButtons: false,
+        keyboard: false,
         zoomView: true,
-        tooltipDelay: 120,
+        dragView: true,
       },
       nodes: {
-        borderWidth: 1,
-        shadow: {
-          enabled: true,
-          color: "rgba(15,23,42,0.85)",
-          size: 18,
-          x: 0,
-          y: 6,
+        font: {
+          color: "#e5e7eb",
+          size: 12,
+          face: "system-ui",
         },
+        borderWidth: 1,
       },
       edges: {
-        shadow: {
-          enabled: true,
-          color: "rgba(15,23,42,0.85)",
-          size: 12,
-          x: 0,
-          y: 4,
-        },
+        width: 1,
+        smooth: true,
       },
     };
 
-    networkRef.current = new Network(graphRef.current, data, options);
+    if (!networkRef.current) {
+      networkRef.current = new Network(graphRef.current, data, options);
+    } else {
+      networkRef.current.setData(data);
+      networkRef.current.setOptions(options);
+    }
+
+    networkRef.current.fit({ animation: true });
 
     return () => {
       networkRef.current?.destroy();
+      networkRef.current = null;
     };
   }, [nodes, relationships]);
 
   return (
     <div>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3 px-3 pt-3">
         <div>
           <h3 className="text-sm font-semibold text-slate-50">
             Root Cause Analysis — Neo4j
@@ -161,7 +160,7 @@ export default function RCAGraph({
         </div>
         <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-200/85">
           <LegendDot color="#fb7185" label="RCA" />
-          <LegendDot color="#34d399" label="Service" />
+          <LegendDot color="#22c55e" label="Service" />
           <LegendDot color="#38bdf8" label="Process" />
           <LegendDot color="#e5e7eb" label="Resource" />
         </div>
@@ -173,58 +172,10 @@ export default function RCAGraph({
         className="overflow-hidden rounded-2xl border border-white/15 bg-slate-950/90"
       />
 
-      <p className="mt-2 text-11px text-slate-400">
-        Потяни за фон, чтобы перемещаться по графу; крути колесо для зума; клик по узлу
-        или ребру покажет подробности из Neo4j.
+      <p className="mt-2 px-3 pb-3 text-11px text-slate-400">
+        Потяни за фон, чтобы перемещаться по графу; крути колесо для зума;
+        клик по узлу или ребру покажет подробности из Neo4j.
       </p>
     </div>
   );
-}
-
-
-function LegendDot({ color, label }: { color: string; label: string }) {
-  return (
-    <span className="inline-flex items-center gap-1">
-      <span
-        className="inline-block h-2.5 w-2.5 rounded-full shadow"
-        style={{ backgroundColor: color }}
-      />
-      <span>{label}</span>
-    </span>
-  );
-}
-
-function getNodeColor(type?: string): string {
-  const normalized = (type ?? "").toLowerCase();
-  const colors: Record<string, string> = {
-    rca: "#fb7185",
-    rcafinding: "#fb7185",
-    service: "#34d399",
-    process: "#38bdf8",
-    resource: "#e5e7eb",
-  };
-  return colors[normalized] ?? "#f97316";
-}
-
-function getNodeShape(type?: string): string {
-  const normalized = (type ?? "").toLowerCase();
-  const shapes: Record<string, string> = {
-    rca: "diamond",
-    rcafinding: "diamond",
-    service: "box",
-    process: "ellipse",
-    resource: "database",
-  };
-  return shapes[normalized] ?? "box";
-}
-
-function getEdgeColor(etype: string): string {
-  const normalized = (etype ?? "").toUpperCase();
-  const colors: Record<string, string> = {
-    ROOTCAUSE: "#fb7185",
-    AFFECTS: "#fb923c",
-    CALLS: "#38bdf8",
-    DEPENDSON: "#22c55e",
-  };
-  return colors[normalized] ?? "#cbd5f5";
 }

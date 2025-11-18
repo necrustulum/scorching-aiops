@@ -73,23 +73,26 @@ export default function DevInfraChatPage() {
       <h1 className="text-2xl sm:text-3xl md:text-4xl font-semibold tracking-tight text-slate-50">
         DevInfra‑чат
       </h1>
-      <p className="mt-1 text-xs sm:text-sm text-slate-200/80">
+      <p className="mt-2 text-xs sm:text-sm text-slate-200/80">
         Формулируй высокоуровневые запросы, а агент сгенерирует план, diff и GitOps‑деплой в Kubernetes.
       </p>
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1.1fr)]">
+      <div className="mt-6 grid gap-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1.1fr)]">
         <GlassPanel>
           <h2 className="mb-2 text-sm font-medium text-slate-100">
             Запрос к DevInfra‑агенту
           </h2>
           <textarea
-            className="mt-2 h-36 w-full resize-none rounded-2xl border border-white/15 bg-slate-950/70 px-3 py-2 text-sm text-slate-50 shadow-inner shadow-slate-900/70 outline-none ring-0 focus:border-cyan-400/70"
+            className="mt-3 h-48 w-full resize-none rounded-2xl border border-white/15
+                       bg-slate-950/70 px-4 py-3 text-sm leading-relaxed text-slate-50
+                       shadow-inner shadow-slate-900/70 outline-none ring-0
+                       focus:border-cyan-400/70 focus:ring-2 focus:ring-cyan-400/30"
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             placeholder="Например: разверни Next.js фронтенд и FastAPI бэкенд с canary‑деплоем через Argo Rollouts…"
           />
 
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
             <label className="flex items-center gap-2 text-xs text-slate-200/80">
               <input
                 type="checkbox"
@@ -127,12 +130,13 @@ export default function DevInfraChatPage() {
           )}
 
           <p className="mt-3 text-11px text-slate-300/80">
-            Под капотом: вызовы `/api/devinfra/plan` и `/api/devinfra/apply`,
-            которые проксируют запросы к бэкенду с Refact/OpenHands‑агентом и Argo CD.
+            Под капотом: вызовы <code>/api/devinfra/plan</code> и{" "}
+            <code>/api/devinfra/apply</code>, которые проксируют запросы к бэкенду
+            с Refact/OpenHands‑агентом и Argo CD.
           </p>
         </GlassPanel>
 
-        <div className="space-y-4">
+        <div className="space-y-6">
           <GlassPanel>
             <h2 className="mb-2 text-sm font-medium text-slate-100">
               План и действия
@@ -158,7 +162,8 @@ export default function DevInfraChatPage() {
               </pre>
             ) : (
               <p className="text-xs text-slate-400">
-                После нажатия «Применить через GitOps» здесь появится результат dry‑run / реального деплоя и ссылки на Argo CD.
+                После нажатия «Применить через GitOps» здесь появится результат dry‑run /
+                реального деплоя и ссылки на Argo CD.
               </p>
             )}
           </GlassPanel>

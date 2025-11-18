@@ -71,7 +71,6 @@ export default function IncidentsPage() {
   const fetchRCA = async (incidentId: string) => {
     try {
       const res = await axios.get(`/api/incidents/${incidentId}/rca`);
-      // если бэкенд вернёт { graph: {nodes, relationships} }, можно заменить на res.data.graph
       setRcaGraph(res.data);
     } catch (e) {
       console.error("Failed to fetch RCA", e);
@@ -170,12 +169,12 @@ export default function IncidentsPage() {
       <h1 className="text-2xl sm:text-3xl md:text-4xl font-semibold tracking-tight text-slate-50">
         Инциденты и RCA
       </h1>
-      <p className="mt-1 text-xs sm:text-sm text-slate-200/80">
+      <p className="mt-2 text-xs sm:text-sm text-slate-200/80">
         Живой список инцидентов, результаты автоматического RCA, запуск авто‑ремедиаций
         и объяснения LLM по графу Neo4j.
       </p>
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,0.7fr)_minmax(0,1fr)] xl:grid-cols-[minmax(0,0.75fr)_minmax(0,1.25fr)]">
+      <div className="mt-6 grid gap-6 lg:grid-cols-[minmax(0,0.7fr)_minmax(0,1fr)] xl:grid-cols-[minmax(0,0.75fr)_minmax(0,1.25fr)]">
         {/* Левая колонка — список инцидентов */}
         <GlassPanel className="flex flex-col">
           <div className="mb-3 flex items-center justify-between gap-3">
@@ -259,7 +258,7 @@ export default function IncidentsPage() {
         </GlassPanel>
 
         {/* Правая колонка — RCA‑граф и LLM‑объяснение */}
-        <div className="space-y-4">
+        <div className="space-y-6">
           <GlassPanel>
             {selectedIncident ? (
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">

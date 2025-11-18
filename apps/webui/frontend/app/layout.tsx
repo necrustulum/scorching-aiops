@@ -18,17 +18,18 @@ export default function RootLayout({
     <html lang="ru" suppressHydrationWarning>
       <body className="min-h-screen text-slate-50">
         <div className="flex min-h-screen w-full flex-col">
-          {/* Навбар на всю ширину, только внутренние отступы */}
-          <header className="w-full px-4 py-3 sm:px-6 lg:px-10">
+          {/* Навбар с комфортными отступами от краёв */}
+          <header className="w-full px-4 pt-4 pb-3 sm:px-8 sm:pt-6 lg:px-16 lg:pt-8">
             <GlassNavbar />
           </header>
 
-          {/* Контент на всю ширину экрана */}
-          <main className="flex-1 w-full px-4 pb-6 sm:px-6 lg:px-10">
+          {/* Контентная область на всю ширину */}
+          <main className="flex-1 w-full px-4 pb-8 pt-4 sm:px-8 sm:pt-6 lg:px-16 lg:pt-8">
             {children}
           </main>
 
-          <footer className="w-full border-t border-white/10 px-4 py-3 text-center text-[11px] text-slate-400 sm:px-6 lg:px-10">
+          {/* Футер */}
+          <footer className="w-full border-t border-white/10 px-4 py-4 text-center text-[11px] text-slate-400 sm:px-8 lg:px-16">
             AIOps Platform © 2025 · Kubernetes · Neo4j · eBPF · LLM
           </footer>
         </div>

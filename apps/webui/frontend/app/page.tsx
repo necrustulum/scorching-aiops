@@ -41,11 +41,11 @@ export default function OverviewPage() {
       <h1 className="text-2xl sm:text-3xl md:text-4xl font-semibold tracking-tight text-slate-50">
         Обзор AIOps‑платформы
       </h1>
-      <p className="mt-1 text-xs sm:text-sm text-slate-200/80">
+      <p className="mt-2 text-xs sm:text-sm text-slate-200/80">
         Инциденты, RCA‑графы, авто‑ремедиации и DevOps‑агент в одном стеклянном интерфейсе поверх Kubernetes и GitOps.
       </p>
 
-      <div className="mt-5 grid gap-4 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+      <div className="mt-6 grid gap-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
         <GlassPanel>
           <h2 className="text-sm font-medium text-slate-100">
             Сводка по инцидентам

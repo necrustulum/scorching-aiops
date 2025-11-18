@@ -127,7 +127,7 @@ export default function MetricsPage() {
       <h1 className="text-3xl font-semibold tracking-tight text-slate-50">
         Метрики платформы
       </h1>
-      <p className="mt-1 text-sm text-slate-200/80">
+      <p className="mt-2 text-sm text-slate-200/80">
         MTTR, объём инцидентов, качество RCA и распределение по критичности.
       </p>
 
@@ -187,7 +187,7 @@ export default function MetricsPage() {
       </div>
 
       {/* Графики */}
-      <div className="mt-5 grid gap-4 lg:grid-cols-2">
+      <div className="mt-6 grid gap-6 lg:grid-cols-2">
         <GlassPanel>
           <h2 className="mb-3 text-sm font-medium text-slate-100">
             MTTR во времени
@@ -350,7 +350,7 @@ export default function MetricsPage() {
       </div>
 
       {/* Health status */}
-      <div className="mt-5 glass-panel">
+      <div className="mt-6 glass-panel">
         <h2 className="mb-3 text-sm font-medium text-slate-100">
           Состояние подсистем
         </h2>

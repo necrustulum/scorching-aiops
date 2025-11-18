@@ -93,7 +93,7 @@ button:focus-visible {
 .glass-panel {
   position: relative;
   border-radius: 24px;
-  padding: 24px;           /* можно 28px, если хочется ещё больше отступов */
+  padding: 24px;
   background: linear-gradient(
     135deg,
     rgba(255, 255, 255, 0.08) 0%,
@@ -111,6 +111,7 @@ button:focus-visible {
   transform: translateY(-2px);
 }
 
+/* Лёгкая внутренняя плитка для KPI/карточек */
 .glass-tile {
   position: relative;
   border-radius: 18px;
