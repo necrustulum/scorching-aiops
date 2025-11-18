@@ -1,12 +1,13 @@
-import type { Metadata } from "next";
+// apps/webui/frontend/app/layout.tsx
 import "./globals.css";
+import type { Metadata } from "next";
 import React from "react";
 import { GlassNavbar } from "../components/GlassNavbar";
 
 export const metadata: Metadata = {
   title: "AIOps Platform",
   description:
-    "AIOps‑платформа для наблюдаемости, RCA, авто‑ремедиаций и DevOps‑автоматизации на базе методов ИИ.",
+    "Разработка программного комплекса для анализа телеметрии и автоматизированного устранения инцидентов",
 };
 
 export default function RootLayout({
@@ -16,18 +17,16 @@ export default function RootLayout({
 }) {
   return (
     <html lang="ru" suppressHydrationWarning>
-      <body className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-slate-50 antialiased">
-        {/* фоновые «огни» */}
-        <div className="pointer-events-none fixed inset-0 -z-10">
-          <div className="absolute -left-32 top-10 h-72 w-72 rounded-full bg-cyan-500/25 blur-3xl" />
-          <div className="absolute right-0 top-[-3rem] h-80 w-80 rounded-full bg-violet-500/25 blur-3xl" />
-          <div className="absolute -bottom-24 left-14 h-64 w-64 rounded-full bg-emerald-500/20 blur-3xl" />
-        </div>
-
-        {/* «стеклянная» оболочка */}
-        <div className="mx-auto flex min-h-screen max-w-6xl flex-col px-4 py-6">
+      <body className="min-h-screen bg-slate-950 text-slate-50">
+        {/* Контейнер с правильными отступами для десктопа и мобильных */}
+        <div className="mx-auto flex min-h-screen w-full max-w-7xl flex-col px-4 py-4 sm:px-6 lg:px-8">
           <GlassNavbar />
-          <main className="mt-6 flex-1 space-y-6">{children}</main>
+          <main className="mt-6 flex-1 w-full">{children}</main>
+          
+          {/* Футер (опционально) */}
+          <footer className="mt-8 border-t border-white/10 py-4 text-center text-xs text-slate-400">
+            AIOps Platform © 2025 | Kubernetes + Neo4j + eBPF + LLM
+          </footer>
         </div>
       </body>
     </html>
