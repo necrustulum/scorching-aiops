@@ -1,10 +1,9 @@
-// apps/webui/frontend/app/aiops/incidents/page.tsx
 "use client";
 
 import React, { useState, useEffect } from "react";
 import axios from "axios";
-import { GlassPanel } from "../../components/GlassPanel";
-import RCAGraph from "../../components/RCAGraph";
+import { GlassPanel } from "../../../components/GlassPanel"; 
+import RCAGraph from "../../components/RCAGraph"; 
 
 interface Incident {
   id: string;

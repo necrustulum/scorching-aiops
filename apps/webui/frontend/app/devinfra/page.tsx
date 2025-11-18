@@ -1,9 +1,8 @@
-// apps/webui/frontend/app/devinfra/page.tsx
 "use client";
 
 import React, { useState } from "react";
 import axios from "axios";
-import { GlassPanel } from "../components/GlassPanel";
+import { GlassPanel } from "../../components/GlassPanel";  
 
 type DevInfraResponse = {
   plan?: string;

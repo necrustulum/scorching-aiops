@@ -1,9 +1,8 @@
-// apps/webui/frontend/app/page.tsx
 "use client";
 
 import React, { useEffect, useState } from "react";
 import axios from "axios";
-import { GlassPanel } from "./components/GlassPanel";
+import { GlassPanel } from "../components/GlassPanel";
 
 interface OverviewMetrics {
   mttrminutes: number;

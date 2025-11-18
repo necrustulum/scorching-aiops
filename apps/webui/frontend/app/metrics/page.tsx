@@ -1,4 +1,3 @@
-// apps/webui/frontend/app/metrics/page.tsx
 "use client";
 
 import React, { useEffect, useState } from "react";
@@ -19,7 +18,7 @@ import {
   Cell,
   ReferenceLine,
 } from "recharts";
-import { GlassPanel } from "../components/GlassPanel";
+import { GlassPanel } from "../../components/GlassPanel";
 
 interface PlatformMetrics {
   mttrminutes: number;
