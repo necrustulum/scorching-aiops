@@ -149,7 +149,7 @@ export default function RCAGraph({
   }, [nodes, relationships]);
 
   return (
-    <div className="glass-panel bg-slate-950/80 p-4">
+    <div>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="text-sm font-semibold text-slate-50">
@@ -174,11 +174,13 @@ export default function RCAGraph({
       />
 
       <p className="mt-2 text-11px text-slate-400">
-        Потяни за фон, чтобы перемещаться по графу; крути колесо для зума; клик по узлу или ребру покажет подробности из Neo4j.
+        Потяни за фон, чтобы перемещаться по графу; крути колесо для зума; клик по узлу
+        или ребру покажет подробности из Neo4j.
       </p>
     </div>
   );
 }
+
 
 function LegendDot({ color, label }: { color: string; label: string }) {
   return (
