@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	neo4j "github.com/neo4j/neo4j-go-driver/v5/neo4j"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
@@ -23,13 +26,13 @@ import (
 type Playbook struct {
 	Name        string               `json:"name"`
 	Description string               `json:"description"`
-	Type        string               `json:"type"` // immediate / planned
+	Type        string               `json:"type"` // immediate / gradual
 	Actions     []Action             `json:"actions"`
 	Parameters  map[string]Parameter `json:"parameters"`
 }
 
 type Action struct {
-	Type        string                 `json:"type"`    // "kubectl" и т.п.
+	Type        string                 `json:"type"`    // "kubectl", "argo-rollout"
 	Command     string                 `json:"command"` // шаблон команды
 	Description string                 `json:"description"`
 	Parameters  map[string]interface{} `json:"parameters"`
@@ -47,14 +50,12 @@ type RemediationRequest struct {
 	Parameters map[string]interface{} `json:"parameters"`
 }
 
-// Прямой запрос на ремедиацию конкретного инцидента.
 type DirectRemediationRequest struct {
 	IncidentID string                 `json:"incident_id"`
 	Playbook   string                 `json:"playbook,omitempty"`
-	Parameters map[string]interface{} `json:"parameters,omitempty"` // пока не используем, на будущее
+	Parameters map[string]interface{} `json:"parameters,omitempty"`
 }
 
-// Статистика по плейбукам для "обучения на фидбэке"
 type PlaybookStats struct {
 	Playbook string
 	Success  int64
@@ -64,12 +65,13 @@ type PlaybookStats struct {
 // --- Контроллер ---
 
 type RemediationController struct {
-	neo4jDriver neo4j.DriverWithContext
-	k8sClient   *kubernetes.Clientset
-	playbooks   map[string]Playbook
+	neo4jDriver   neo4j.DriverWithContext
+	k8sClient     *kubernetes.Clientset
+	dynamicClient dynamic.Interface
+	playbooks     map[string]Playbook
+	dryRun        bool
 }
 
-// Конструктор: подключаемся к Neo4j и Kubernetes, грузим плейбуки.
 func NewRemediationController(neo4jURI, neo4jUser, neo4jPassword string) (*RemediationController, error) {
 	// Neo4j
 	driver, err := neo4j.NewDriverWithContext(neo4jURI, neo4j.BasicAuth(neo4jUser, neo4jPassword, ""))
@@ -88,10 +90,19 @@ func NewRemediationController(neo4jURI, neo4jUser, neo4jPassword string) (*Remed
 		return nil, fmt.Errorf("failed to create Kubernetes client: %v", err)
 	}
 
+	dynamicClient, err := dynamic.NewForConfig(config)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create dynamic client: %v", err)
+	}
+
+	dryRun := os.Getenv("REMEDIATION_DRY_RUN") == "true"
+
 	controller := &RemediationController{
-		neo4jDriver: driver,
-		k8sClient:   k8sClient,
-		playbooks:   loadPlaybooks(),
+		neo4jDriver:   driver,
+		k8sClient:     k8sClient,
+		dynamicClient: dynamicClient,
+		playbooks:     loadPlaybooks(),
+		dryRun:        dryRun,
 	}
 
 	// Верификация соединений
@@ -109,7 +120,6 @@ func NewRemediationController(neo4jURI, neo4jUser, neo4jPassword string) (*Remed
 	return controller, nil
 }
 
-// Фиксированный набор плейбуков + параметры.
 func loadPlaybooks() map[string]Playbook {
 	return map[string]Playbook{
 		"restart-pod": {
@@ -190,6 +200,35 @@ func loadPlaybooks() map[string]Playbook {
 				},
 			},
 		},
+		"canary-rollout": {
+			Name:        "canary-rollout",
+			Description: "Gradual canary rollout with Argo Rollouts",
+			Type:        "gradual",
+			Actions: []Action{
+				{
+					Type:        "argo-rollout",
+					Command:     "update rollout {rollout} --image {image} -n {namespace}",
+					Description: "Update Argo Rollout with new image",
+				},
+			},
+			Parameters: map[string]Parameter{
+				"namespace": {
+					Type:        "string",
+					Required:    true,
+					Description: "Namespace of the rollout",
+				},
+				"rollout": {
+					Type:        "string",
+					Required:    true,
+					Description: "Name of the Argo Rollout",
+				},
+				"image": {
+					Type:        "string",
+					Required:    true,
+					Description: "New container image",
+				},
+			},
+		},
 	}
 }
 
@@ -238,7 +277,6 @@ LIMIT 10
 	}
 }
 
-// Выбор плейбука с учётом фидбэка из Neo4j.
 func (c *RemediationController) determinePlaybook(rca map[string]interface{}) string {
 	rcaType, _ := rca["type"].(string)
 	if rcaType == "" {
@@ -281,6 +319,7 @@ LIMIT 1
 		"oom_restart_cascade":    "restart-pod",
 		"network_retransmission": "rollback-deployment",
 		"network_degradation":    "rollback-deployment",
+		"ml_anomaly":             "canary-rollout",
 	}
 	if pb, ok := mapping[rcaType]; ok {
 		return pb
@@ -288,7 +327,6 @@ LIMIT 1
 	return ""
 }
 
-// Основной workflow одной ремедиации.
 func (c *RemediationController) ExecuteRemediation(
 	ctx context.Context,
 	incidentID, playbookName string,
@@ -363,10 +401,12 @@ SET rca.status = 'resolved',
 		neo4j.ExecuteQueryWithDatabase("neo4j"),
 	)
 
+	// Создаём issue в GitVerse/GitFlic
+	go c.createIssue(incidentID, playbookName, rca)
+
 	return err
 }
 
-// Извлекаем параметры для плейбука из RCA + default‑значения.
 func (c *RemediationController) extractParameters(rca map[string]interface{}, playbook Playbook) map[string]interface{} {
 	parameters := make(map[string]interface{})
 
@@ -374,6 +414,7 @@ func (c *RemediationController) extractParameters(rca map[string]interface{}, pl
 		if service, ok := affectedServices[0].(map[string]interface{}); ok {
 			if name, okName := service["name"].(string); okName && name != "" {
 				parameters["deployment"] = name
+				parameters["rollout"] = name // для Argo Rollouts
 			}
 			parameters["namespace"] = "default"
 		}
@@ -381,6 +422,11 @@ func (c *RemediationController) extractParameters(rca map[string]interface{}, pl
 
 	if podName, ok := rca["pod_name"].(string); ok && podName != "" {
 		parameters["pod_name"] = podName
+	}
+
+	// Для canary-rollout берём image из рекомендаций (или дефолтный)
+	if _, ok := parameters["image"]; !ok {
+		parameters["image"] = "ghcr.io/your-org/demo-api:stable"
 	}
 
 	for paramName, param := range playbook.Parameters {
@@ -394,21 +440,26 @@ func (c *RemediationController) extractParameters(rca map[string]interface{}, pl
 	return parameters
 }
 
-// Выполнение отдельного Action.
 func (c *RemediationController) ExecuteAction(
 	ctx context.Context,
 	action Action,
 	parameters map[string]interface{},
 ) error {
+	if c.dryRun {
+		log.Printf("[DRY-RUN] Would execute %s: %s", action.Type, action.Command)
+		return nil
+	}
+
 	switch action.Type {
 	case "kubectl":
 		return c.executeKubernetesAction(ctx, action, parameters)
+	case "argo-rollout":
+		return c.executeArgoRollout(ctx, parameters)
 	default:
 		return fmt.Errorf("unsupported action type: %s", action.Type)
 	}
 }
 
-// Реальная работа с Kubernetes.
 func (c *RemediationController) executeKubernetesAction(
 	ctx context.Context,
 	action Action,
@@ -478,7 +529,6 @@ func (c *RemediationController) executeKubernetesAction(
 	}
 }
 
-// Реализация отката деплоймента через предыдущий ReplicaSet.
 func (c *RemediationController) rollbackDeployment(
 	ctx context.Context,
 	namespace, deploymentName string,
@@ -543,9 +593,129 @@ func (c *RemediationController) rollbackDeployment(
 	return nil
 }
 
-// --- HTTP‑обвязка и main ---
+// --- Argo Rollouts ---
 
-// handleHealth возвращает статус готовности контроллера.
+func (c *RemediationController) executeArgoRollout(ctx context.Context, parameters map[string]interface{}) error {
+	namespace, _ := parameters["namespace"].(string)
+	rolloutName, _ := parameters["rollout"].(string)
+	image, _ := parameters["image"].(string)
+
+	if namespace == "" || rolloutName == "" || image == "" {
+		return fmt.Errorf("missing namespace, rollout, or image for canary-rollout")
+	}
+
+	gvr := schema.GroupVersionResource{
+		Group:    "argoproj.io",
+		Version:  "v1alpha1",
+		Resource: "rollouts",
+	}
+
+	rollout, err := c.dynamicClient.Resource(gvr).Namespace(namespace).Get(ctx, rolloutName, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("failed to get rollout %s/%s: %w", namespace, rolloutName, err)
+	}
+
+	// Обновляем image в spec.template.spec.containers[0]
+	spec, ok := rollout.Object["spec"].(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("rollout spec not found")
+	}
+	template, ok := spec["template"].(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("rollout template not found")
+	}
+	podSpec, ok := template["spec"].(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("rollout pod spec not found")
+	}
+	containers, ok := podSpec["containers"].([]interface{})
+	if !ok || len(containers) == 0 {
+		return fmt.Errorf("rollout containers not found")
+	}
+	container := containers[0].(map[string]interface{})
+	container["image"] = image
+
+	_, err = c.dynamicClient.Resource(gvr).Namespace(namespace).Update(ctx, rollout, metav1.UpdateOptions{})
+	if err != nil {
+		return fmt.Errorf("failed to update rollout %s/%s: %w", namespace, rolloutName, err)
+	}
+
+	log.Printf("Updated Argo Rollout %s/%s with image %s", namespace, rolloutName, image)
+	return nil
+}
+
+// --- ITSM Integration (GitVerse/GitFlic) ---
+
+func (c *RemediationController) createIssue(incidentID, playbookName string, rca map[string]interface{}) {
+	platform := os.Getenv("ITSM_PLATFORM") // "gitverse" или "gitflic"
+	baseURL := os.Getenv("ITSM_URL")
+	token := os.Getenv("ITSM_TOKEN")
+	projectID := os.Getenv("ITSM_PROJECT_ID")
+
+	if baseURL == "" || token == "" || projectID == "" {
+		log.Printf("ITSM not configured, skipping issue creation")
+		return
+	}
+
+	title := fmt.Sprintf("AIOps: %s resolved with %s", rca["type"], playbookName)
+	description := fmt.Sprintf(`
+Incident ID: %s
+Type: %s
+Severity: %s
+Confidence: %.2f
+Playbook: %s
+Status: Remediation completed
+
+Root cause: %s
+`, incidentID, rca["type"], rca["severity"], rca["confidence"], playbookName, rca["root_cause_service"])
+
+	var apiURL string
+	if platform == "gitflic" {
+		// GitFlic API (похож на GitLab)
+		apiURL = fmt.Sprintf("%s/api/v1/projects/%s/issues", baseURL, projectID)
+	} else {
+		// GitVerse API (аналог GitLab)
+		apiURL = fmt.Sprintf("%s/api/v4/projects/%s/issues", baseURL, projectID)
+	}
+
+	payload := map[string]interface{}{
+		"title":       title,
+		"description": description,
+		"labels":      fmt.Sprintf("aiops,incident,%s", incidentID),
+	}
+
+	body, _ := json.Marshal(payload)
+	req, err := http.NewRequest("POST", apiURL, bytes.NewBuffer(body))
+	if err != nil {
+		log.Printf("Failed to create ITSM request: %v", err)
+		return
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+	if platform == "gitflic" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	} else {
+		req.Header.Set("PRIVATE-TOKEN", token)
+	}
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		log.Printf("Failed to send ITSM request: %v", err)
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		log.Printf("Failed to create ITSM issue: status %d", resp.StatusCode)
+		return
+	}
+
+	log.Printf("Created ITSM issue for incident %s on %s", incidentID, platform)
+}
+
+// --- HTTP‑обвязка ---
+
 func (c *RemediationController) handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]string{
@@ -553,7 +723,6 @@ func (c *RemediationController) handleHealth(w http.ResponseWriter, r *http.Requ
 	})
 }
 
-// handlePlaybooks отдаёт список доступных плейбуков (для WebUI/дебага).
 func (c *RemediationController) handlePlaybooks(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	out := make([]Playbook, 0, len(c.playbooks))
@@ -566,7 +735,6 @@ func (c *RemediationController) handlePlaybooks(w http.ResponseWriter, r *http.R
 	}
 }
 
-// handleTrigger запускает EvaluateAndRemediate по запросу (ручной триггер).
 func (c *RemediationController) handleTrigger(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -581,7 +749,6 @@ func (c *RemediationController) handleTrigger(w http.ResponseWriter, r *http.Req
 	})
 }
 
-// handleRemediate запускает ремедиацию конкретного инцидента.
 func (c *RemediationController) handleRemediate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -663,7 +830,8 @@ LIMIT 1
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-// main поднимает HTTP‑сервер и периодический цикл ремедиации.
+// --- main ---
+
 func main() {
 	neo4jURI := getEnv("NEO4J_URI", "bolt://neo4j.aiops-graph:7687")
 	neo4jUser := getEnv("NEO4J_USER", "neo4j")
@@ -697,7 +865,6 @@ func main() {
 	}
 }
 
-// getEnv возвращает значение переменной окружения или defaultValue, если она не установлена.
 func getEnv(key, defaultValue string) string {
 	if v := os.Getenv(key); v != "" {
 		return v

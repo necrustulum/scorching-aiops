@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/IBM/sarama"
 	neo4j "github.com/neo4j/neo4j-go-driver/v5/neo4j"
 	"gopkg.in/yaml.v3"
 )
@@ -124,6 +126,31 @@ func NewCorrelationService(uri, username, password, heuristicsPath string) (*Cor
 
 func (s *CorrelationService) Close() {
 	_ = s.driver.Close(context.Background())
+}
+
+// =====================================================
+// Инициализация порогов в Neo4j
+// =====================================================
+
+func (s *CorrelationService) InitThresholdConfig() {
+	ctx := context.Background()
+
+	for heuristic, params := range s.heuristics.Heuristics {
+		for key, val := range params {
+			_, _ = neo4j.ExecuteQuery(ctx, s.driver,
+				`MERGE (cfg:ThresholdConfig {heuristic: $heuristic, parameter: $key})
+				 ON CREATE SET cfg.value = $value, cfg.last_updated = datetime()`,
+				map[string]any{
+					"heuristic": heuristic,
+					"key":       key,
+					"value":     val,
+				},
+				neo4j.EagerResultTransformer,
+				neo4j.ExecuteQueryWithDatabase("neo4j"),
+			)
+		}
+	}
+	log.Println("Threshold config initialized in Neo4j")
 }
 
 // =====================================================
@@ -271,6 +298,70 @@ CALL {
 }
 
 // =====================================================
+// Kafka consumers
+// =====================================================
+
+func (s *CorrelationService) ConsumeEBPFEvents(brokers []string) {
+	config := sarama.NewConfig()
+	config.Consumer.Return.Errors = true
+	consumer, err := sarama.NewConsumer(brokers, config)
+	if err != nil {
+		log.Printf("Failed to create Kafka consumer for eBPF: %v", err)
+		return
+	}
+	defer consumer.Close()
+
+	partitionConsumer, err := consumer.ConsumePartition("ebpf-events", 0, sarama.OffsetNewest)
+	if err != nil {
+		log.Printf("Failed to consume partition for eBPF: %v", err)
+		return
+	}
+	defer partitionConsumer.Close()
+
+	log.Println("Started consuming eBPF events from Kafka")
+	for msg := range partitionConsumer.Messages() {
+		var event map[string]interface{}
+		if err := json.Unmarshal(msg.Value, &event); err != nil {
+			log.Printf("Failed to unmarshal eBPF event: %v", err)
+			continue
+		}
+		if err := s.IngestEBPFEvent(event); err != nil {
+			log.Printf("Failed to ingest eBPF event from Kafka: %v", err)
+		}
+	}
+}
+
+func (s *CorrelationService) ConsumeOTelSpans(brokers []string) {
+	config := sarama.NewConfig()
+	config.Consumer.Return.Errors = true
+	consumer, err := sarama.NewConsumer(brokers, config)
+	if err != nil {
+		log.Printf("Failed to create Kafka consumer for OTel: %v", err)
+		return
+	}
+	defer consumer.Close()
+
+	partitionConsumer, err := consumer.ConsumePartition("otel-spans", 0, sarama.OffsetNewest)
+	if err != nil {
+		log.Printf("Failed to consume partition for OTel: %v", err)
+		return
+	}
+	defer partitionConsumer.Close()
+
+	log.Println("Started consuming OTel spans from Kafka")
+	for msg := range partitionConsumer.Messages() {
+		var span map[string]interface{}
+		if err := json.Unmarshal(msg.Value, &span); err != nil {
+			log.Printf("Failed to unmarshal OTel span: %v", err)
+			continue
+		}
+		if err := s.IngestOTelSpan(span); err != nil {
+			log.Printf("Failed to ingest OTel span from Kafka: %v", err)
+		}
+	}
+}
+
+// =====================================================
 // Background: Correlation (eBPF <-> OTel)
 // =====================================================
 
@@ -278,7 +369,6 @@ func (s *CorrelationService) RunCorrelation() {
 	ctx := context.Background()
 	ts := time.Now().UTC().Format(time.RFC3339Nano)
 
-	// Находим EBPFEvent и OTelSpan за последние 5 минут без связи CORRELATES_WITH
 	query := `
 MATCH (e:EBPFEvent), (span:OTelSpan)
 WHERE e.timestamp >= datetime() - duration('PT5M')
@@ -320,13 +410,8 @@ RETURN count(r) AS cnt
 func (s *CorrelationService) RunRCAHeuristics() {
 	ctx := context.Background()
 
-	// 1) Latency cascade
 	s.checkLatencyCascade(ctx)
-
-	// 2) OOM + restart → latency
 	s.checkOOMRestartLatency(ctx)
-
-	// 3) Network degradation (retransmit + latency)
 	s.checkNetworkDegradation(ctx)
 }
 
@@ -487,6 +572,125 @@ RETURN rca.id AS id
 }
 
 // =====================================================
+// ML Anomaly Detection
+// =====================================================
+
+func (s *CorrelationService) DetectMLAnomalies() {
+	ctx := context.Background()
+	mlURL := getEnv("ML_DETECTOR_URL", "http://ml-anomaly-detector.platform-ml.svc:8000")
+
+	result, err := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (svc:Service)
+		 WHERE svc.p99_latency IS NOT NULL
+		 RETURN svc.name AS name, 
+		        svc.p99_latency AS latency,
+		        coalesce(svc.error_rate, 0.0) AS error_rate,
+		        coalesce(svc.cpu_usage, 0.3) AS cpu,
+		        coalesce(svc.memory_usage, 0.4) AS memory`,
+		nil,
+		neo4j.EagerResultTransformer,
+		neo4j.ExecuteQueryWithDatabase("neo4j"),
+	)
+	if err != nil {
+		log.Printf("Failed to fetch service metrics for ML: %v", err)
+		return
+	}
+
+	for _, rec := range result.Records {
+		name, _ := rec.Get("name")
+		latency, _ := rec.Get("latency")
+		errorRate, _ := rec.Get("error_rate")
+		cpu, _ := rec.Get("cpu")
+		memory, _ := rec.Get("memory")
+
+		payload := map[string]interface{}{
+			"service_name": name,
+			"p99_latency":  toFloat64(latency),
+			"error_rate":   toFloat64(errorRate),
+			"cpu_usage":    toFloat64(cpu),
+			"memory_usage": toFloat64(memory),
+		}
+
+		body, _ := json.Marshal(payload)
+		resp, err := http.Post(mlURL+"/predict", "application/json", bytes.NewBuffer(body))
+		if err != nil {
+			log.Printf("ML detector error: %v", err)
+			continue
+		}
+		defer resp.Body.Close()
+
+		var mlResult map[string]interface{}
+		json.NewDecoder(resp.Body).Decode(&mlResult)
+
+		if isAnomaly, ok := mlResult["is_anomaly"].(bool); ok && isAnomaly {
+			confidence := toFloat64(mlResult["confidence"])
+			s.createMLAnomalyIncident(toString(name), confidence)
+		}
+	}
+}
+
+func (s *CorrelationService) createMLAnomalyIncident(serviceName string, confidence float64) {
+	ctx := context.Background()
+	ts := time.Now().UTC().Format(time.RFC3339Nano)
+
+	_, _ = neo4j.ExecuteQuery(ctx, s.driver,
+		`CREATE (rca:RCAFinding {
+		   id: 'ml_anomaly_' + $service + '_' + toString(timestamp()),
+		   type: 'ml_anomaly',
+		   description: 'ML-detected anomaly in service ' + $service,
+		   severity: 'high',
+		   confidence: $confidence,
+		   timestamp: datetime($ts),
+		   status: 'new',
+		   root_cause_service: $service,
+		   detection_method: 'isolation_forest'
+		 })`,
+		map[string]any{
+			"service":    serviceName,
+			"confidence": confidence,
+			"ts":         ts,
+		},
+		neo4j.EagerResultTransformer,
+		neo4j.ExecuteQueryWithDatabase("neo4j"),
+	)
+	log.Printf("Created ML anomaly incident for service %s (confidence: %.2f)", serviceName, confidence)
+}
+
+// =====================================================
+// Threshold Adaptation
+// =====================================================
+
+func (s *CorrelationService) AdaptThresholds() {
+	ctx := context.Background()
+
+	result, _ := neo4j.ExecuteQuery(ctx, s.driver,
+		`MATCH (r:RCAFinding {type: 'latency_cascade'})
+		 WHERE r.remediation_completed >= datetime() - duration('PT10M')
+		   AND r.remediation_success = true
+		 RETURN count(*) AS cnt`,
+		nil,
+		neo4j.EagerResultTransformer,
+		neo4j.ExecuteQueryWithDatabase("neo4j"),
+	)
+
+	if len(result.Records) > 0 {
+		cnt, _ := result.Records[0].Get("cnt")
+		if c, ok := cnt.(int64); ok && c > 5 {
+			_, _ = neo4j.ExecuteQuery(ctx, s.driver,
+				`MATCH (cfg:ThresholdConfig {heuristic: 'latency_cascade', parameter: 'db_p99_latency'})
+				 SET cfg.value = cfg.value * 1.05,
+				     cfg.last_updated = datetime()
+				 RETURN cfg.value AS new_value`,
+				nil,
+				neo4j.EagerResultTransformer,
+				neo4j.ExecuteQueryWithDatabase("neo4j"),
+			)
+			log.Println("Adapted threshold for latency_cascade db_p99_latency (+5%)")
+		}
+	}
+}
+
+// =====================================================
 // REST API: /api/incidents
 // =====================================================
 
@@ -498,12 +702,12 @@ func (s *CorrelationService) GetIncidents(limit int) ([]Incident, error) {
 		s.driver,
 		`
 MATCH (rca:RCAFinding)
-RETURN rca.id as id, 
-       rca.type as type, 
+RETURN rca.id as id,
+       rca.type as type,
        rca.confidence as confidence,
-       rca.timestamp as timestamp, 
+       rca.timestamp as timestamp,
        rca.description as description,
-       rca.severity as severity, 
+       rca.severity as severity,
        rca.status as status
 ORDER BY rca.timestamp DESC
 LIMIT $limit
@@ -526,7 +730,6 @@ LIMIT $limit
 		sev, _ := rec.Get("severity")
 		stat, _ := rec.Get("status")
 
-		// Neo4j datetime -> Go time.Time
 		var timestamp time.Time
 		if neo4jTime, ok := ts.(time.Time); ok {
 			timestamp = neo4jTime
@@ -563,15 +766,15 @@ MATCH (rca:RCAFinding {id: $id})
 OPTIONAL MATCH path = (rca)-[rels*1..3]->(node)
 WITH rca,
      [n IN nodes(path) | {
-       id: elementId(n), 
-       labels: labels(n), 
+       id: elementId(n),
+       labels: labels(n),
        properties: properties(n)
      }] as nodes,
      [r IN rels(path) | {
-       id: elementId(r), 
-       type: type(r), 
-       start: elementId(startNode(r)), 
-       end: elementId(endNode(r)), 
+       id: elementId(r),
+       type: type(r),
+       start: elementId(startNode(r)),
+       end: elementId(endNode(r)),
        properties: properties(r)
      }] as relationships
 RETURN rca, nodes, relationships
@@ -612,8 +815,8 @@ func (s *CorrelationService) GetCorrelations(limit int) ([]Correlation, error) {
 		s.driver,
 		`
 MATCH (e:EBPFEvent)-[r:CORRELATES_WITH]->(span:OTelSpan)
-RETURN elementId(r) AS id, 
-       e.id AS ebpf_event, 
+RETURN elementId(r) AS id,
+       e.id AS ebpf_event,
        span.span_id AS otel_span,
        r.confidence AS confidence,
        r.timestamp AS timestamp
@@ -664,12 +867,24 @@ func main() {
 	neo4jUser := getEnv("NEO4J_USER", "neo4j")
 	neo4jPass := getEnv("NEO4J_PASSWORD", "password")
 	heuristicsPath := getEnv("HEURISTICS_PATH", "/app/heuristics.yaml")
+	kafkaBrokers := getEnv("KAFKA_BROKERS", "kafka.platform-kafka.svc:9092")
+	enableKafka := getEnv("ENABLE_KAFKA", "false") == "true"
 
 	service, err := NewCorrelationService(neo4jURI, neo4jUser, neo4jPass, heuristicsPath)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer service.Close()
+
+	// Инициализация порогов в Neo4j
+	service.InitThresholdConfig()
+
+	// Kafka consumers (если включено)
+	if enableKafka {
+		go service.ConsumeEBPFEvents(strings.Split(kafkaBrokers, ","))
+		go service.ConsumeOTelSpans(strings.Split(kafkaBrokers, ","))
+		log.Println("Kafka consumers started")
+	}
 
 	// Background loops
 	go func() {
@@ -685,6 +900,22 @@ func main() {
 		defer ticker.Stop()
 		for range ticker.C {
 			service.RunRCAHeuristics()
+		}
+	}()
+
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			service.DetectMLAnomalies()
+		}
+	}()
+
+	go func() {
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for range ticker.C {
+			service.AdaptThresholds()
 		}
 	}()
 

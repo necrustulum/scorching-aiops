@@ -60,13 +60,29 @@ spec:
                 secretKeyRef:
                   name: neo4j-auth
                   key: password
-          resources:
-            requests:
-              cpu: "100m"
-              memory: "256Mi"
-            limits:
-              cpu: "500m"
-              memory: "512Mi"
+            # ITSM Integration (GitVerse или GitFlic)
+            - name: ITSM_PLATFORM
+              value: "gitverse"  # или "gitflic"
+            - name: ITSM_URL
+              value: "https://gitverse.ru"  # или "https://gitflic.ru"
+            - name: ITSM_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: itsm-credentials
+                  key: token
+            - name: ITSM_PROJECT_ID
+              value: "12345"  # ID проекта в GitVerse/GitFlic
+
+            # Dry-run mode (для тестирования)
+            - name: REMEDIATION_DRY_RUN
+              value: "false"
+                      resources:
+                        requests:
+                          cpu: "100m"
+                          memory: "256Mi"
+                        limits:
+                          cpu: "500m"
+                          memory: "512Mi"
 ---
 apiVersion: v1
 kind: Service

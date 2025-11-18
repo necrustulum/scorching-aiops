@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # ===============================
-#  AIOps Platform Installer (Linux / WSL2)
+#  AIOps Platform Installer (Enhanced)
 # ===============================
 
 # Colors
@@ -10,9 +10,8 @@ RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
-NC='\033[0m'  # No Color
+NC='\033[0m'
 
-# Simple TUI prompt
 prompt() {
   local p="$1"
   local d="$2"
@@ -21,15 +20,11 @@ prompt() {
   echo "${v:-$d}"
 }
 
-# Logging
 log_info()    { echo -e "${BLUE}ℹ${NC} $1"; }
 log_success() { echo -e "${GREEN}✓${NC} $1"; }
 log_warn()    { echo -e "${YELLOW}⚠${NC} $1"; }
 log_error()   { echo -e "${RED}✗${NC} $1"; }
 
-# -------------------------------
-# 1. Prerequisites
-# -------------------------------
 check_prerequisites() {
   log_info "Проверка Docker и свободного места..."
 
@@ -43,12 +38,10 @@ check_prerequisites() {
     exit 1
   fi
 
-  # WSL2 detection (не критично, просто для информации)
   if grep -qi microsoft /proc/version 2>/dev/null; then
     log_info "Обнаружен WSL2 — установка будет выполняться внутри WSL."
   fi
 
-  # Проверка свободного места (минимум ~10 ГБ)
   local available_blocks
   available_blocks=$(df / | awk 'NR==2 {print $4}')
   if [ "$available_blocks" -lt 10485760 ]; then
@@ -58,9 +51,6 @@ check_prerequisites() {
   log_success "Проверка предпосылок пройдена."
 }
 
-# -------------------------------
-# 2. Установка kind / kubectl / helm / Go / Node.js
-# -------------------------------
 install_tools() {
   log_info "Проверка/установка kind, kubectl, helm, Go, Node.js..."
 
@@ -103,7 +93,7 @@ install_tools() {
     log_info "helm уже установлен."
   fi
 
-  # Go (для сборки Go‑сервисов)
+  # Go
   if ! command -v go >/dev/null 2>&1; then
     log_info "Устанавливаем Go..."
     wget -q https://golang.org/dl/go1.21.0.linux-amd64.tar.gz -O /tmp/go1.21.0.linux-amd64.tar.gz
@@ -117,7 +107,7 @@ install_tools() {
     log_info "Go уже установлен."
   fi
 
-  # Node.js (для web‑UI)
+  # Node.js
   if ! command -v node >/dev/null 2>&1; then
     log_info "Устанавливаем Node.js 18..."
     curl -fsSL https://deb.nodesource.com/setup_18.x | sudo -E bash -
@@ -130,14 +120,11 @@ install_tools() {
   log_success "Все инструменты установлены."
 }
 
-# -------------------------------
-# 3. Сборка сервисов (Docker‑образы)
-# -------------------------------
 build_services() {
   log_info "Сборка всех сервисов (Docker‑образы)..."
 
   # AIOps correlator
-  log_info "Сборка AIOps correlator..."
+  log_info "Сборка AIOps correlator (Go + Kafka)..."
   cd services/aiops-correlator
   if [ ! -f "go.mod" ]; then
     log_error "services/aiops-correlator/go.mod не найден — проверь репозиторий."
@@ -149,7 +136,7 @@ build_services() {
   cd ../..
 
   # remediation-controller
-  log_info "Сборка remediation-controller..."
+  log_info "Сборка remediation-controller (Go + Argo Rollouts)..."
   cd services/remediation-controller
   if [ ! -f "go.mod" ]; then
     log_error "services/remediation-controller/go.mod не найден."
@@ -158,6 +145,12 @@ build_services() {
   go mod download
   CGO_ENABLED=0 GOOS=linux go build -o remediation-controller main.go
   docker build -t ghcr.io/your-org/remediation-controller:latest .
+  cd ../..
+
+  # ML anomaly detector (NEW)
+  log_info "Сборка ML anomaly detector..."
+  cd services/ml-anomaly-detector
+  docker build -t ghcr.io/your-org/ml-anomaly-detector:latest .
   cd ../..
 
   # MCP AIOps server
@@ -194,10 +187,6 @@ build_services() {
   log_success "Все сервисы успешно собраны."
 }
 
-# -------------------------------
-# 4. Конфигурация платформы (platform-config.yaml)
-# -------------------------------
-# Глобальные переменные для паролей/кластера
 CLUSTER_NAME=""
 DOMAIN=""
 MODE=""
@@ -215,7 +204,6 @@ configure_platform() {
   ADMIN_EMAIL=$(prompt "Admin email" "admin@${DOMAIN}")
   MODE=$(prompt "Mode (demo/prod)" "demo")
 
-  # Надёжные пароли
   GRAFANA_PASSWORD=$(openssl rand -base64 12 2>/dev/null || date +%s | sha256sum | base64 | head -c 12)
   NEO4J_PASSWORD=$(openssl rand -base64 12 2>/dev/null || date +%s | sha256sum | base64 | head -c 12)
 
@@ -237,6 +225,9 @@ features:
   rca_correlation: true
   agent_integration: true
   mcp_servers: true
+  kafka_ingestion: true
+  ml_anomaly_detection: true
+  argo_rollouts: true
 
 metrics:
   mttr_target: 15
@@ -248,9 +239,6 @@ EOF
   log_success "Конфигурация сохранена в platform-config.yaml."
 }
 
-# -------------------------------
-# 5. Создание кластера kind
-# -------------------------------
 create_cluster() {
   log_info "Создание Kubernetes‑кластера kind \"${CLUSTER_NAME}\"..."
 
@@ -295,9 +283,6 @@ EOF
   log_success "Кластер kind \"${CLUSTER_NAME}\" создан."
 }
 
-# -------------------------------
-# 6. metrics-server (для HPA)
-# -------------------------------
 install_metrics_server() {
   log_info "Установка metrics-server..."
 
@@ -322,9 +307,38 @@ install_metrics_server() {
   log_success "metrics-server установлен."
 }
 
-# -------------------------------
-# 7. Установка Argo CD
-# -------------------------------
+install_kafka() {
+  log_info "Установка Kafka..."
+
+  if helm list -n platform-kafka 2>/dev/null | grep -q kafka; then
+    log_info "Kafka уже установлен — пропускаем."
+    return 0
+  fi
+
+  helm repo add bitnami https://charts.bitnami.com/bitnami || true
+  helm repo update
+
+  helm install kafka bitnami/kafka -n platform-kafka --create-namespace \
+    --set replicaCount=1 \
+    --set persistence.enabled=false \
+    --set zookeeper.enabled=true \
+    --set listeners.client.protocol=PLAINTEXT \
+    --set listeners.controller.protocol=PLAINTEXT
+
+  log_info "Ожидание готовности Kafka..."
+  kubectl wait --for=condition=Ready pod -n platform-kafka -l app.kubernetes.io/name=kafka --timeout=300s || log_warn "Kafka не готов за 300 секунд"
+
+  log_success "Kafka установлен."
+
+  # Создание топиков
+  log_info "Создание Kafka топиков..."
+  kubectl run kafka-client --restart='Never' --image docker.io/bitnami/kafka:latest -n platform-kafka -- sleep infinity || true
+  sleep 10
+  kubectl exec -it kafka-client -n platform-kafka -- kafka-topics.sh --bootstrap-server kafka.platform-kafka.svc:9092 --create --topic ebpf-events --partitions 3 --replication-factor 1 --if-not-exists || true
+  kubectl exec -it kafka-client -n platform-kafka -- kafka-topics.sh --bootstrap-server kafka.platform-kafka.svc:9092 --create --topic otel-spans --partitions 3 --replication-factor 1 --if-not-exists || true
+  log_success "Kafka топики созданы."
+}
+
 install_argocd() {
   log_info "Установка Argo CD..."
 
@@ -335,7 +349,6 @@ install_argocd() {
   kubectl wait -n argocd --for=condition=available deployment/argocd-server --timeout=300s
   kubectl wait -n argocd --for=condition=available deployment/argocd-repo-server --timeout=300s
 
-  # Ingress (опционально, под nginx ingress)
   kubectl apply -n argocd -f - <<EOF
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -362,9 +375,23 @@ EOF
   log_success "Argo CD установлен и сконфигурирован."
 }
 
-# -------------------------------
-# 8. OpenTelemetry Operator
-# -------------------------------
+install_argo_rollouts() {
+  log_info "Установка Argo Rollouts..."
+
+  if kubectl get namespace argo-rollouts >/dev/null 2>&1; then
+    log_info "Argo Rollouts уже установлен — пропускаем."
+    return 0
+  fi
+
+  kubectl create namespace argo-rollouts
+  kubectl apply -n argo-rollouts -f https://github.com/argoproj/argo-rollouts/releases/latest/download/install.yaml
+
+  log_info "Ожидание готовности Argo Rollouts..."
+  kubectl wait -n argo-rollouts --for=condition=available deployment/argo-rollouts --timeout=180s || log_warn "Argo Rollouts не готов"
+
+  log_success "Argo Rollouts установлен."
+}
+
 install_opentelemetry_operator() {
   log_info "Установка OpenTelemetry Operator из GitVerse Helm-репозитория..."
 
@@ -407,9 +434,6 @@ install_opentelemetry_operator() {
   log_success "OpenTelemetry Operator установлен (GitVerse)."
 }
 
-# -------------------------------
-# 9. Загрузка Docker‑образов в kind
-# -------------------------------
 load_images_to_kind() {
   log_info "Загрузка Docker‑образов в kind‑кластер \"${CLUSTER_NAME}\"..."
 
@@ -419,6 +443,7 @@ load_images_to_kind() {
     "ghcr.io/your-org/mcp-aiops-server:latest"
     "ghcr.io/your-org/aiops-webui:latest"
     "ghcr.io/your-org/aiops-webui-backend:latest"
+    "ghcr.io/your-org/ml-anomaly-detector:latest"
   )
 
   for image in "${images[@]}"; do
@@ -431,9 +456,6 @@ load_images_to_kind() {
   done
 }
 
-# -------------------------------
-# 10. Bootstrap платформы (platform*.yaml)
-# -------------------------------
 bootstrap_platform() {
   log_info "Применение платформенных манифестов..."
 
@@ -476,12 +498,15 @@ bootstrap_platform() {
     log_success "platform-metrics.yaml применён."
   fi
 
+  # HPA для correlator
+  if [ -f "platform-aiops-correlator/hpa.yaml" ]; then
+    kubectl apply -f platform-aiops-correlator/hpa.yaml
+    log_success "HPA для correlator применён."
+  fi
+
   log_success "Bootstrap AIOps‑платформы завершён (ApplicationSet уже в кластере)."
 }
 
-# -------------------------------
-# 11. Health‑check
-# -------------------------------
 health_check() {
   log_info "Проверка состояния кластера и основных компонентов..."
 
@@ -498,7 +523,7 @@ health_check() {
     log_warn "Argo CD пока не запущен полностью."
   fi
 
-  for ns in platform-observability platform-neo4j platform-clickhouse platform-tetragon platform-agent-server platform-aiops-correlator platform-remediation-controller; do
+  for ns in platform-observability platform-neo4j platform-clickhouse platform-tetragon platform-agent-server platform-aiops-correlator platform-remediation-controller platform-kafka platform-ml; do
     if kubectl get namespace "$ns" >/dev/null 2>&1; then
       log_success "Namespace ${ns} существует."
     else
@@ -509,20 +534,14 @@ health_check() {
   log_success "Базовые health‑checks завершены."
 }
 
-# -------------------------------
-# 12. Cleanup временных файлов
-# -------------------------------
 cleanup() {
   log_info "Очистка временных файлов..."
   rm -f kind-cluster.yaml platform-config.yaml
   log_success "Очистка завершена."
 }
 
-# -------------------------------
-# 13. Основной поток установки
-# -------------------------------
 run_install() {
-  log_info "Запуск установки AIOps Platform..."
+  log_info "Запуск установки AIOps Platform (Enhanced)..."
 
   check_prerequisites
   install_tools
@@ -531,14 +550,24 @@ run_install() {
   build_services
   load_images_to_kind
   install_metrics_server
+  install_kafka
   install_argocd
+  install_argo_rollouts
   install_opentelemetry_operator
   bootstrap_platform
   health_check
 
   cat <<EOF
 
-🎉 Установка AIOps Platform завершена.
+🎉 Установка AIOps Platform (Enhanced) завершена.
+
+Новые фичи:
+- ✅ Kafka ingestion (ebpf-events, otel-spans)
+- ✅ ML anomaly detection (Isolation Forest)
+- ✅ Argo Rollouts (canary deployments)
+- ✅ ITSM webhook (GitLab Issues)
+- ✅ Адаптация порогов на фидбэке
+- ✅ HPA для correlator (1-5 реплик)
 
 Доступ:
 
@@ -546,9 +575,7 @@ run_install() {
    kubectl port-forward -n argocd svc/argocd-server 8080:443 --address 0.0.0.0 &
    Открыть: https://localhost:8080
    Логин:    admin
-   Пароль:   <смотри secret argocd-initial-admin-secret>
-
-   kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath="{.data.password}" | base64 -d; echo
+   Пароль:   kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath="{.data.password}" | base64 -d; echo
 
 2) Web UI:
    kubectl port-forward -n platform-webui svc/webui-frontend 3000:80 --address 0.0.0.0 &
@@ -558,7 +585,11 @@ run_install() {
    kubectl port-forward -n platform-observability svc/grafana 3001:3000 --address 0.0.0.0 &
    Открыть:  http://localhost:3001
    Логин:    admin
-   Пароль:   refact-aiops (или см. platform-secrets.yaml)
+   Пароль:   refact-aiops
+
+4) ML Anomaly Detector:
+   kubectl port-forward -n platform-ml svc/ml-anomaly-detector 8001:8000 --address 0.0.0.0 &
+   Тест:     curl http://localhost:8001/health
 
 Подожди 10–15 минут, пока Argo CD через ApplicationSet развернёт все приложения.
 EOF
@@ -566,33 +597,28 @@ EOF
   log_success "Установка завершена."
 }
 
-# -------------------------------
-# CLI: --help / --health / --cleanup
-# -------------------------------
 main() {
   local arg="${1:-}"
 
   case "${arg}" in
     -h|--help)
       cat <<EOF
-AIOps Platform Installer
+AIOps Platform Installer (Enhanced)
 
 Usage: $0 [OPTIONS]
 
 Options:
   -h, --help      Показать эту справку
   --health        Запустить только health‑checks
-  --cleanup       Удалить временные файлы (kind-cluster.yaml, platform-config.yaml)
+  --cleanup       Удалить временные файлы
 
-Без аргументов скрипт выполняет полную установку:
-  1. Проверка Docker и инструментов
-  2. Установка kind / kubectl / helm / Go / Node.js
-  3. Интерактивная конфигурация платформы
-  4. Создание kind‑кластера
-  5. Сборка всех сервисов и загрузка образов в kind
-  6. Установка metrics-server, Argo CD и OpenTelemetry Operator
-  7. Применение platform*.yaml
-  8. Базовые health‑checks
+Без аргументов скрипт выполняет полную установку с новыми фичами:
+  - Kafka ingestion
+  - ML anomaly detection
+  - Argo Rollouts
+  - ITSM webhook (GitLab)
+  - Адаптация порогов на фидбэке
+  - HPA для correlator
 EOF
       ;;
     --health)
