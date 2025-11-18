@@ -321,7 +321,13 @@ export default function IncidentsPage() {
               {rcaGraph && rcaGraph.nodes?.length > 0 ? (
                 <RCAGraph
                   nodes={rcaGraph.nodes}
-                  relationships={rcaGraph.relationships}
+                  relationships={rcaGraph.relationships.map((rel) => ({
+                    id: rel.id,
+                    type: rel.type,
+                    source: rel.start,
+                    target: rel.end,
+                    properties: rel.properties,
+                  }))}
                   height="420px"
                 />
               ) : (
