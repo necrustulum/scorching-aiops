@@ -1,45 +1,47 @@
+// apps/webui/frontend/app/devinfra/page.tsx
 "use client";
 
 import React, { useState } from "react";
 import axios from "axios";
+import { GlassPanel } from "../components/GlassPanel";
 
 type DevInfraResponse = {
   plan?: string;
-  actions?: any[];
+  actions?: any;
   summary?: string;
   raw?: any;
 };
 
 export default function DevInfraChatPage() {
   const [prompt, setPrompt] = useState(
-    "Переконфигурируй deployment webui-frontend: добавь 2 реплики и увеличь лимит памяти до 1Gi."
+    "deployment webui-frontend 2 1Gi.",
   );
   const [dryRun, setDryRun] = useState(true);
   const [loadingPlan, setLoadingPlan] = useState(false);
   const [loadingApply, setLoadingApply] = useState(false);
-  const [planResult, setPlanResult] = useState<DevInfraResponse | null>(null);
-  const [applyResult, setApplyResult] = useState<DevInfraResponse | null>(null);
+  const [planResult, setPlanResult] = useState<DevInfraResponse | null>(
+    null,
+  );
+  const [applyResult, setApplyResult] =
+    useState<DevInfraResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const callPlan = async () => {
     setLoadingPlan(true);
     setError(null);
     setApplyResult(null);
-
     try {
       const res = await axios.post("/api/devinfra/plan", {
         description: prompt,
-        dry_run: true,
+        dryrun: true,
       });
-      setPlanResult({
-        plan: JSON.stringify(res.data, null, 2),
-      });
+      setPlanResult(res.data);
     } catch (e: any) {
       console.error(e);
       setPlanResult(null);
       setError(
         e?.response?.data?.detail ??
-          "Не удалось получить план от DevInfra-агента."
+          "DevInfra‑агент не смог построить план.",
       );
     } finally {
       setLoadingPlan(false);
@@ -49,21 +51,18 @@ export default function DevInfraChatPage() {
   const callApply = async () => {
     setLoadingApply(true);
     setError(null);
-
     try {
       const res = await axios.post("/api/devinfra/apply", {
         description: prompt,
-        dry_run: dryRun,
+        dryrun: dryRun,
       });
-      setApplyResult({
-        plan: JSON.stringify(res.data, null, 2),
-      });
+      setApplyResult(res.data);
     } catch (e: any) {
       console.error(e);
       setApplyResult(null);
       setError(
         e?.response?.data?.detail ??
-          "Не удалось выполнить DevInfra-операцию."
+          "DevInfra‑агент не смог применить изменения.",
       );
     } finally {
       setLoadingApply(false);
@@ -71,106 +70,100 @@ export default function DevInfraChatPage() {
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-slate-50">
-      <div className="pointer-events-none fixed inset-0 -z-10">
-        <div className="absolute -left-32 top-10 h-72 w-72 rounded-full bg-cyan-500/25 blur-3xl" />
-        <div className="absolute right-0 top-1/3 h-80 w-80 rounded-full bg-violet-500/25 blur-3xl" />
-        <div className="absolute -bottom-24 left-1/4 h-64 w-64 rounded-full bg-emerald-500/20 blur-3xl" />
-      </div>
+    <div className="page-fade">
+      <h1 className="text-3xl font-semibold tracking-tight text-slate-50">
+        DevInfra‑чат
+      </h1>
+      <p className="mt-1 text-sm text-slate-200/80">
+        Формулируй высокоуровневые запросы, а агент сгенерирует план, diff и GitOps‑деплой в Kubernetes.
+      </p>
 
-      <div className="mx-auto max-w-6xl px-4 py-6">
-        <div className="mb-6">
-          <h1 className="text-3xl font-semibold tracking-tight">
-            DevInfra‑чат
-          </h1>
-          <p className="mt-1 text-sm text-slate-200/80">
-            Описывай изменения инфраструктуры на естественном языке: DevInfra
-            сгенерирует план (kubectl/Helm/Kustomize) и при необходимости
-            применит его к кластеру в режиме dry‑run или реально.
-          </p>
-        </div>
+      <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1.1fr)]">
+        <GlassPanel>
+          <h2 className="mb-2 text-sm font-medium text-slate-100">
+            Запрос к DevInfra‑агенту
+          </h2>
+          <textarea
+            className="mt-2 h-36 w-full resize-none rounded-2xl border border-white/15 bg-slate-950/70 px-3 py-2 text-sm text-slate-50 shadow-inner shadow-slate-900/70 outline-none ring-0 focus:border-cyan-400/70"
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            placeholder="Например: разверни Next.js фронтенд и FastAPI бэкенд с canary‑деплоем через Argo Rollouts…"
+          />
 
-        <div className="grid gap-4 md:grid-cols-2">
-          {/* Левая колонка: ввод и управление */}
-          <div className="rounded-2xl border border-white/15 bg-white/10 p-4 shadow-xl shadow-slate-900/60 backdrop-blur-2xl flex flex-col gap-3">
-            <label className="text-xs font-medium text-slate-200/90">
-              Описание задачи для DevInfra
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+            <label className="flex items-center gap-2 text-xs text-slate-200/80">
+              <input
+                type="checkbox"
+                checked={dryRun}
+                onChange={(e) => setDryRun(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-slate-500 bg-slate-900 text-cyan-400 focus:ring-0"
+              />
+              <span>Dry run</span>
             </label>
-            <textarea
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              rows={10}
-              className="
-                w-full resize-y rounded-2xl border border-slate-500/60
-                bg-slate-950/80 px-3 py-2 text-sm text-slate-50
-                shadow-inner shadow-slate-900/80 outline-none
-              "
-            />
 
-            <div className="mt-1 flex flex-wrap items-center justify-between gap-3">
-              <label className="flex items-center gap-2 text-xs text-slate-200/80">
-                <input
-                  type="checkbox"
-                  checked={dryRun}
-                  onChange={(e) => setDryRun(e.target.checked)}
-                />
-                <span>Dry run (без применения изменений)</span>
-              </label>
-
-              <div className="flex flex-wrap gap-2">
-                <button
-                  className="glass-button glass-button-secondary"
-                  disabled={loadingPlan}
-                  onClick={callPlan}
-                >
-                  {loadingPlan ? "Запрос плана..." : "Показать план"}
-                </button>
-                <button
-                  className="glass-button"
-                  disabled={loadingApply}
-                  onClick={callApply}
-                >
-                  {loadingApply ? "Выполнение..." : "Применить"}
-                </button>
-              </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                className="glass-button glass-button-secondary text-xs"
+                disabled={loadingPlan}
+                onClick={callPlan}
+              >
+                {loadingPlan ? "Генерация плана..." : "Сгенерировать план"}
+              </button>
+              <button
+                className="glass-button text-xs"
+                disabled={loadingApply}
+                onClick={callApply}
+              >
+                {loadingApply
+                  ? "Применение diff..."
+                  : "Применить через GitOps"}
+              </button>
             </div>
+          </div>
 
-            {error && (
-              <div className="mt-2 rounded-xl border border-rose-400/70 bg-rose-900/50 px-3 py-2 text-xs text-rose-50">
-                {error}
-              </div>
+          {error && (
+            <div className="mt-3 rounded-xl border border-rose-400/70 bg-rose-900/50 px-3 py-2 text-xs text-rose-50">
+              {error}
+            </div>
+          )}
+
+          <p className="mt-3 text-11px text-slate-300/80">
+            Под капотом: вызовы `/api/devinfra/plan` и `/api/devinfra/apply`, которые проксируют запросы к бэкенду с Refact/OpenHands‑агентом и Argo CD.
+          </p>
+        </GlassPanel>
+
+        <div className="space-y-4">
+          <GlassPanel>
+            <h2 className="mb-2 text-sm font-medium text-slate-100">
+              План и действия
+            </h2>
+            {planResult ? (
+              <pre className="max-h-60 overflow-auto whitespace-pre-wrap text-[11px] leading-relaxed text-slate-100/95">
+                {planResult.plan ??
+                  JSON.stringify(planResult, null, 2)}
+              </pre>
+            ) : (
+              <p className="text-xs text-slate-400">
+                Сначала сформируй план — агент выдаст шаги, diff и артефакты для GitOps.
+              </p>
             )}
+          </GlassPanel>
 
-            <p className="mt-1 text-[11px] text-slate-300/80">
-              Запросы проксируются через `/api/devinfra/plan` и
-              `/api/devinfra/apply` во внутренний DevInfra‑агент, развёрнутый в
-              Kubernetes, что соответствует современным практикам
-              GitOps/infra‑as‑code ассистентов. 
-            </p>
-          </div>
-
-          {/* Правая колонка: результаты */}
-          <div className="flex flex-col gap-4">
-            <div className="rounded-2xl border border-white/15 bg-white/10 p-3 shadow-xl shadow-slate-900/60 backdrop-blur-2xl h-64 overflow-auto">
-              <div className="mb-2 text-xs font-semibold text-slate-100">
-                План изменений
-              </div>
-              <pre className="text-[11px] text-slate-200/85 whitespace-pre-wrap break-words">
-                {planResult?.plan ??
-                  "Нажми «Показать план», чтобы увидеть результат dry‑run из DevInfra‑агента."}
+          <GlassPanel>
+            <h2 className="mb-2 text-sm font-medium text-slate-100">
+              Результат применения
+            </h2>
+            {applyResult ? (
+              <pre className="max-h-52 overflow-auto whitespace-pre-wrap text-[11px] leading-relaxed text-slate-100/95">
+                {applyResult.summary ??
+                  JSON.stringify(applyResult, null, 2)}
               </pre>
-            </div>
-
-            <div className="rounded-2xl border border-white/15 bg-white/10 p-3 shadow-xl shadow-slate-900/60 backdrop-blur-2xl h-56 overflow-auto">
-              <div className="mb-2 text-xs font-semibold text-slate-100">
-                Результат применения
-              </div>
-              <pre className="text-[11px] text-slate-200/85 whitespace-pre-wrap break-words">
-                {applyResult?.plan ??
-                  "Пока нет результата применения. Запусти «Применить» (можно с включённым dry‑run)."}
-              </pre>
-            </div>
-          </div>
+            ) : (
+              <p className="text-xs text-slate-400">
+                После нажатия «Применить через GitOps» здесь появится результат dry‑run / реального деплоя и ссылки на Argo CD.
+              </p>
+            )}
+          </GlassPanel>
         </div>
       </div>
     </div>

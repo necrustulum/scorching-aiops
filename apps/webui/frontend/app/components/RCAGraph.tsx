@@ -1,31 +1,32 @@
-'use client';
+// apps/webui/frontend/components/RCAGraph.tsx
+"use client";
 
-import React, { useEffect, useRef } from 'react';
-import { DataSet, Network } from 'vis-network/standalone';
-import type { Data, Node, Edge } from 'vis-network';
-import 'vis-network/styles/vis-network.css';
+import React, { useEffect, useRef } from "react";
+import { DataSet, Network } from "vis-network/standalone";
+import type { Data, Node, Edge } from "vis-network";
+import "vis-network/styles/vis-network.css";
 
 interface RCAGraphProps {
-  nodes: Array<{
+  nodes: {
     id: string;
-    type: string;
+    type?: string;
     labels: string[];
     properties: any;
-  }>;
-  relationships: Array<{
+  }[];
+  relationships: {
     id: string;
     type: string;
     source: string;
     target: string;
     properties: any;
-  }>;
+  }[];
   height?: string;
 }
 
 export default function RCAGraph({
   nodes,
   relationships,
-  height = '600px',
+  height = "420px",
 }: RCAGraphProps) {
   const graphRef = useRef<HTMLDivElement | null>(null);
   const networkRef = useRef<Network | null>(null);
@@ -33,42 +34,61 @@ export default function RCAGraph({
   useEffect(() => {
     if (!graphRef.current) return;
 
-    // --- Nodes для vis-network ---
+    // --- Nodes (vis-network) ---
     const visNodes = new DataSet<Node>(
-      nodes.map<Node>((node) => ({
+      nodes.map((node) => ({
         id: node.id,
-        label: node.properties.name || node.properties.type || node.labels[0],
+        label:
+          node.properties?.name ??
+          node.properties?.service ??
+          node.properties?.pod ??
+          node.labels?.[0] ??
+          "node",
         title: [
-          `Type: ${node.type}`,
-          `Labels: ${node.labels.join(', ')}`,
-          ...Object.entries(node.properties).map(
+          `Type: ${node.type ?? node.labels?.[0] ?? "unknown"}`,
+          node.labels?.length ? `Labels: ${node.labels.join(", ")}` : "",
+          ...Object.entries(node.properties ?? {}).map(
             ([key, value]) => `${key}: ${value}`,
           ),
-        ].join('\n'),
-        color: getNodeColor(node.type),
-        shape: getNodeShape(node.type),
-        font: { size: 14 },
-        // margin в типах Node — объект с top/right/bottom/left
-        margin: { top: 10, right: 10, bottom: 10, left: 10 },
+        ]
+          .filter(Boolean)
+          .join("\n"),
+        color: getNodeColor(node.type ?? node.labels?.[0]),
+        shape: getNodeShape(node.type ?? node.labels?.[0]),
+        font: {
+          size: 13,
+          color: "#e5e7eb",
+        },
+        margin: { top: 8, right: 10, bottom: 8, left: 10 },
       })),
     );
 
-    // --- Edges для vis-network ---
+    // --- Edges (vis-network) ---
     const visEdges = new DataSet<Edge>(
-      relationships.map<Edge>((rel) => ({
+      relationships.map((rel) => ({
         id: rel.id,
         from: rel.source,
         to: rel.target,
         label: rel.type,
         title: [
           `Type: ${rel.type}`,
-          ...Object.entries(rel.properties).map(
+          ...Object.entries(rel.properties ?? {}).map(
             ([key, value]) => `${key}: ${value}`,
           ),
-        ].join('\n'),
+        ]
+          .filter(Boolean)
+          .join("\n"),
         color: getEdgeColor(rel.type),
-        arrows: 'to',
-        font: { size: 12, align: 'middle' },
+        arrows: "to",
+        font: {
+          size: 11,
+          color: "#e5e7eb",
+          align: "horizontal",
+        },
+        smooth: {
+          enabled: true,
+          type: "dynamic",
+        },
       })),
     );
 
@@ -82,26 +102,42 @@ export default function RCAGraph({
         improvedLayout: true,
         hierarchical: {
           enabled: true,
-          direction: 'UD',
-          sortMethod: 'directed',
+          direction: "UD",
+          sortMethod: "directed",
+          levelSeparation: 120,
+          nodeSpacing: 120,
         },
       },
       physics: {
         enabled: true,
-        stabilization: { iterations: 100 },
+        stabilization: {
+          iterations: 120,
+        },
       },
       interaction: {
         dragNodes: true,
         dragView: true,
         zoomView: true,
+        tooltipDelay: 120,
       },
       nodes: {
-        shape: 'box',
-        shadow: true,
+        borderWidth: 1,
+        shadow: {
+          enabled: true,
+          color: "rgba(15,23,42,0.85)",
+          size: 18,
+          x: 0,
+          y: 6,
+        },
       },
       edges: {
-        smooth: true,
-        shadow: true,
+        shadow: {
+          enabled: true,
+          color: "rgba(15,23,42,0.85)",
+          size: 12,
+          x: 0,
+          y: 4,
+        },
       },
     };
 
@@ -112,68 +148,81 @@ export default function RCAGraph({
     };
   }, [nodes, relationships]);
 
-  const getNodeColor = (type: string): string => {
-    const colors: Record<string, string> = {
-      rca: '#ff6b6b',
-      service: '#4ecdc4',
-      process: '#45b7d1',
-      resource: '#96ceb4',
-      default: '#feca57',
-    };
-    return colors[type] ?? colors.default;
-  };
-
-  const getNodeShape = (type: string): string => {
-    const shapes: Record<string, string> = {
-      rca: 'diamond',
-      service: 'box',
-      process: 'ellipse',
-      resource: 'database',
-      default: 'box',
-    };
-    return shapes[type] ?? shapes.default;
-  };
-
-  const getEdgeColor = (type: string): string => {
-    const colors: Record<string, string> = {
-      ROOT_CAUSE: '#ff6b6b',
-      AFFECTS: '#ff9ff3',
-      CALLS: '#54a0ff',
-      DEPENDS_ON: '#48dbfb',
-      default: '#c8d6e5',
-    };
-    return colors[type] ?? colors.default;
-  };
-
   return (
-    <div className="bg-white rounded-lg border border-gray-200 p-4">
-      <div className="flex justify-between items-center mb-4">
-        <h3 className="text-lg font-semibold text-gray-900">
-          RCA Graph Visualization
-        </h3>
-        <div className="flex space-x-2 text-sm">
-          <div className="flex items-center">
-            <div className="w-3 h-3 rounded-full bg-red-500 mr-1" />
-            <span>RCA Finding</span>
-          </div>
-          <div className="flex items-center">
-            <div className="w-3 h-3 rounded-full bg-teal-500 mr-1" />
-            <span>Service</span>
-          </div>
-          <div className="flex items-center">
-            <div className="w-3 h-3 rounded-full bg-blue-500 mr-1" />
-            <span>Process</span>
-          </div>
+    <div className="glass-panel bg-slate-950/80 p-4">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-semibold text-slate-50">
+            Root Cause Analysis — Neo4j
+          </h3>
+          <p className="text-11px text-slate-300/85">
+            Визуализация каузального графа: RCA‑узел, сервисы, ресурсы и зависимости.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-200/85">
+          <LegendDot color="#fb7185" label="RCA" />
+          <LegendDot color="#34d399" label="Service" />
+          <LegendDot color="#38bdf8" label="Process" />
+          <LegendDot color="#e5e7eb" label="Resource" />
         </div>
       </div>
+
       <div
         ref={graphRef}
-        style={{ height, width: '100%' }}
-        className="border border-gray-300 rounded"
+        style={{ height, width: "100%" }}
+        className="overflow-hidden rounded-2xl border border-white/15 bg-slate-950/90"
       />
-      <div className="mt-3 text-sm text-gray-600">
-        <p>• Click and drag to navigate • Scroll to zoom • Click nodes/edges for details</p>
-      </div>
+
+      <p className="mt-2 text-11px text-slate-400">
+        Потяни за фон, чтобы перемещаться по графу; крути колесо для зума; клик по узлу или ребру покажет подробности из Neo4j.
+      </p>
     </div>
   );
+}
+
+function LegendDot({ color, label }: { color: string; label: string }) {
+  return (
+    <span className="inline-flex items-center gap-1">
+      <span
+        className="inline-block h-2.5 w-2.5 rounded-full shadow"
+        style={{ backgroundColor: color }}
+      />
+      <span>{label}</span>
+    </span>
+  );
+}
+
+function getNodeColor(type?: string): string {
+  const normalized = (type ?? "").toLowerCase();
+  const colors: Record<string, string> = {
+    rca: "#fb7185",
+    rcafinding: "#fb7185",
+    service: "#34d399",
+    process: "#38bdf8",
+    resource: "#e5e7eb",
+  };
+  return colors[normalized] ?? "#f97316";
+}
+
+function getNodeShape(type?: string): string {
+  const normalized = (type ?? "").toLowerCase();
+  const shapes: Record<string, string> = {
+    rca: "diamond",
+    rcafinding: "diamond",
+    service: "box",
+    process: "ellipse",
+    resource: "database",
+  };
+  return shapes[normalized] ?? "box";
+}
+
+function getEdgeColor(etype: string): string {
+  const normalized = (etype ?? "").toUpperCase();
+  const colors: Record<string, string> = {
+    ROOTCAUSE: "#fb7185",
+    AFFECTS: "#fb923c",
+    CALLS: "#38bdf8",
+    DEPENDSON: "#22c55e",
+  };
+  return colors[normalized] ?? "#cbd5f5";
 }

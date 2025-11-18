@@ -1,6 +1,7 @@
+// apps/webui/frontend/app/metrics/page.tsx
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import axios from "axios";
 import {
   LineChart,
@@ -18,13 +19,14 @@ import {
   Cell,
   ReferenceLine,
 } from "recharts";
+import { GlassPanel } from "../components/GlassPanel";
 
 interface PlatformMetrics {
-  mttr_minutes: number;
-  rca_accuracy: number;
-  autonomous_remediations: number;
-  total_incidents: number;
-  active_incidents: number;
+  mttrminutes: number;
+  rcaaccuracy: number;
+  autonomousremediations: number;
+  totalincidents: number;
+  activeincidents: number;
 }
 
 interface TimeSeriesData {
@@ -48,184 +50,153 @@ export default function MetricsPage() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    const fetchAll = async () => {
+      await Promise.all([fetchMetrics(), fetchTimeSeries(), fetchSeverity()]);
+    };
+
+    const fetchMetrics = async () => {
+      try {
+        const res = await axios.get("/api/metrics");
+        setMetrics(res.data);
+      } catch (e) {
+        console.error("Failed to fetch metrics summary", e);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    const fetchTimeSeries = async () => {
+      try {
+        const res = await axios.get("/api/metrics/timeseries");
+        setTimeSeriesData(res.data.series ?? res.data ?? []);
+      } catch (e) {
+        console.error("Failed to fetch time series metrics", e);
+      }
+    };
+
+    const fetchSeverity = async () => {
+      try {
+        const res = await axios.get("/api/metrics/severity");
+        const data = res.data;
+        if (Array.isArray(data)) {
+          setSeverityData(data);
+        } else {
+          const prepared: SeverityPoint[] = [
+            { name: "Critical", value: data.critical ?? 0 },
+            { name: "High", value: data.high ?? 0 },
+            { name: "Medium", value: data.medium ?? 0 },
+            { name: "Low", value: data.low ?? 0 },
+          ];
+          setSeverityData(prepared);
+        }
+      } catch (e) {
+        console.error("Failed to fetch severity distribution", e);
+      }
+    };
+
     fetchAll();
-    const interval = setInterval(fetchAll, 30000);
+    const interval = setInterval(fetchAll, 30_000);
     return () => clearInterval(interval);
   }, []);
 
-  const fetchAll = async () => {
-    await Promise.all([fetchMetrics(), fetchTimeSeriesData(), fetchSeverity()]);
-  };
-
-  const fetchMetrics = async () => {
-    try {
-      const response = await axios.get("/api/metrics");
-      // backend: агрегирует MTTR, RCA accuracy и т.п. из ClickHouse/Prometheus
-      setMetrics(response.data);
-    } catch (error) {
-      console.error("Failed to fetch metrics summary:", error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const fetchTimeSeriesData = async () => {
-    try {
-      const response = await axios.get("/api/metrics/timeseries");
-      // ожидаем массив { timestamp, mttr, incidents, accuracy }
-      setTimeSeriesData(response.data.series ?? response.data ?? []);
-    } catch (error) {
-      console.error("Failed to fetch time series metrics:", error);
-    }
-  };
-
-  const fetchSeverity = async () => {
-    try {
-      const response = await axios.get("/api/metrics/severity");
-      // ожидаем формат { critical, high, medium, low } или сразу массив
-      const data = response.data;
-      if (Array.isArray(data)) {
-        setSeverityData(data);
-      } else {
-        const prepared: SeverityPoint[] = [
-          { name: "Critical", value: data.critical ?? 0 },
-          { name: "High", value: data.high ?? 0 },
-          { name: "Medium", value: data.medium ?? 0 },
-          { name: "Low", value: data.low ?? 0 },
-        ];
-        setSeverityData(prepared);
-      }
-    } catch (error) {
-      console.error("Failed to fetch severity distribution:", error);
-    }
-  };
-
   const kpiData =
-    metrics &&
-    [
-      { name: "MTTR", value: metrics.mttr_minutes, target: 15, unit: "мин" },
-      {
-        name: "RCA Accuracy",
-        value: metrics.rca_accuracy * 100,
-        target: 85,
-        unit: "%",
-      },
-      {
-        name: "Autonomous Remediations",
-        value: metrics.autonomous_remediations,
-        target: 70,
-        unit: "",
-      },
-      {
-        name: "Active Incidents",
-        value: metrics.active_incidents,
-        target: 5,
-        unit: "",
-      },
-    ];
-
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 flex items-center justify-center text-slate-100">
-        <div className="rounded-2xl border border-white/15 bg-white/10 px-6 py-4 shadow-xl shadow-slate-900/70 backdrop-blur-xl">
-          Загружаем метрики платформы...
-        </div>
-      </div>
-    );
-  }
+    metrics == null
+      ? []
+      : [
+          {
+            name: "MTTR",
+            value: metrics.mttrminutes,
+            target: 15,
+            unit: " мин",
+          },
+          {
+            name: "RCA accuracy",
+            value: metrics.rcaaccuracy,
+            target: 0.85,
+            unit: "",
+          },
+          {
+            name: "Авто‑ремедиации",
+            value: metrics.autonomousremediations,
+            target: 1,
+            unit: "",
+          },
+        ];
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-slate-50">
-      <div className="pointer-events-none fixed inset-0 -z-10">
-        <div className="absolute -left-32 top-10 h-72 w-72 rounded-full bg-cyan-500/25 blur-3xl" />
-        <div className="absolute right-0 top-1/3 h-80 w-80 rounded-full bg-violet-500/25 blur-3xl" />
-        <div className="absolute -bottom-24 left-1/4 h-64 w-64 rounded-full bg-emerald-500/20 blur-3xl" />
+    <div className="page-fade">
+      <h1 className="text-3xl font-semibold tracking-tight text-slate-50">
+        Метрики платформы
+      </h1>
+      <p className="mt-1 text-sm text-slate-200/80">
+        MTTR, объём инцидентов, качество RCA и распределение по критичности.
+      </p>
+
+      {/* KPI‑плитки */}
+      <div className="mt-4 grid gap-3 md:grid-cols-3">
+        {kpiData.map((kpi) => (
+          <div
+            key={kpi.name}
+            className="glass-panel flex flex-col justify-between bg-slate-950/80"
+          >
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-medium text-slate-200/80">
+                {kpi.name}
+              </p>
+              <div
+                className={`flex h-9 w-9 items-center justify-center rounded-full text-[11px] font-semibold ${
+                  kpi.value >= kpi.target
+                    ? "bg-emerald-400/20 text-emerald-200"
+                    : "bg-rose-500/20 text-rose-100"
+                }`}
+              >
+                {kpi.value >= kpi.target ? "OK" : "HIGH"}
+              </div>
+            </div>
+
+            <p className="mt-2 text-2xl font-semibold text-slate-50">
+              {kpi.name === "RCA accuracy"
+                ? `${(kpi.value * 100).toFixed(1)}%`
+                : `${kpi.value.toFixed(1)}${kpi.unit}`}
+            </p>
+
+            <div className="mt-3 flex justify-between text-[11px] text-slate-300/80">
+              <span>Цель: {kpi.target}{kpi.unit}</span>
+              <span>
+                {(kpi.value / kpi.target * 100).toFixed(0)}% от цели
+              </span>
+            </div>
+
+            <div className="mt-1 h-1.5 w-full rounded-full bg-slate-800/80">
+              <div
+                className={`h-1.5 rounded-full ${
+                  kpi.value >= kpi.target ? "bg-emerald-400" : "bg-rose-400"
+                }`}
+                style={{
+                  width: `${Math.min(
+                    (kpi.value / kpi.target) * 100,
+                    100,
+                  ).toFixed(0)}%`,
+                }}
+              />
+            </div>
+          </div>
+        ))}
       </div>
 
-      <div className="mx-auto max-w-6xl px-4 py-6">
-        <div className="mb-6">
-          <h1 className="text-3xl font-semibold tracking-tight">
-            Метрики и KPI AIOps-платформы
-          </h1>
-          <p className="mt-1 text-sm text-slate-200/80">
-            Данные агрегируются в backend из ClickHouse/Prometheus и
-            обновляются каждые 30 секунд.
-          </p>
-        </div>
-
-        {/* KPI карточки */}
-        {kpiData && (
-          <div className="mb-6 grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-            {kpiData.map((kpi) => (
-              <div
-                key={kpi.name}
-                className="glass-panel flex flex-col justify-between"
-              >
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="text-xs font-medium text-slate-200/80">
-                      {kpi.name}
-                    </p>
-                    <p className="mt-2 text-2xl font-semibold text-slate-50">
-                      {kpi.value.toFixed(1)}
-                      {kpi.unit}
-                    </p>
-                  </div>
-                  <div
-                    className={`flex h-10 w-10 items-center justify-center rounded-full text-xs font-semibold ${
-                      kpi.value <= kpi.target
-                        ? "bg-emerald-400/20 text-emerald-200"
-                        : "bg-rose-500/20 text-rose-100"
-                    }`}
-                  >
-                    {kpi.value <= kpi.target ? "OK" : "HIGH"}
-                  </div>
-                </div>
-                <div className="mt-3">
-                  <div className="flex justify-between text-[11px] text-slate-300/80">
-                    <span>
-                      Цель: {kpi.target}
-                      {kpi.unit}
-                    </span>
-                    <span>
-                      {((kpi.value / kpi.target) * 100).toFixed(0)}
-                      %
-                    </span>
-                  </div>
-                  <div className="mt-1 h-1.5 w-full rounded-full bg-slate-800/80">
-                    <div
-                      className={`h-1.5 rounded-full ${
-                        kpi.value <= kpi.target
-                          ? "bg-emerald-400"
-                          : "bg-rose-400"
-                      }`}
-                      style={{
-                        width: `${Math.min(
-                          (kpi.value / kpi.target) * 100,
-                          100
-                        )}%`,
-                      }}
-                    />
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* Чарты */}
-        <div className="grid gap-4 lg:grid-cols-2">
-          {/* MTTR Trend */}
-          <div className="glass-panel">
-            <h3 className="mb-3 text-sm font-medium text-slate-100">
-              MTTR (последние окна наблюдения)
-            </h3>
-            <ResponsiveContainer width="100%" height={260}>
+      {/* Графики */}
+      <div className="mt-5 grid gap-4 lg:grid-cols-2">
+        <GlassPanel>
+          <h2 className="mb-3 text-sm font-medium text-slate-100">
+            MTTR во времени
+          </h2>
+          <div className="h-64">
+            <ResponsiveContainer width="100%" height="100%">
               <LineChart data={timeSeriesData}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                 <XAxis
                   dataKey="timestamp"
-                  tickFormatter={(value) =>
+                  tickFormatter={(value: string) =>
                     new Date(value).toLocaleTimeString("ru-RU", {
                       hour: "2-digit",
                       minute: "2-digit",
@@ -240,7 +211,7 @@ export default function MetricsPage() {
                   type="monotone"
                   dataKey="mttr"
                   stroke="#38bdf8"
-                  name="MTTR, мин"
+                  name="MTTR"
                   strokeWidth={2}
                 />
                 <ReferenceLine
@@ -257,18 +228,19 @@ export default function MetricsPage() {
               </LineChart>
             </ResponsiveContainer>
           </div>
+        </GlassPanel>
 
-          {/* Incident Volume */}
-          <div className="glass-panel">
-            <h3 className="mb-3 text-sm font-medium text-slate-100">
-              Объём инцидентов
-            </h3>
-            <ResponsiveContainer width="100%" height={260}>
+        <GlassPanel>
+          <h2 className="mb-3 text-sm font-medium text-slate-100">
+            Объём инцидентов
+          </h2>
+          <div className="h-64">
+            <ResponsiveContainer width="100%" height="100%">
               <BarChart data={timeSeriesData}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                 <XAxis
                   dataKey="timestamp"
-                  tickFormatter={(value) =>
+                  tickFormatter={(value: string) =>
                     new Date(value).toLocaleTimeString("ru-RU", {
                       hour: "2-digit",
                       minute: "2-digit",
@@ -288,18 +260,19 @@ export default function MetricsPage() {
               </BarChart>
             </ResponsiveContainer>
           </div>
+        </GlassPanel>
 
-          {/* RCA Accuracy */}
-          <div className="glass-panel">
-            <h3 className="mb-3 text-sm font-medium text-slate-100">
-              Точность RCA
-            </h3>
-            <ResponsiveContainer width="100%" height={260}>
+        <GlassPanel>
+          <h2 className="mb-3 text-sm font-medium text-slate-100">
+            Точность RCA
+          </h2>
+          <div className="h-64">
+            <ResponsiveContainer width="100%" height="100%">
               <LineChart data={timeSeriesData}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                 <XAxis
                   dataKey="timestamp"
-                  tickFormatter={(value) =>
+                  tickFormatter={(value: string) =>
                     new Date(value).toLocaleTimeString("ru-RU", {
                       hour: "2-digit",
                       minute: "2-digit",
@@ -309,15 +282,14 @@ export default function MetricsPage() {
                 />
                 <YAxis
                   stroke="#cbd5f5"
-                  tickFormatter={(value) =>
+                  tickFormatter={(value: number) =>
                     `${(Number(value) * 100).toFixed(0)}%`
                   }
                 />
                 <Tooltip
-                  formatter={(value: any) => [
-                    `${(Number(value) * 100).toFixed(1)}%`,
-                    "Accuracy",
-                  ]}
+                  formatter={(value: any) =>
+                    `${(Number(value) * 100).toFixed(1)}%`
+                  }
                 />
                 <Legend />
                 <Line
@@ -341,20 +313,21 @@ export default function MetricsPage() {
               </LineChart>
             </ResponsiveContainer>
           </div>
+        </GlassPanel>
 
-          {/* Severity Distribution */}
-          <div className="glass-panel">
-            <h3 className="mb-3 text-sm font-medium text-slate-100">
-              Распределение инцидентов по severity
-            </h3>
-            <ResponsiveContainer width="100%" height={260}>
+        <GlassPanel>
+          <h2 className="mb-3 text-sm font-medium text-slate-100">
+            Распределение по критичности
+          </h2>
+          <div className="h-64">
+            <ResponsiveContainer width="100%" height="100%">
               <PieChart>
                 <Pie
                   data={severityData}
+                  dataKey="value"
                   cx="50%"
                   cy="50%"
                   outerRadius={80}
-                  dataKey="value"
                   labelLine={false}
                   label={({ name, percent }) =>
                     `${name} ${(percent * 100).toFixed(0)}%`
@@ -367,36 +340,40 @@ export default function MetricsPage() {
                     />
                   ))}
                 </Pie>
-                <Tooltip formatter={(value) => [value, "Count"]} />
+                <Tooltip formatter={(value: any) => `${value} инцидентов`} />
               </PieChart>
             </ResponsiveContainer>
           </div>
-        </div>
+        </GlassPanel>
+      </div>
 
-        {/* Health Status */}
-        <div className="mt-6 glass-panel">
-          <h3 className="mb-3 text-sm font-medium text-slate-100">
-            Состояние ключевых компонентов
-          </h3>
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-            {[
-              { name: "Correlator", status: "Healthy" },
-              { name: "Neo4j", status: "Connected" },
-              { name: "Tetragon", status: "Streaming" },
-              { name: "Remediation", status: "Active" },
-            ].map((item) => (
-              <div
-                key={item.name}
-                className="rounded-xl bg-emerald-500/10 p-4 text-center ring-1 ring-emerald-400/40"
-              >
-                <div className="text-2xl font-bold text-emerald-300">✓</div>
-                <p className="mt-1 text-sm font-medium text-emerald-100">
-                  {item.name}
-                </p>
-                <p className="text-xs text-emerald-200/80">{item.status}</p>
+      {/* Health status */}
+      <div className="mt-5 glass-panel">
+        <h2 className="mb-3 text-sm font-medium text-slate-100">
+          Состояние подсистем
+        </h2>
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          {[
+            { name: "Correlator", status: "Healthy" },
+            { name: "Neo4j", status: "Connected" },
+            { name: "Tetragon", status: "Streaming" },
+            { name: "Remediation", status: "Active" },
+          ].map((item) => (
+            <div
+              key={item.name}
+              className="rounded-xl bg-emerald-500/10 p-4 text-center ring-1 ring-emerald-400/40"
+            >
+              <div className="text-2xl font-bold text-emerald-300">
+                ●
               </div>
-            ))}
-          </div>
+              <p className="mt-1 text-sm font-medium text-emerald-100">
+                {item.name}
+              </p>
+              <p className="text-xs text-emerald-200/80">
+                {item.status}
+              </p>
+            </div>
+          ))}
         </div>
       </div>
     </div>
