@@ -166,18 +166,20 @@ export default function IncidentsPage() {
 
   return (
     <div className="page-fade">
-      <h1 className="text-2xl sm:text-3xl md:text-4xl font-semibold tracking-tight text-slate-50">
-        Инциденты и RCA
-      </h1>
-      <p className="mt-2 text-xs sm:text-sm text-slate-200/80">
-        Живой список инцидентов, результаты автоматического RCA, запуск авто‑ремедиаций
-        и объяснения LLM по графу Neo4j.
-      </p>
+      {/* блок заголовка страницы */}
+      <div className="space-y-2 mb-6">
+        <h1 className="text-2xl sm:text-3xl md:text-4xl font-semibold tracking-tight text-slate-50">
+          Инциденты и RCA
+        </h1>
+        <p className="text-xs sm:text-sm text-slate-200/80">
+          Живой список инцидентов, результаты автоматического RCA, запуск авто‑ремедиаций
+          и объяснения LLM по графу Neo4j.
+        </p>
+      </div>
 
-      <div className="mt-6 grid gap-6 lg:grid-cols-[minmax(0,0.7fr)_minmax(0,1fr)] xl:grid-cols-[minmax(0,0.75fr)_minmax(0,1.25fr)]">
-        {/* Левая колонка — список инцидентов */}
+      <div className="grid gap-6 md:gap-8 lg:grid-cols-[minmax(0,0.7fr)_minmax(0,1fr)] xl:grid-cols-[minmax(0,0.75fr)_minmax(0,1.25fr)]">        {/* Левая колонка — список инцидентов */}
         <GlassPanel className="flex flex-col">
-          <div className="mb-3 flex items-center justify-between gap-3">
+          <div className="mb-4 flex items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-medium text-slate-100">
                 Последние инциденты
@@ -191,9 +193,9 @@ export default function IncidentsPage() {
             </span>
           </div>
 
-          <div className="mt-1 flex-1 space-y-2 overflow-hidden rounded-2xl bg-slate-950/70 p-1.5 ring-1 ring-white/5">
+          <div className="mt-0 flex-1 space-y-2 overflow-hidden rounded-2xl bg-slate-950/70 p-3 md:p-4 ring-1 ring-white/5">
             {incidents.length === 0 ? (
-              <div className="flex h-40 items-center justify-center text-xs text-slate-400">
+              <div className="flex h-40 items-center justify-center px-2 text-xs text-slate-400">
                 Пока нет инцидентов в Neo4j — запусти генерацию или демо‑скрипт.
               </div>
             ) : (
@@ -258,7 +260,7 @@ export default function IncidentsPage() {
         </GlassPanel>
 
         {/* Правая колонка — RCA‑граф и LLM‑объяснение */}
-        <div className="space-y-6">
+        <div className="space-y-6 md:space-y-8">
           <GlassPanel>
             {selectedIncident ? (
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -340,7 +342,7 @@ export default function IncidentsPage() {
           </GlassPanel>
 
           <GlassPanel>
-            <h3 className="mb-2 text-sm font-medium text-slate-100">
+            <h3 className="mb-3 text-sm font-medium text-slate-100">
               Объяснение инцидента (LLM)
             </h3>
             {explanationError && (
@@ -357,7 +359,7 @@ export default function IncidentsPage() {
                 LLM формирует объяснение по каузальному графу RCA...
               </div>
             ) : (
-              <div className="text-xs text-slate-400">
+              <div className="mt-1 text-xs text-slate-400">
                 Нажми «Пояснить RCA (LLM)», чтобы получить текстовое описание
                 корневой причины и сделанных ремедиаций.
               </div>
