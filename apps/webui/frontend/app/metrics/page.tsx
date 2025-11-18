@@ -21,11 +21,11 @@ import {
 import { GlassPanel } from "../../components/GlassPanel";
 
 interface PlatformMetrics {
-  mttrminutes: number;
-  rcaaccuracy: number;
-  autonomousremediations: number;
-  totalincidents: number;
-  activeincidents: number;
+  mttr_minutes: number;
+  rca_accuracy: number;
+  autonomous_remediations: number;
+  total_incidents: number;
+  active_incidents: number;
 }
 
 interface TimeSeriesData {
@@ -67,7 +67,9 @@ export default function MetricsPage() {
     const fetchTimeSeries = async () => {
       try {
         const res = await axios.get("/api/metrics/timeseries");
-        setTimeSeriesData(res.data.series ?? res.data ?? []);
+        // backend может вернуть { series: [...] } или просто массив
+        const data = res.data;
+        setTimeSeriesData(data.series ?? data ?? []);
       } catch (e) {
         console.error("Failed to fetch time series metrics", e);
       }
@@ -104,19 +106,20 @@ export default function MetricsPage() {
       : [
           {
             name: "MTTR",
-            value: metrics.mttrminutes,
+            // защита от undefined
+            value: Number(metrics.mttr_minutes ?? 0),
             target: 15,
             unit: " мин",
           },
           {
             name: "RCA accuracy",
-            value: metrics.rcaaccuracy,
+            value: Number(metrics.rca_accuracy ?? 0),
             target: 0.85,
             unit: "",
           },
           {
             name: "Авто‑ремедиации",
-            value: metrics.autonomousremediations,
+            value: Number(metrics.autonomous_remediations ?? 0),
             target: 1,
             unit: "",
           },
@@ -133,57 +136,58 @@ export default function MetricsPage() {
 
       {/* KPI‑плитки */}
       <div className="mt-4 grid gap-4 md:grid-cols-3">
-        {kpiData.map((kpi) => (
-          <div
-            key={kpi.name}
-            className="glass-tile flex flex-col justify-between"
-          >
-            <div className="flex items-center justify-between">
-              <p className="text-xs font-medium text-slate-200/80">
-                {kpi.name}
+        {kpiData.map((kpi) => {
+          const value = kpi.value ?? 0;
+          const target = kpi.target ?? 1;
+          const ratio = target > 0 ? value / target : 0;
+
+          return (
+            <div
+              key={kpi.name}
+              className="glass-tile flex flex-col justify-between"
+            >
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-medium text-slate-200/80">
+                  {kpi.name}
+                </p>
+                <div
+                  className={`flex h-9 w-9 items-center justify-center rounded-full text-[11px] font-semibold ${
+                    value >= target
+                      ? "bg-emerald-400/20 text-emerald-200"
+                      : "bg-rose-500/20 text-rose-100"
+                  }`}
+                >
+                  {value >= target ? "OK" : "HIGH"}
+                </div>
+              </div>
+
+              <p className="mt-2 text-2xl font-semibold text-slate-50">
+                {kpi.name === "RCA accuracy"
+                  ? `${(value * 100).toFixed(1)}%`
+                  : `${value.toFixed(1)}${kpi.unit}`}
               </p>
-              <div
-                className={`flex h-9 w-9 items-center justify-center rounded-full text-[11px] font-semibold ${
-                  kpi.value >= kpi.target
-                    ? "bg-emerald-400/20 text-emerald-200"
-                    : "bg-rose-500/20 text-rose-100"
-                }`}
-              >
-                {kpi.value >= kpi.target ? "OK" : "HIGH"}
+
+              <div className="mt-3 flex justify-between text-[11px] text-slate-300/80">
+                <span>
+                  Цель: {target}
+                  {kpi.unit}
+                </span>
+                <span>{(ratio * 100).toFixed(0)}% от цели</span>
+              </div>
+
+              <div className="mt-1 h-1.5 w-full rounded-full bg-slate-800/80">
+                <div
+                  className={`h-1.5 rounded-full ${
+                    value >= target ? "bg-emerald-400" : "bg-rose-400"
+                  }`}
+                  style={{
+                    width: `${Math.min(ratio * 100, 100).toFixed(0)}%`,
+                  }}
+                />
               </div>
             </div>
-
-            <p className="mt-2 text-2xl font-semibold text-slate-50">
-              {kpi.name === "RCA accuracy"
-                ? `${(kpi.value * 100).toFixed(1)}%`
-                : `${kpi.value.toFixed(1)}${kpi.unit}`}
-            </p>
-
-            <div className="mt-3 flex justify-between text-[11px] text-slate-300/80">
-              <span>
-                Цель: {kpi.target}
-                {kpi.unit}
-              </span>
-              <span>
-                {(kpi.value / kpi.target * 100).toFixed(0)}% от цели
-              </span>
-            </div>
-
-            <div className="mt-1 h-1.5 w-full rounded-full bg-slate-800/80">
-              <div
-                className={`h-1.5 rounded-full ${
-                  kpi.value >= kpi.target ? "bg-emerald-400" : "bg-rose-400"
-                }`}
-                style={{
-                  width: `${Math.min(
-                    (kpi.value / kpi.target) * 100,
-                    100,
-                  ).toFixed(0)}%`,
-                }}
-              />
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
       {/* Графики */}
@@ -365,15 +369,11 @@ export default function MetricsPage() {
               key={item.name}
               className="rounded-xl bg-emerald-500/10 p-4 text-center ring-1 ring-emerald-400/40"
             >
-              <div className="text-2xl font-bold text-emerald-300">
-                ●
-              </div>
+              <div className="text-2xl font-bold text-emerald-300">●</div>
               <p className="mt-1 text-sm font-medium text-emerald-100">
                 {item.name}
               </p>
-              <p className="text-xs text-emerald-200/80">
-                {item.status}
-              </p>
+              <p className="text-xs text-emerald-200/80">{item.status}</p>
             </div>
           ))}
         </div>
