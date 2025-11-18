@@ -129,31 +129,6 @@ func (s *CorrelationService) Close() {
 }
 
 // =====================================================
-// Инициализация порогов в Neo4j
-// =====================================================
-
-func (s *CorrelationService) InitThresholdConfig() {
-	ctx := context.Background()
-
-	for heuristic, params := range s.heuristics.Heuristics {
-		for key, val := range params {
-			_, _ = neo4j.ExecuteQuery(ctx, s.driver,
-				`MERGE (cfg:ThresholdConfig {heuristic: $heuristic, parameter: $key})
-				 ON CREATE SET cfg.value = $value, cfg.last_updated = datetime()`,
-				map[string]any{
-					"heuristic": heuristic,
-					"key":       key,
-					"value":     val,
-				},
-				neo4j.EagerResultTransformer,
-				neo4j.ExecuteQueryWithDatabase("neo4j"),
-			)
-		}
-	}
-	log.Println("Threshold config initialized in Neo4j")
-}
-
-// =====================================================
 // Ingestion: eBPF event
 // =====================================================
 
@@ -295,70 +270,6 @@ CALL {
 		neo4j.ExecuteQueryWithDatabase("neo4j"),
 	)
 	return err
-}
-
-// =====================================================
-// Kafka consumers
-// =====================================================
-
-func (s *CorrelationService) ConsumeEBPFEvents(brokers []string) {
-	config := sarama.NewConfig()
-	config.Consumer.Return.Errors = true
-	consumer, err := sarama.NewConsumer(brokers, config)
-	if err != nil {
-		log.Printf("Failed to create Kafka consumer for eBPF: %v", err)
-		return
-	}
-	defer consumer.Close()
-
-	partitionConsumer, err := consumer.ConsumePartition("ebpf-events", 0, sarama.OffsetNewest)
-	if err != nil {
-		log.Printf("Failed to consume partition for eBPF: %v", err)
-		return
-	}
-	defer partitionConsumer.Close()
-
-	log.Println("Started consuming eBPF events from Kafka")
-	for msg := range partitionConsumer.Messages() {
-		var event map[string]interface{}
-		if err := json.Unmarshal(msg.Value, &event); err != nil {
-			log.Printf("Failed to unmarshal eBPF event: %v", err)
-			continue
-		}
-		if err := s.IngestEBPFEvent(event); err != nil {
-			log.Printf("Failed to ingest eBPF event from Kafka: %v", err)
-		}
-	}
-}
-
-func (s *CorrelationService) ConsumeOTelSpans(brokers []string) {
-	config := sarama.NewConfig()
-	config.Consumer.Return.Errors = true
-	consumer, err := sarama.NewConsumer(brokers, config)
-	if err != nil {
-		log.Printf("Failed to create Kafka consumer for OTel: %v", err)
-		return
-	}
-	defer consumer.Close()
-
-	partitionConsumer, err := consumer.ConsumePartition("otel-spans", 0, sarama.OffsetNewest)
-	if err != nil {
-		log.Printf("Failed to consume partition for OTel: %v", err)
-		return
-	}
-	defer partitionConsumer.Close()
-
-	log.Println("Started consuming OTel spans from Kafka")
-	for msg := range partitionConsumer.Messages() {
-		var span map[string]interface{}
-		if err := json.Unmarshal(msg.Value, &span); err != nil {
-			log.Printf("Failed to unmarshal OTel span: %v", err)
-			continue
-		}
-		if err := s.IngestOTelSpan(span); err != nil {
-			log.Printf("Failed to ingest OTel span from Kafka: %v", err)
-		}
-	}
 }
 
 // =====================================================
@@ -572,7 +483,7 @@ RETURN rca.id AS id
 }
 
 // =====================================================
-// ML Anomaly Detection
+// Background: ML Anomaly Detection
 // =====================================================
 
 func (s *CorrelationService) DetectMLAnomalies() {
@@ -592,7 +503,7 @@ func (s *CorrelationService) DetectMLAnomalies() {
 		neo4j.ExecuteQueryWithDatabase("neo4j"),
 	)
 	if err != nil {
-		log.Printf("Failed to fetch service metrics for ML: %v", err)
+		log.Printf("Failed to fetch service metrics: %v", err)
 		return
 	}
 
@@ -657,8 +568,28 @@ func (s *CorrelationService) createMLAnomalyIncident(serviceName string, confide
 }
 
 // =====================================================
-// Threshold Adaptation
+// Background: Adaptive Thresholds
 // =====================================================
+
+func (s *CorrelationService) initThresholdConfig() {
+	ctx := context.Background()
+
+	for heuristic, params := range s.heuristics.Heuristics {
+		for key, val := range params {
+			_, _ = neo4j.ExecuteQuery(ctx, s.driver,
+				`MERGE (cfg:ThresholdConfig {heuristic: $heuristic, parameter: $key})
+				 ON CREATE SET cfg.value = $value, cfg.last_updated = datetime()`,
+				map[string]any{
+					"heuristic": heuristic,
+					"key":       key,
+					"value":     val,
+				},
+				neo4j.EagerResultTransformer,
+				neo4j.ExecuteQueryWithDatabase("neo4j"),
+			)
+		}
+	}
+}
 
 func (s *CorrelationService) AdaptThresholds() {
 	ctx := context.Background()
@@ -691,7 +622,7 @@ func (s *CorrelationService) AdaptThresholds() {
 }
 
 // =====================================================
-// REST API: /api/incidents
+// REST API
 // =====================================================
 
 func (s *CorrelationService) GetIncidents(limit int) ([]Incident, error) {
@@ -702,12 +633,12 @@ func (s *CorrelationService) GetIncidents(limit int) ([]Incident, error) {
 		s.driver,
 		`
 MATCH (rca:RCAFinding)
-RETURN rca.id as id,
-       rca.type as type,
+RETURN rca.id as id, 
+       rca.type as type, 
        rca.confidence as confidence,
-       rca.timestamp as timestamp,
+       rca.timestamp as timestamp, 
        rca.description as description,
-       rca.severity as severity,
+       rca.severity as severity, 
        rca.status as status
 ORDER BY rca.timestamp DESC
 LIMIT $limit
@@ -751,10 +682,6 @@ LIMIT $limit
 	return incidents, nil
 }
 
-// =====================================================
-// REST API: /api/incidents/{id}
-// =====================================================
-
 func (s *CorrelationService) GetRCA(incidentID string) (map[string]interface{}, error) {
 	ctx := context.Background()
 
@@ -766,15 +693,15 @@ MATCH (rca:RCAFinding {id: $id})
 OPTIONAL MATCH path = (rca)-[rels*1..3]->(node)
 WITH rca,
      [n IN nodes(path) | {
-       id: elementId(n),
-       labels: labels(n),
+       id: elementId(n), 
+       labels: labels(n), 
        properties: properties(n)
      }] as nodes,
      [r IN rels(path) | {
-       id: elementId(r),
-       type: type(r),
-       start: elementId(startNode(r)),
-       end: elementId(endNode(r)),
+       id: elementId(r), 
+       type: type(r), 
+       start: elementId(startNode(r)), 
+       end: elementId(endNode(r)), 
        properties: properties(r)
      }] as relationships
 RETURN rca, nodes, relationships
@@ -803,10 +730,6 @@ RETURN rca, nodes, relationships
 	}, nil
 }
 
-// =====================================================
-// REST API: /v1/correlations
-// =====================================================
-
 func (s *CorrelationService) GetCorrelations(limit int) ([]Correlation, error) {
 	ctx := context.Background()
 
@@ -815,8 +738,8 @@ func (s *CorrelationService) GetCorrelations(limit int) ([]Correlation, error) {
 		s.driver,
 		`
 MATCH (e:EBPFEvent)-[r:CORRELATES_WITH]->(span:OTelSpan)
-RETURN elementId(r) AS id,
-       e.id AS ebpf_event,
+RETURN elementId(r) AS id, 
+       e.id AS ebpf_event, 
        span.span_id AS otel_span,
        r.confidence AS confidence,
        r.timestamp AS timestamp
@@ -859,6 +782,70 @@ LIMIT $limit
 }
 
 // =====================================================
+// Kafka consumers
+// =====================================================
+
+func (s *CorrelationService) ConsumeEBPFEvents(brokers []string) {
+	config := sarama.NewConfig()
+	config.Consumer.Return.Errors = true
+	consumer, err := sarama.NewConsumer(brokers, config)
+	if err != nil {
+		log.Printf("Failed to create Kafka consumer for eBPF: %v", err)
+		return
+	}
+	defer consumer.Close()
+
+	partitionConsumer, err := consumer.ConsumePartition("ebpf-events", 0, sarama.OffsetNewest)
+	if err != nil {
+		log.Printf("Failed to consume partition for eBPF: %v", err)
+		return
+	}
+	defer partitionConsumer.Close()
+
+	log.Println("Started consuming eBPF events from Kafka")
+	for msg := range partitionConsumer.Messages() {
+		var event map[string]interface{}
+		if err := json.Unmarshal(msg.Value, &event); err != nil {
+			log.Printf("Failed to unmarshal eBPF event: %v", err)
+			continue
+		}
+		if err := s.IngestEBPFEvent(event); err != nil {
+			log.Printf("Failed to ingest eBPF event from Kafka: %v", err)
+		}
+	}
+}
+
+func (s *CorrelationService) ConsumeOTelSpans(brokers []string) {
+	config := sarama.NewConfig()
+	config.Consumer.Return.Errors = true
+	consumer, err := sarama.NewConsumer(brokers, config)
+	if err != nil {
+		log.Printf("Failed to create Kafka consumer for OTel: %v", err)
+		return
+	}
+	defer consumer.Close()
+
+	partitionConsumer, err := consumer.ConsumePartition("otel-spans", 0, sarama.OffsetNewest)
+	if err != nil {
+		log.Printf("Failed to consume partition for OTel: %v", err)
+		return
+	}
+	defer partitionConsumer.Close()
+
+	log.Println("Started consuming OTel spans from Kafka")
+	for msg := range partitionConsumer.Messages() {
+		var span map[string]interface{}
+		if err := json.Unmarshal(msg.Value, &span); err != nil {
+			log.Printf("Failed to unmarshal OTel span: %v", err)
+			continue
+		}
+		if err := s.IngestOTelSpan(span); err != nil {
+			log.Printf("Failed to ingest OTel span from Kafka: %v", err)
+		}
+	}
+}
+
+// =====================================================
 // HTTP handlers
 // =====================================================
 
@@ -876,10 +863,9 @@ func main() {
 	}
 	defer service.Close()
 
-	// Инициализация порогов в Neo4j
-	service.InitThresholdConfig()
+	service.initThresholdConfig()
 
-	// Kafka consumers (если включено)
+	// Kafka consumers
 	if enableKafka {
 		go service.ConsumeEBPFEvents(strings.Split(kafkaBrokers, ","))
 		go service.ConsumeOTelSpans(strings.Split(kafkaBrokers, ","))
@@ -919,59 +905,50 @@ func main() {
 		}
 	}()
 
-	// --- Health ---
+	// HTTP handlers
 	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("OK"))
 	})
 
-	// --- POST /v1/ebpf-event ---
 	http.HandleFunc("/v1/ebpf-event", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-
 		var payload map[string]interface{}
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			http.Error(w, "invalid JSON", http.StatusBadRequest)
 			return
 		}
-
 		if err := service.IngestEBPFEvent(payload); err != nil {
 			log.Printf("failed to ingest eBPF event: %v", err)
 			http.Error(w, "failed to ingest eBPF event", http.StatusInternalServerError)
 			return
 		}
-
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "received"})
 	})
 
-	// --- POST /v1/otel-span ---
 	http.HandleFunc("/v1/otel-span", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-
 		var payload map[string]interface{}
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			http.Error(w, "invalid JSON", http.StatusBadRequest)
 			return
 		}
-
 		if err := service.IngestOTelSpan(payload); err != nil {
 			log.Printf("failed to ingest OTel span: %v", err)
 			http.Error(w, "failed to ingest OTel span", http.StatusInternalServerError)
 			return
 		}
-
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "received"})
 	})
 
-	// --- GET /v1/correlations ---
 	http.HandleFunc("/v1/correlations", func(w http.ResponseWriter, r *http.Request) {
 		limit := 50
 		if l := r.URL.Query().Get("limit"); l != "" {
@@ -993,7 +970,6 @@ func main() {
 		})
 	})
 
-	// --- GET /api/incidents ---
 	http.HandleFunc("/api/incidents", func(w http.ResponseWriter, r *http.Request) {
 		limit := 50
 		if l := r.URL.Query().Get("limit"); l != "" {
@@ -1015,7 +991,6 @@ func main() {
 		})
 	})
 
-	// --- GET /api/incidents/{id} ---
 	http.HandleFunc("/api/incidents/", func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimPrefix(r.URL.Path, "/api/incidents/")
 		if id == "" {
