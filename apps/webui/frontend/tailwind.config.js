@@ -1,17 +1,45 @@
-// apps/webui/frontend/tailwind.config.js
-/** @type {import('tailwindcss').Config} */
-module.exports = {
+// apps/webui/frontend/tailwind.config.ts
+import type { Config } from "tailwindcss";
+
+const config: Config = {
   content: [
-    "./app/**/*.{js,ts,jsx,tsx,mdx}",
+    "./pages/**/*.{js,ts,jsx,tsx,mdx}",
     "./components/**/*.{js,ts,jsx,tsx,mdx}",
+    "./app/**/*.{js,ts,jsx,tsx,mdx}",
   ],
   theme: {
     extend: {
       colors: {
-        "glass-border": "rgba(255,255,255,0.10)",
-        "glass-bg": "rgba(15,23,42,0.85)",
+        border: "hsl(var(--border))",
+        input: "hsl(var(--input))",
+        ring: "hsl(var(--ring))",
+        background: "hsl(var(--background))",
+        foreground: "hsl(var(--foreground))",
+      },
+      backdropBlur: {
+        xs: "2px",
+      },
+      backdropSaturate: {
+        150: "1.5",
+      },
+      fontFamily: {
+        sans: [
+          "-apple-system",
+          "BlinkMacSystemFont",
+          "SF Pro Display",
+          "Segoe UI",
+          "Roboto",
+          "Helvetica Neue",
+          "Arial",
+          "sans-serif",
+        ],
+      },
+      animation: {
+        "pulse-glow": "pulse-glow 2.5s ease-in-out infinite",
       },
     },
   },
   plugins: [],
 };
+
+export default config;

@@ -15,7 +15,7 @@ const navItems: NavItem[] = [
   { href: "/", label: "Обзор" },
   { href: "/aiops/incidents", label: "Инциденты" },
   { href: "/metrics", label: "Метрики" },
-  { href: "/devinfra", label: "DevInfra‑чат" },
+  { href: "/devinfra", label: "DevInfra" },
   { href: "http://localhost:3001", label: "Neo4j", external: true },
   { href: "http://localhost:8008", label: "Refact", external: true },
 ];
@@ -32,21 +32,25 @@ export const GlassNavbar: React.FC = () => {
   );
 
   return (
-    <header className="mb-4">
-      <nav className="flex items-center justify-between gap-4 rounded-2xl border border-white/15 bg-white/10 bg-clip-padding px-4 py-2.5 shadow-lg shadow-slate-900/60 backdrop-blur-xl">
+    <header className="mb-6">
+      <nav className="glass-nav">
+        {/* Лого */}
         <div className="flex items-center gap-3">
-          <div className="h-8 w-8 rounded-2xl bg-[conic-gradient(from_180deg,_#22d3ee,_#38bdf8,_#a855f7,_#22c55e,_#22d3ee)] shadow-[0_0_32px_rgba(59,130,246,0.6)] animate-pulse" />
+          <div className="relative h-9 w-9">
+            <div className="absolute inset-0 rounded-2xl bg-gradient-to-br from-cyan-400 via-blue-500 to-violet-500 shadow-lg shadow-cyan-500/40 pulse-glow" />
+          </div>
           <div className="flex flex-col">
-            <span className="text-[13px] font-semibold tracking-[0.18em] uppercase text-slate-50">
+            <span className="text-sm font-semibold tracking-wide text-slate-50">
               AIOps Platform
             </span>
-            <span className="text-[11px] text-slate-300/80">
-              Observability • RCA • Remediation • AI
+            <span className="text-[10px] font-medium text-slate-400">
+              Observability • RCA • AI
             </span>
           </div>
         </div>
 
-        <div className="flex items-center gap-1 text-[13px]">
+        {/* Линки */}
+        <div className="flex items-center gap-1">
           {navItems.map((item) =>
             item.external ? (
               <a
@@ -54,7 +58,7 @@ export const GlassNavbar: React.FC = () => {
                 href={item.href}
                 target="_blank"
                 rel="noreferrer"
-                className="relative rounded-full px-3 py-1.5 text-slate-100/80 transition-colors hover:bg-white/15 hover:text-white"
+                className="relative rounded-full px-4 py-2 text-sm font-medium text-slate-300 transition-all hover:bg-white/10 hover:text-slate-50"
               >
                 {item.label}
               </a>
@@ -64,8 +68,8 @@ export const GlassNavbar: React.FC = () => {
                 href={item.href}
                 className={
                   isActive(item.href)
-                    ? "relative rounded-full bg-white/25 px-3 py-1.5 text-slate-950 shadow-sm shadow-cyan-400/40"
-                    : "relative rounded-full px-3 py-1.5 text-slate-100/80 transition-colors hover:bg-white/10 hover:text-white"
+                    ? "relative rounded-full bg-gradient-to-br from-cyan-400/20 to-blue-500/20 px-4 py-2 text-sm font-semibold text-cyan-300 shadow-lg shadow-cyan-500/20 backdrop-blur-xl"
+                    : "relative rounded-full px-4 py-2 text-sm font-medium text-slate-300 transition-all hover:bg-white/10 hover:text-slate-50"
                 }
               >
                 {item.label}

@@ -1,3 +1,4 @@
+// apps/webui/frontend/components/GlassPanel.tsx
 import { ReactNode } from "react";
 
 type Props = {
@@ -6,11 +7,5 @@ type Props = {
 };
 
 export function GlassPanel({ className = "", children }: Props) {
-  return (
-    <div
-      className={`glass-panel ${className}`.trim()}
-    >
-      {children}
-    </div>
-  );
+  return <div className={`glass-panel ${className}`.trim()}>{children}</div>;
 }
