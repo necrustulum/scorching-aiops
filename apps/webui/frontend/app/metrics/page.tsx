@@ -160,7 +160,10 @@ export default function MetricsPage() {
             </p>
 
             <div className="mt-3 flex justify-between text-[11px] text-slate-300/80">
-              <span>Цель: {kpi.target}{kpi.unit}</span>
+              <span>
+                Цель: {kpi.target}
+                {kpi.unit}
+              </span>
               <span>
                 {(kpi.value / kpi.target * 100).toFixed(0)}% от цели
               </span>

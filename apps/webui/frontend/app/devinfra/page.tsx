@@ -139,8 +139,7 @@ export default function DevInfraChatPage() {
             </h2>
             {planResult ? (
               <pre className="max-h-60 overflow-auto whitespace-pre-wrap text-[11px] leading-relaxed text-slate-100/95">
-                {planResult.plan ??
-                  JSON.stringify(planResult, null, 2)}
+                {planResult.plan ?? JSON.stringify(planResult, null, 2)}
               </pre>
             ) : (
               <p className="text-xs text-slate-400">
@@ -155,8 +154,7 @@ export default function DevInfraChatPage() {
             </h2>
             {applyResult ? (
               <pre className="max-h-52 overflow-auto whitespace-pre-wrap text-[11px] leading-relaxed text-slate-100/95">
-                {applyResult.summary ??
-                  JSON.stringify(applyResult, null, 2)}
+                {applyResult.summary ?? JSON.stringify(applyResult, null, 2)}
               </pre>
             ) : (
               <p className="text-xs text-slate-400">
