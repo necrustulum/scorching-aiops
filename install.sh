@@ -316,23 +316,22 @@ install_kafka() {
   # Если оператор уже есть — выходим
   if kubectl get deployment -n kafka strimzi-cluster-operator >/dev/null 2>&1; then
     log_info "Strimzi Kafka Operator уже установлен — пропускаем."
-    return 0
-  fi
-
-  # 1) Применяем локальный манифест Strimzi, без доступа к интернету
-  if [ -f "apps/kafka/strimzi-kafka-operator.yaml" ]; then
-    log_info "Применение локального манифеста Strimzi из apps/kafka/strimzi-kafka-operator.yaml..."
-    kubectl apply -f apps/kafka/strimzi-kafka-operator.yaml -n kafka
   else
-    log_error "apps/kafka/strimzi-kafka-operator.yaml не найден. Скачай его заранее (curl -L ... > apps/kafka/strimzi-kafka-operator.yaml)."
-    exit 1
+    # Применяем локальный манифест Strimzi (скачанный заранее)
+    if [ -f "apps/kafka/strimzi-kafka-operator.yaml" ]; then
+      log_info "Применение локального манифеста Strimzi из apps/kafka/strimzi-kafka-operator.yaml..."
+      kubectl apply -f apps/kafka/strimzi-kafka-operator.yaml -n kafka
+    else
+      log_error "apps/kafka/strimzi-kafka-operator.yaml не найден. Скачай его: curl -L \"https://strimzi.io/install/latest?namespace=kafka\" -o apps/kafka/strimzi-kafka-operator.yaml"
+      exit 1
+    fi
+
+    log_info "Ожидание готовности Strimzi Cluster Operator..."
+    kubectl wait --for=condition=Ready pod -n kafka -l name=strimzi-cluster-operator --timeout=300s \
+      || log_warn "Strimzi Operator не успел перейти в Ready"
   fi
 
-  log_info "Ожидание готовности Strimzi Cluster Operator..."
-  kubectl wait --for=condition=Ready pod -n kafka -l name=strimzi-cluster-operator --timeout=300s \
-    || log_warn "Strimzi Operator не успел перейти в Ready"
-
-  # 2) Создаём Kafka‑кластер (CR Kafka)
+  # Kafka‑кластер (CR Kafka) в режиме KRaft, версия 4.1.0
   log_info "Создание Kafka-кластера (1 broker, ephemeral storage)..."
   kubectl apply -n kafka -f - <<'EOF'
 apiVersion: kafka.strimzi.io/v1beta2
@@ -343,6 +342,8 @@ metadata:
 spec:
   kafka:
     version: 4.1.0
+    # replicas / storage в новых версиях Strimzi считаются deprecated,
+    # но для dev/kind это допустимо — основная конфигурация в KafkaNodePool.
     replicas: 1
     listeners:
       - name: plain
@@ -355,10 +356,12 @@ spec:
       transaction.state.log.min.isr: 1
       default.replication.factor: 1
       min.insync.replicas: 1
-      inter.broker.protocol.version: "3.9"
+      inter.broker.protocol.version: "4.1"
     storage:
       type: ephemeral
   zookeeper:
+    # Zookeeper‑секция сейчас deprecated и фактически игнорируется,
+    # но оставлена для совместимости схемы CR.
     replicas: 1
     storage:
       type: ephemeral
@@ -367,11 +370,30 @@ spec:
     userOperator: {}
 EOF
 
-  log_info "Ожидание готовности Kafka-кластера..."
-  kubectl wait --for=condition=Ready kafka/kafka -n kafka --timeout=600s \
-    || log_warn "Kafka-кластер не успел перейти в Ready"
+  # KafkaNodePool обязателен в современных версиях Strimzi
+  log_info "Создание KafkaNodePool для кластера kafka..."
+  kubectl apply -n kafka -f - <<'EOF'
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaNodePool
+metadata:
+  name: kafka-pool
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+spec:
+  replicas: 1
+  roles:
+    - controller
+    - broker
+  storage:
+    type: ephemeral
+EOF
 
-  # 3) Топики для eBPF и OTel
+  log_info "Ожидание готовности Kafka-кластера..."
+  kubectl wait --for=condition=Ready kafka/kafka -n kafka --timeout=600s || \
+    log_warn "Kafka-кластер не успел перейти в Ready"
+
+  # Топики для eBPF и OTel
   log_info "Создание Kafka-топиков ebpf-events и otel-spans..."
   kubectl apply -n kafka -f - <<'EOF'
 apiVersion: kafka.strimzi.io/v1beta2
@@ -397,7 +419,7 @@ spec:
   replicas: 1
 EOF
 
-  log_success "Strimzi Kafka установлен и топики созданы."
+  log_success "Strimzi Kafka установлен, KafkaNodePool создан и топики готовы."
 }
 
 install_argocd() {
