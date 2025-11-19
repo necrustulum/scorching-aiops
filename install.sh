@@ -147,7 +147,7 @@ build_services() {
   docker build -t ghcr.io/your-org/remediation-controller:latest .
   cd ../..
 
-  # ML anomaly detector (NEW)
+  # ML anomaly detector
   log_info "Сборка ML anomaly detector..."
   cd services/ml-anomaly-detector
   docker build -t ghcr.io/your-org/ml-anomaly-detector:latest .
@@ -239,7 +239,32 @@ EOF
   log_success "Конфигурация сохранена в platform-config.yaml."
 }
 
+check_prod_cluster() {
+  log_info "Проверка существующего Kubernetes‑кластера (prod‑режим)..."
+
+  if ! kubectl cluster-info >/dev/null 2>&1; then
+    log_error "kubectl cluster-info не доступен. Убедись, что kubeconfig настроен и кластер доступен."
+    exit 1
+  fi
+
+  if ! kubectl get nodes >/dev/null 2>&1; then
+    log_error "Не удалось получить список нод. Проверь права доступа (RBAC)."
+    exit 1
+  fi
+
+  if ! kubectl get storageclass >/dev/null 2>&1; then
+    log_warn "StorageClass не найден. Прод-режим без персистентного хранилища не имеет смысла."
+  fi
+
+  log_success "Проверка prod‑кластера пройдена."
+}
+
 create_cluster() {
+  if [ "$MODE" = "prod" ]; then
+    log_info "Режим prod: создание kind‑кластера пропущено (используется существующий кластер)."
+    return 0
+  fi
+
   log_info "Создание Kubernetes‑кластера kind \"${CLUSTER_NAME}\"..."
 
   if kind get clusters 2>/dev/null | grep -q "^${CLUSTER_NAME}\$"; then
@@ -518,6 +543,11 @@ install_opentelemetry_operator() {
 }
 
 load_images_to_kind() {
+  if [ "$MODE" = "prod" ]; then
+    log_info "Режим prod: загрузка образов в kind пропущена (ожидаются образы в registry)."
+    return 0
+  fi
+
   log_info "Загрузка Docker‑образов в kind‑кластер \"${CLUSTER_NAME}\"..."
 
   local images=(
@@ -542,37 +572,59 @@ load_images_to_kind() {
 bootstrap_platform() {
   log_info "Применение платформенных манифестов..."
 
-  # AppProject
+  # Prod stateful‑сервисы (Kafka/Neo4j/ClickHouse с PVC)
+  if [ "$MODE" = "prod" ]; then
+    if [ -f "k8s/prod/kafka.yaml" ]; then
+      kubectl apply -f k8s/prod/kafka.yaml
+      log_success "k8s/prod/kafka.yaml (prod Kafka) применён."
+    fi
+    if [ -f "k8s/prod/neo4j.yaml" ]; then
+      kubectl apply -f k8s/prod/neo4j.yaml
+      log_success "k8s/prod/neo4j.yaml (prod Neo4j) применён."
+    fi
+    if [ -f "k8s/prod/clickhouse.yaml" ]; then
+      kubectl apply -f k8s/prod/clickhouse.yaml
+      log_success "k8s/prod/clickhouse.yaml (prod ClickHouse) применён."
+    fi
+  fi
+
+  # AppProject (общий или prod-специфичный)
   if [ -f "platform-project.yaml" ]; then
     kubectl apply -f platform-project.yaml
     log_success "platform-project.yaml применён."
   fi
 
-  # Основной ApplicationSet
-  if [ -f "platform.yaml" ]; then
-    kubectl apply -f platform.yaml || true
-    log_success "platform.yaml применён."
+  # ApplicationSet / App-of-apps
+  if [ "$MODE" = "prod" ]; then
+    if [ -f "platform-prod.yaml" ]; then
+      kubectl apply -f platform-prod.yaml
+      log_success "platform-prod.yaml (ApplicationSet prod) применён."
+    else
+      log_warn "platform-prod.yaml не найден — prod-приложения через Argo CD не будут созданы."
+    fi
+  else
+    if [ -f "platform.yaml" ]; then
+      kubectl apply -f platform.yaml || true
+      log_success "platform.yaml (demo) применён."
+    fi
   fi
 
-  # Секреты
+  # Секреты и прочий glue
   if [ -f "platform-secrets.yaml" ]; then
     kubectl apply -f platform-secrets.yaml
     log_success "platform-secrets.yaml применён."
   fi
 
-  # ConfigMap для correlator (Kafka/ML/heuristics)
   if [ -f "platform-aiops-correlator/configmap.yaml" ]; then
     kubectl apply -f platform-aiops-correlator/configmap.yaml
     log_success "ConfigMap для correlator применён."
   fi
 
-  # HPA для всех компонентов (твой общий hpa.yaml)
   if [ -f "platform-aiops-correlator/hpa.yaml" ]; then
     kubectl apply -f platform-aiops-correlator/hpa.yaml
     log_success "HPA применён для всех компонентов."
   fi
 
-  # Дополнительные манифесты (если есть)
   for manifest in platform-devinfra-policies.yaml platform-roles.yaml platform-metrics.yaml; do
     if [ -f "$manifest" ]; then
       kubectl apply -f "$manifest"
@@ -622,9 +674,17 @@ run_install() {
   check_prerequisites
   install_tools
   configure_platform
-  create_cluster
-  build_services
-  load_images_to_kind
+
+  if [ "$MODE" = "demo" ]; then
+    create_cluster
+    build_services
+    load_images_to_kind
+  else
+    log_info "Режим prod: используем существующий кластер, без kind и kind load."
+    check_prod_cluster
+    build_services   # при желании можно вынести в CI и отключить здесь
+  fi
+
   install_metrics_server
   install_kafka
   install_argocd

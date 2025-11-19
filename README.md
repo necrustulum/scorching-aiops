@@ -1,175 +1,193 @@
 <a name="readme-top"></a>
 
 <div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://docs.refact.ai/_astro/logo-dark.CCzD55EA.svg">
-    <source media="(prefers-color-scheme: light)" srcset="https://docs.refact.ai/_astro/logo-light.CblxRz3x.svg">
-    <!-- Fallback if neither preference is set -->
-    <img alt="Refact.ai logo" src="https://docs.refact.ai/_astro/logo-dark.CCzD55EA.svg" width="200">
-  </picture>
-  <h1 align="center">Refact - Open Sourced AI Software Development Agent</h1>
+  <!-- Локальный favicon из фронтенда (Next.js) -->
+  <img src="apps/webui/frontend/public/favicon.ico" alt="AIOps favicon" width="96">
+  <h1 align="center">Refact AIOps Platform</h1>
+  <p align="center">
+    Autonomous incident response platform on top of Refact Agent, eBPF, OpenTelemetry, Neo4j and GitOps.
+  </p>
 </div>
 
-<div align="center">
-  <a href="https://github.com/smallcloudai/refact/stargazers"><img src="https://img.shields.io/github/stars/smallcloudai/refact?style=for-the-badge&color=blue" alt="Stargazers"></a>
-  <a href="https://discord.gg/Kts7CYg99R"><img src="https://img.shields.io/badge/Discord-Join%20Us-purple?logo=discord&logoColor=white&style=for-the-badge" alt="Join our Discord community"></a>
-  <a href="https://docs.refact.ai"><img src="https://img.shields.io/badge/documentation-blue?logo=googledocs&logoColor=FFE165&style=for-the-badge" alt="Check out the documentation"></a>
-  
-</div>
+---
 
+## Overview
 
+Refact AIOps Platform is an experimental, self‑hosted AIOps stack built around Refact Agent, designed to demonstrate autonomous incident detection, root cause analysis (RCA) and remediation in a Kubernetes environment.  
+It correlates low‑level eBPF signals with OpenTelemetry traces and service metrics, stores them in Neo4j, and drives automatic or semi‑automatic remediation workflows through Kubernetes and Argo Rollouts.   
 
-Refact.ai is the #1 open-source AI Agent in SWE-bench verified that handles engineering tasks end-to-end. It deeply understands your codebases and integrates with your tools, databases, and browsers to automate complex, multi-step tasks.
+The repository is optimized for local development on Linux or WSL2, using kind, Strimzi Kafka Operator, and a Next.js + FastAPI web UI.   
 
+---
 
-## 🚀 Seamless Integration with Your Workflow  
+## Core Features
 
-Refact Agent works effortlessly with the tools and databases you already use:  
+- Distributed ingestion via Kafka: eBPF events and OpenTelemetry spans are ingested through Kafka topics `ebpf-events` and `otel-spans` for scalable processing.   
+- Graph‑based RCA in Neo4j: eBPF and OTel data are correlated into a causal graph stored in Neo4j, with RCA findings modeled as nodes and relationships.   
+- ML‑based anomaly detection: a Python microservice (FastAPI + scikit‑learn) runs Isolation Forest on service metrics and creates high‑confidence anomaly incidents.   
+- Autonomous remediation: a Go remediation controller executes playbooks (including Argo Rollouts canary updates) and can open GitLab issues as ITSM integration.   
+- GitOps bootstrap: Argo CD with ApplicationSet is used to bootstrap namespaces, observability, AIOps services and policies from this Git repository.   
+- Full observability stack: OpenTelemetry Collector, ClickHouse, Prometheus and Grafana provide metrics, logs and traces for the platform itself.   
+- Web UI: Next.js frontend + FastAPI backend expose incidents, RCA graphs and platform metrics, using the same favicon and visual identity across services.   
+- MCP / Refact integration: a Refact MCP server exposes AIOps tools (get incidents, inspect RCA, trigger remediation) to AI agents.   
 
+---
 
-- **📁 Version Control:** GitHub, GitLab  
-- **🗄️ Databases:** PostgreSQL, MySQL  
-- **🛠️ Debugging:** Pdb  
-- **🐳 Containerization:** Docker  
+## Architecture
 
-### ⚡ Why Choose Refact Agent?  
+At a high level, the platform consists of the following building blocks:   
 
-- ✅ **Deploy On-Premise:** For maximum security, choose our self-hosted AI Agent version and run it on your own infrastructure.
-- 🧠 **Access State-of-the-Art Models:** Use Claude 4, GPT-4o, or GPT-4o mini with AI Agent or for chat queries.
-- 🔑 **Bring Your Own Key (BYOK):** Connect your API key and use any LLM: Gemini, Grok, OpenAI, Deepseek, and others.
-- 💬 **Integrated IDE Chat:** Integrate with GitHub, PostgreSQL, Docker, and more. Refact.ai Agent accesses your resources and handles related operations autonomously, mimicking your workflow.
-- ⚡ **Free, Unlimited, Context-Aware Auto-Completion:** Code faster with smart AI suggestions.  
-- 🛠️ **Supports 25+ Programming Languages:** Python, JavaScript, Java, Rust, TypeScript, PHP, C++, C#, Go, and many more!  
+- GitOps: Argo CD + ApplicationSet manage deployment of all namespaces and services.  
+- Ingestion: Strimzi Kafka Operator, Kafka cluster in KRaft mode, topics `ebpf-events` and `otel-spans`.  
+- Telemetry and storage: OpenTelemetry Collector, ClickHouse for time‑series, Prometheus + node‑level metrics.  
+- RCA engine: `aiops-correlator` (Go) reads from Neo4j, ingests eBPF/OTel via HTTP and Kafka, runs heuristic RCA and ML anomaly integration.  
+- Observability UI: Grafana dashboards for platform metrics.  
+- AIOps Web UI: `apps/webui` (Next.js frontend + FastAPI backend) for incidents, metrics and RCA graph views.  
+- Remediation: `remediation-controller` (Go) for playbooks, HPA‑aware scaling and Argo Rollouts integration.  
+- Agent integration: `mcp-aiops-server` exposing AIOps tools to Refact Agent via MCP.  
 
-### 🎉  Hear from our Community
+---
 
-Our Ambassadors shared remarkable stories of how they transform weeks of coding into minutes with Refact.ai Agent!
+## Repository Layout
 
-1️. How Refact.ai built 99.9% of an IoT cloud app [Read](https://www.linkedin.com/posts/refactai_refactai-agent-activity-7308103386451578881-FO23/)
+The repository is structured to separate core services, apps and deployment manifests:   
 
-2️. How AI-coded prototypes help UX teams deliver real value [Read](https://medium.com/@siarheimardovich/how-ai-coded-prototypes-help-ux-teams-deliver-real-value-b51eb2ea5167)
-
-3️. 80 hours of building from scratch — instead done in 30 minutes [Read more](https://www.linkedin.com/posts/refactai_refactai-users-stories-activity-7310996174864289793-692-/)
-
-4️. 3 weeks of waiting for a functional GUI? Built in just 14 minutes [Read more](https://www.linkedin.com/posts/refactai_refactai-users-stories-activity-7310996174864289793-692-/)
-
-5. Built an automated SEO Content Generator in 60 minutes with Refact.ai [Read more](https://refact.ai/blog/2025/automated-seo-content-generator-in-60-minutes/)
-
-
-
-📜 [View Full List of Supported Models](https://docs.refact.ai/supported-models/) 
-
-> 📢  **Using AI for work? Let’s bring it to your company!** 
-> 
-> [Fill out this form](https://refact.ai/contact/?utm_source=github&utm_medium=readme&utm_campaign=enterprise) — Our AI Agent will be tailored to your company’s data, learning from feedback, and helping organize knowledge for **better collaboration** with your team.
-
-
-## 📚 Table of Contents
-
-- 🚀 [Core Features and Functionality](#-core-features-and-functionality)
-- 🤖 [Which Tasks Can Refact Help You With?](#-which-tasks-can-refact-help-you-with)
-- ⚙️ [QuickStart](#%EF%B8%8F-quickstart)
-- 🐳 [Running Refact Self-Hosted in a Docker Container](#-running-refact-self-hosted-in-a-docker-container)
-- 🔌 [Getting Started with Plugins](#-getting-started-with-plugins)
-- 📖 [Documentation](#-documentation)
-- 🥇 [Contribution](#-contribution)
-- 🎉 [Join the Community](#-join-the-community)
-
-## 🚀 Core Features and Functionality
-
- ✅ **Unlimited accurate auto-completion** with context awareness – Powered by Qwen2.5-Coder-1.5B, utilizing Retrieval-Augmented Generation (RAG).  
-
-![auto-completion](https://lh7-rt.googleusercontent.com/docsz/AD_4nXfClhl11Ul0YQjDTZJvrfhsj3bqK_VIz6bFfbTRc62dsMOz4LK4u72i9-gLTQDIgm0yChmFe57hvUxSoI2fQ5DSntna7_Ch0qbGx5zcB-othfwKnoYkbt3M3YgGFlrqFszuDEBhUw?key=zllGjEBckkx13bRZ6JIqX6qr)
-
- ✅ **Integrated in-IDE Chat** – AI deeply understands your code and provides relevant, intelligent answers.  
-
- ✅ **Integrated with Tools** – Works with GitHub, GitLab, PostgreSQL, MySQL, Pdb, Docker, and shell commands.  
-
-![integrations](https://lh7-rt.googleusercontent.com/docsz/AD_4nXc4DWYXF73AgPWAaFFGLTqEprWwA0im8R_A1QMo4QW4pTnSi1MCoP9L8udMZb5FPyN-CdgefaxJFGpX2ndn5nkjGBF2b_hZBNHogM7IM6SPvUIvUd9iE1lYIq7q-TB2qKzSGLk00A?key=zllGjEBckkx13bRZ6JIqX6qr)
-
- ✅ **State-of-the-Art Models** – Use Claude 4, GPT-4o, or GPT-4o mini with AI Agent or for chat queries.
-
- ✅ **Bring Your Own Key (BYOK)** – Use your own API keys for external LLMs.  
-
-![BYOK](https://lh7-rt.googleusercontent.com/docsz/AD_4nXe1UDsuaER6WMxAnKEwz15T3OPslkpSo2vNGMGaNoEiZOJvAptY8yEvND_rI23q_5Sof1DceexyrW5x6oUwcpVr5KQvWUByrN_TnLGVY2HG_0sg8uWnRb14jKAes2MBDPM37EQO?key=zllGjEBckkx13bRZ6JIqX6qr)
-
-
-## 🤖 Which Tasks Can Refact Help You With?
-
-- 🏗 **Generate code** from natural language prompts (even with typos).  
-
-- 🔄 **Refactor code** for better quality and readability.  
-
-- 📖 **Explain code** to quickly understand unfamiliar code.  
-
-- 🐞 **Debug code** to detect and fix errors faster.  
-
-- 🧪 **Generate unit tests** for reliable code.  
-
-- 📌 **Code Review** with AI-assisted suggestions.  
-
-- 📜 **Create Documentation** to keep knowledge up to date. 
- 
-- 🏷 **Generate Docstrings** for structured documentation.  
-
-
-
-## ⚙️ QuickStart
-
-You can install the Refact repository without Docker:
-```bash
-pip install .
+```
+.
+├── services/
+│   ├── aiops-correlator/        # Go correlator (Kafka + Neo4j + ML integration)
+│   ├── remediation-controller/   # Go remediation controller (Argo Rollouts, GitLab ITSM)
+│   ├── ml-anomaly-detector/     # FastAPI + scikit-learn anomaly detection
+│   └── mcp-aiops-server/        # MCP server exposing AIOps tools to Refact Agent
+├── apps/
+│   ├── webui/
+│   │   ├── backend/             # FastAPI backend for incidents and metrics
+│   │   └── frontend/            # Next.js frontend (uses favicon.ico for branding)
+│   └── agent/                   # Refact agent configuration (MCP servers)
+├── platform-*.yaml              # Argo CD ApplicationSet, projects, secrets and policies
+├── platform-aiops-correlator/   # HPA, ConfigMap and k8s glue for correlator
+├── apps/kafka/                  # Local Strimzi operator manifest
+├── install.sh                   # End-to-end installer (kind + Strimzi + platform bootstrap)
+└── README-platform.md           # Short platform-specific README (ru)
 ```
 
-For GPU with CUDA capability >= 8.0 and flash-attention v2 support:
-```bash
-FLASH_ATTENTION_FORCE_BUILD=TRUE MAX_JOBS=4 INSTALL_OPTIONAL=TRUE pip install .
+This layout follows common best practices for multi‑service repositories with clear separation between services, deployment manifests, and documentation.   
+
+---
+
+## Quick Start (Linux / WSL2)
+
+### Prerequisites
+
+- Linux or WSL2 environment with Docker daemon available to the shell running `install.sh`.   
+- Sufficient disk space (at least 10 GB free) and network access to pull base images.   
+
+The installer will automatically check for and install:  
+
+- kind, kubectl, helm  
+- Go (1.23.x)  
+- Node.js (LTS, used by Next.js frontend)   
+
+### Installation
+
+```
+# In your Linux/WSL shell
+git clone <your Gitverse or Gitflic repo URL> refact-agent
+cd refact-agent
+
+chmod +x install.sh
+./install.sh
 ```
 
+The script will:  
 
+- create a kind cluster named `aiops-platform`;  
+- build Docker images for all services;  
+- load images into kind;  
+- install metrics-server, Strimzi Kafka Operator and Kafka cluster;  
+- install Argo CD and Argo Rollouts;  
+- deploy OpenTelemetry, ClickHouse, Neo4j, Grafana, AIOps services and Web UI via Argo CD;  
+- apply HPAs and platform policies.   
 
-## 🐳 Running Refact Self-Hosted in a Docker Container
+After 10–15 minutes (Argo CD reconciliation), core components should be running.   
 
-The easiest way to run the self-hosted server is using a pre-built Docker image.  
-See `CONTRIBUTING.md` for installation without a Docker container.
+---
 
+## Accessing the Platform
 
-### 🔌 Getting Started with Plugins
+Port‑forwarding commands (examples for local development):   
 
-1. **Download Refact** for VS Code or JetBrains.  
-2. **Set up a custom inference URL:**  
-   ```
-   http://127.0.0.1:8008
-   ```
-3. **Configure the plugin settings:**  
-   - **JetBrains:** Settings > Tools > Refact.ai > Advanced > Inference URL  
-   - **VSCode:** Extensions > Refact.ai Assistant > Settings > Address URL  
+- Argo CD server: forward the `argocd-server` service in the `argocd` namespace to a local port.  
+- Web UI: forward the `webui-frontend` service in the `platform-webui` namespace to a local port (for example, 3000).  
+- Grafana: forward the `grafana` service in the `platform-observability` namespace.  
+- ML Anomaly Detector: forward the `ml-anomaly-detector` service in the `platform-ml` namespace if you want to test it directly.  
 
+Exact port‑forward commands are provided at the end of `install.sh` output so they stay in sync with any future changes.   
 
+---
 
-## 📖 Documentation
+## Using the Web UI
 
-For detailed guidance and best practices, check out our [documentation.](https://docs.refact.ai/)
+The Web UI provides:   
 
+- Incident list with severity, confidence and status.  
+- RCA graph viewer based on Neo4j data.  
+- Metrics views (MTTR, RCA accuracy, share of auto‑remediations, noise reduction).  
+- Links to underlying dashboards (Grafana) and GitOps resources (Argo CD).  
 
-## 🥇 Contribution
+The favicon and branding are defined once in the frontend assets (`apps/webui/frontend/public/favicon.ico`) and reused across the UI to keep a consistent look.   
 
-Want to contribute to our project? We're always open to new ideas and features!  
-- **Check out GitHub Issues** – See what we're working on or suggest your own ideas.  
-- **Read our Contributing Guide** – Check out `Contributing.md` to get started.  
+---
 
-Your contributions help shape the future of Refact Agent! 🚀
+## Agent / MCP Integration
 
+The repository includes an MCP server exposing AIOps tools such as:   
 
-### ⭐ Star History
-![image (4)](https://github.com/user-attachments/assets/48440c6e-b0cd-4421-880e-44924bd21693)
+- Fetching incidents and RCA details from the correlator.  
+- Triggering remediation playbooks via the remediation controller.  
+- Interacting with Kubernetes through an additional MCP server for cluster‑level operations.  
 
-### 🎉 Join the Community
+Configuration for Refact Agent MCP clients is stored under `apps/agent`, so you can point your Refact instance at this platform and drive end‑to‑end incident handling.   
 
-We're all about open-source and empowering developers with AI tools. Our vision is to build the future of programming. Join us and be part of the journey!
+---
 
-📢 **[Join our Discord server](https://refact.ai/community/)** – A community-run space for discussion, questions, and feedback.
+## Contributing
 
+Contributions are welcome both to the core AIOps logic (correlator, remediation, ML models) and to the GitOps/platform layer.   
 
+- Use issues and merge requests on your primary hosting (Gitverse or Gitflic) to discuss features and bugs.  
+- See `CONTRIBUTING.md` for detailed guidelines on environment setup, coding style and workflow.   
+- Please also consider adding or improving documentation in both English and Russian to keep the platform accessible to a wider audience.   
 
-**Made with ❤️ by developers who automate the boring, so you can focus on building the future.**
+---
+
+## License
+
+Specify your license here (for example, Apache 2.0 or MIT) and add a `LICENSE` file at the repository root so that users and contributors clearly understand usage terms.   
+
+---
+
+## README (русская версия)
+
+### Обзор
+
+Refact AIOps Platform — это экспериментальная, само‑хостимая AIOps‑платформа на базе Refact Agent для демонстрации автономного выявления инцидентов, RCA и ремедиации в Kubernetes‑среде.   
+
+Платформа коррелирует низкоуровневые eBPF‑события с трассами OpenTelemetry и сервисными метриками, сохраняет причинно‑следственные связи в Neo4j и запускает автоматические или полуавтоматические сценарии ремедиации через Kubernetes и Argo Rollouts.   
+
+### Основные возможности
+
+- Инжест через Kafka (топики `ebpf-events` и `otel-spans`) для масштабируемой обработки телеметрии.   
+- RCA на графе Neo4j с узлами eBPF/OTel и узлами типа `RCAFinding`.   
+- ML‑детектор аномалий (FastAPI + Isolation Forest) поверх агрегированных метрик сервисов.   
+- Автоматическая ремедиация через контроллер, HPA и Argo Rollouts canary‑релизы, с опциональной интеграцией c GitLab Issues в роли ITSM.   
+- Полный стек наблюдаемости (OpenTelemetry, ClickHouse, Prometheus, Grafana).   
+- Веб‑панель (Next.js + FastAPI) с единым favicon и стилями.   
+
+### Быстрый старт
+
+- Linux или WSL2, Docker, доступ к сети для загрузки базовых образов.   
+- Клонировать репозиторий из Gitverse или Gitflic и запустить `./install.sh` из корня.   
+- Подождать 10–15 минут, пока Argo CD развернёт все приложения и стэк AIOps станет Ready.   
+
+Подробнее о процессе установки, архитектуре и вариантах интеграции смотри в английской части README и в файле `README-platform.md`. 

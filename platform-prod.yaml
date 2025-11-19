@@ -1,0 +1,93 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: aiops-platform-prod
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: aiops-platform
+    app.kubernetes.io/part-of: aiops-platform
+    env: prod
+spec:
+  generators:
+    - list:
+        elements:
+          # 1. Базовая наблюдаемость
+          - name: observability
+            path: apps/observability
+            namespace: platform-observability
+            syncWave: "1"
+
+          # 2. Хранилища (prod-варианты с PVC)
+          - name: clickhouse
+            path: apps/clickhouse
+            namespace: platform-clickhouse
+            syncWave: "1"
+          - name: neo4j
+            path: apps/neo4j
+            namespace: platform-neo4j
+            syncWave: "1"
+
+          # 3. Kafka Operator (Strimzi)
+          - name: kafka-operator
+            path: apps/kafka
+            namespace: kafka
+            syncWave: "1"
+
+          # 4. Tetragon / eBPF
+          - name: tetragon
+            path: apps/tetragon
+            namespace: platform-tetragon
+            syncWave: "2"
+
+          # 5. AIOps correlator + remediation + ML
+          - name: aiops-correlator
+            path: services/aiops-correlator/k8s
+            namespace: platform-aiops-correlator
+            syncWave: "3"
+          - name: remediation-controller
+            path: services/remediation-controller/k8s
+            namespace: platform-remediation-controller
+            syncWave: "3"
+          - name: ml-anomaly-detector
+            path: services/ml-anomaly-detector
+            namespace: platform-ml
+            syncWave: "3"
+
+          # 6. MCP / AIOps agent server
+          - name: agent-server
+            path: apps/agent-server
+            namespace: platform-agent-server
+            syncWave: "4"
+
+          # 7. Web UI (frontend + backend)
+          - name: webui
+            path: apps/webui
+            namespace: platform-webui
+            syncWave: "4"
+
+  template:
+    metadata:
+      name: "aiops-{{name}}-prod"
+      labels:
+        app.kubernetes.io/name: "aiops-{{name}}"
+        app.kubernetes.io/part-of: aiops-platform
+        env: prod
+      annotations:
+        argocd.argoproj.io/sync-wave: "{{syncWave}}"
+    spec:
+      project: platform-production
+      source:
+        repoURL: https://gitverse.ru/necrustulum/refact-agent.git  # ← оставь свой Gitverse URL
+        targetRevision: HEAD                                       # или нужную ветку
+        path: "{{path}}"
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: "{{namespace}}"
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=true
+          - ApplyOutOfSyncOnly=true
+          - PruneLast=true

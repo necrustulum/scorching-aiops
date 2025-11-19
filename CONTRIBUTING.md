@@ -1,376 +1,468 @@
-## 🤝 Contributing to Refact Agent
-Thanks for your interest in contributing to Refact Agent! We’re an open-source agent build with community — and we’re excited to have you here.
+# Contributing to Refact AIOps Platform
 
-Whether you're fixing a bug, adding a new model, improving the docs, or exploring areas like the MCP catalog — your contributions help shape the future of AI Agents.
+Thank you for your interest in contributing to Refact AIOps Platform!
 
-## 🌱 How You Can Contribute
-There’s no single path to contributing. Here are a few great starting points:
+This project is an experimental AIOps stack built on top of Refact Agent, eBPF, OpenTelemetry, Neo4j, and GitOps. We welcome contributions in the form of bug reports, feature suggestions, code improvements, documentation updates, and infrastructure enhancements.
 
-- Try Refact out and open issues when you hit bugs or have feature ideas.
-- Add a new model or provider — this guide includes an example of how to do that
-- Explore and extend the MCP catalog
-- Improve docs
+## Quick Start for Contributors
 
-Much of the setup info in this doc applies across different areas — so feel free to contribute where your interest leads you.
+**Prerequisites:**
+- Linux or WSL2 environment
+- Docker, kind, kubectl, helm
+- Go 1.23.x, Python 3.11, Node.js LTS
 
-## ✨ Got Something Else in Mind?
-If you're excited about something that’s not listed here — feel free to reach out on Discord Community (#contribution channel). We're always open to new contributions and ways to improve together.
+**Setting up development environment:**
 
-## 📚 Table of Contents
-
-- [🚀 Quick Start](#-quick-start)
-- [🛠️ Development Environment Setup](#️-development-environment-setup)
-- [🧠 Adding Chat Models](#-adding-chat-models)
-- [⚡ Adding Completion Models](#-adding-completion-models)
-- [🔌 Adding New Providers](#-adding-new-providers)
-- [🧪 Testing Your Contributions](#-testing-your-contributions)
-- [📋 Best Practices](#-best-practices)
-- [🐛 Troubleshooting](#-troubleshooting)
-- [💡 Examples](#-examples)
-
-## 🚀 Quick Start
-
-Before diving deep, here's what you need to know:
-
-1. **Chat Models** are for conversational AI (like GPT-4, Claude)
-2. **Completion Models** are for code completion (preferably FIM models) like qwen-2.5-coder-base, starcoder2 and deepseek-coder
-3. **Providers** are services that host these models (OpenAI, Anthropic, etc.)
-
-## 🛠️ Development Environment Setup
-
-### Prerequisites
-
-- **Rust** (latest stable version)
-- **Node.js** and **npm** (for React frontend)
-- **Chrome/Chromium** (dev dependency)
-- **Git**
-
-### Setting Up the Rust Backend (Engine)
-
-```bash
-# Clone the repository
-git clone https://github.com/smallcloudai/refact.git
-cd refact
-
-# Install Rust if you haven't already
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-source ~/.cargo/env
-
-# Navigate to the engine directory
-cd refact-agent/engine/
-
-# Build the project
-cargo build
-
-# Run the engine with your API key
-cargo run -- --address-url Refact --api-key <YOUR_CLOUD_API_KEY> --http-port 8001 --lsp-port 8002 --logs-stderr --vecdb --ast --workspace-folder .
+```
+git clone <your-gitverse-or-gitflic-repo-url> refact-agent
+cd refact-agent
+chmod +x install.sh
+./install.sh
 ```
 
-### Setting Up the React Frontend (GUI)
+This will deploy the full AIOps stack locally on kind, including Kafka (Strimzi), Neo4j, ClickHouse, Grafana, and all AIOps services.
 
-```bash
-# In a new terminal, navigate to the GUI directory
-cd refact-agent/gui/
+**Making changes:**
 
-# Install dependencies
-npm ci
+1. Create a feature branch: `git checkout -b feature/your-feature-name`
+2. Make your changes (code, tests, docs)
+3. Test locally with `./install.sh` or service-specific tests
+4. Commit with clear messages: `feat: add X` or `fix: resolve Y`
+5. Push and create a Merge Request on Gitverse/Gitflic
 
-# Start the development server
-npm run dev
+**Where to contribute:**
+
+- **Go services:** `services/aiops-correlator`, `services/remediation-controller`
+- **Python services:** `services/ml-anomaly-detector`, `services/mcp-aiops-server`, `apps/webui/backend`
+- **Frontend:** `apps/webui/frontend` (Next.js)
+- **Infrastructure:** Kubernetes manifests, Argo CD configs, install script
+- **Documentation:** README, guides, examples (EN/RU)
+
+**Need help?** Open an issue on Gitverse/Gitflic with your question or proposal.
+
+---
+
+## Detailed Guidelines (Russian / Подробное руководство на русском)
+
+Спасибо за интерес к развитию Refact AIOps Platform!
+
+Проект задуман как учебная и исследовательская платформа для AIOps, поэтому любые улучшения — от багфиксов до экспериментов с ML и RCA — очень ценны.
+
+---
+
+### Область проекта
+
+В этом репозитории живут:
+
+- **Go‑сервисы:** `aiops-correlator` (корреляция eBPF/OTel → Neo4j RCA), `remediation-controller` (автоматическая ремедиация через Argo Rollouts и playbooks)
+- **Python‑сервисы:** `ml-anomaly-detector` (FastAPI + Isolation Forest), `mcp-aiops-server` (MCP‑интеграция с Refact Agent), Web UI backend (FastAPI)
+- **Next.js фронтенд:** Web UI для инцидентов, RCA‑графов и метрик
+- **Kubernetes‑манифесты:** Argo CD, Argo Rollouts, HPAs, Strimzi Kafka, observability stack, namespaces
+- **Сборочный скрипт:** `install.sh` для локального развертывания на kind
+
+Вклады могут касаться любой части стека: кода, инфраструктуры, документации, примеров и CI/CD.
+
+---
+
+### Как можно помочь
+
+**Типы вкладов:**
+
+- 🐛 **Сообщать об ошибках** через issues в Gitverse/Gitflic
+- 💡 **Предлагать улучшения:** новые фичи, оптимизации, идеи по архитектуре
+- 🧠 **Улучшать RCA и ML:** новые правила корреляции, эвристики, пороговые схемы, causal‑графы в Neo4j
+- 🛠️ **Добавлять remediation playbooks:** новые сценарии автоматического реагирования, интеграции с внешними системами (ITSM, ChatOps)
+- 🎨 **Расширять Web UI:** новые экраны, метрики, улучшение UX/UI
+- 📖 **Улучшать документацию:** README, примеры, диаграммы, переводы EN/RU
+- ⚙️ **Совершенствовать инфраструктуру:** GitOps‑манифесты, CI/CD, оптимизация Kafka/Neo4j
+
+**Перед крупными изменениями** лучше кратко обсудить идею в issue, чтобы подтвердить направление и избежать дублирования работы.
+
+---
+
+### Среда разработки
+
+**Рекомендуемая конфигурация:**
+
+- **ОС:** Linux или WSL2
+- **Контейнеризация:** Docker Engine или Docker Desktop (доступ к Docker daemon из shell)
+- **Kubernetes:** kind, kubectl, helm (устанавливаются автоматически через `install.sh`)
+- **Языки:** Go 1.23.x, Python 3.11+, Node.js LTS
+- **Редактор:** любой с поддержкой Go, Python, TypeScript (VS Code, GoLand, PyCharm)
+
+**Локальное развертывание (kind):**
+
+Для разработки удобно поднимать полный стек локально:
+
+```
+git clone <your-gitverse-or-gitflic-repo-url> refact-agent
+cd refact-agent
+chmod +x install.sh
+./install.sh
 ```
 
-The frontend will connect to the Rust engine running on port 8001.
+Скрипт:
+- создаст kind‑кластер `aiops-platform`
+- установит metrics-server, Strimzi Kafka Operator, Kafka (KRaft mode), KafkaNodePool
+- развернёт Neo4j, ClickHouse, Prometheus, Grafana
+- соберёт и загрузит Docker‑образы всех сервисов
+- применит Argo CD ApplicationSet для bootstrap платформы
+- создаст HPA для всех компонентов
 
-## 🧠 Adding Chat Models
+После завершения (10–15 минут):
 
-Chat models are used for conversational AI interactions. Here's how to add them:
-
-### Step 1: Add to Provider Configuration
-
-For existing providers, edit the appropriate YAML file in `refact-agent/engine/src/yaml_configs/default_providers/`:
-
-```yaml
-# Example: anthropic.yaml
-running_models:
-  - claude-3-7-sonnet-latest
-  - claude-3-5-sonnet-latest
-  - your-new-model  # Add your model here
-
-chat_models:
-  your-new-model:
-    n_ctx: 200000
-    supports_tools: true
-    supports_multimodality: true
-    supports_agent: true
-    tokenizer: hf://your-tokenizer-path
 ```
-for more info about which config needs to be set up, you can see known_models.json
-
-
-### Step 2: Test the Model
-
-Once set up, test your model in the Refact frontend:
-
-- Can it call tools?
-- Does it support images (if enabled)?
-- Do the flags behave as expected?
-
-This ensures everything works smoothly end-to-end.
-
-
-## ⚡ Adding Completion Models
-
-Completion models are used for code completion. FIM (Fill-in-the-Middle) models work best.
-
-### Step 1: Understand FIM Tokens
-
-FIM models use special tokens:
-- `fim_prefix`: Text before the cursor
-- `fim_suffix`: Text after the cursor
-- `fim_middle`: Where the completion goes
-- `eot`: End of text token
-
-### Step 2: Add to Known Models
-Add to known models (in json) or provider file (in yaml)
-```json
-{
-  "completion_models": {
-    "your-completion-model": {
-      "n_ctx": 8192,
-      "scratchpad_patch": {
-        "fim_prefix": "<|fim_prefix|>",
-        "fim_suffix": "<|fim_suffix|>",
-        "fim_middle": "<|fim_middle|>",
-        "eot": "<|endoftext|>",
-        "extra_stop_tokens": [
-          "<|repo_name|>",
-          "<|file_sep|>"
-        ],
-        "context_format": "your-format",
-        "rag_ratio": 0.5
-      },
-      "scratchpad": "FIM-PSM",
-      "tokenizer": "hf://your-tokenizer-path",
-      "similar_models": []
-    }
-  }
-}
-```
-
-### Step 3: Test Code Completion
-
-Use the Refact IDE plugin in XDebug mode. It should connect to your local LSP server on port 8001.
-
-Try triggering completions in the IDE to make sure everything’s working as expected.
-
-
-## 🔌 Adding New Providers
-
-To add a completely new OpenAI-compatible provider:
-
-### Step 1: Create Provider Configuration
-
-Create `refact-agent/engine/src/yaml_configs/default_providers/your-provider.yaml`:
-
-```yaml
-chat_endpoint: https://api.your-provider.com/v1/chat/completions
-completion_endpoint: https://api.your-provider.com/v1/completions
-embedding_endpoint: https://api.your-provider.com/v1/embeddings
-supports_completion: true
-
-api_key: your-api-key-format
-
-running_models:
-  - your-model-1
-  - your-model-2
-
-model_default_settings_ui:
-  chat:
-    n_ctx: 128000
-    supports_tools: true
-    supports_multimodality: false
-    supports_agent: true
-    tokenizer: hf://your-default-tokenizer
-  completion:
-    n_ctx: 8192
-    tokenizer: hf://your-completion-tokenizer
-```
-
-### Step 2: Add to Provider List
-
-Edit `refact-agent/engine/src/caps/providers.rs` and add your provider to the `PROVIDER_TEMPLATES` array:
-
-```rust
-const PROVIDER_TEMPLATES: &[(&str, &str)] = &[
-    ("anthropic", include_str!("../yaml_configs/default_providers/anthropic.yaml")),
-    ("openai", include_str!("../yaml_configs/default_providers/openai.yaml")),
-    // ... existing providers ...
-    ("your-provider", include_str!("../yaml_configs/default_providers/your-provider.yaml")),
-];
-```
-
-### Step 3: Test Provider Integration
-
-Test should be done in UI to see if it can be set up, and if their models work after that.
-
-## 🧪 Testing Your Contributions
-
-### Unit Tests
-
-```bash
-cd refact-agent/engine/
-cargo test
-```
-
-### Manual Testing Checklist
-
--  Model appears in capabilities endpoint (`/v1/caps`)
--  Chat functionality works
--  Code completion works (for completion models)
--  Tool calling works (if supported)
--  Multimodality works (if supported)
--  Error handling is graceful
--  Performance is acceptable
-
-### Using xDebug for IDE Testing
-
-Enable xDebug in your IDE extension settings to connect to your locally built Rust binary for testing completion models.
-
-## 📋 Best Practices
-
-### Model Configuration
-
-1. **Context Windows**: Set realistic `n_ctx` values based on the model's actual capabilities
-2. **Capabilities**: Only enable features the model actually supports
-3. **Tokenizers**: Use the correct tokenizer for accurate token counting
-4. **Similar Models**: Group models with similar capabilities
-
-### Provider Configuration
-
-1. **API Keys**: Use environment variables for sensitive data
-2. **Endpoints**: Ensure URLs are correct and follow OpenAI compatibility
-3. **Error Handling**: Test edge cases and error conditions
-4. **Rate Limiting**: Consider provider-specific limitations
-
-### Code Quality
-
-1. **Commit messages**: Use clear, descriptive commit messages
-
-## 🐛 Troubleshooting
-
-### Common Issues
-
-**Model not appearing in capabilities:**
-- Ensure provider is properly loaded
-- Check that the model has the required capabilities, for example, supports_agent for agentic mode
-
-**Tokenizer errors:**
-- Verify tokenizer path is correct
-- Use `fake` tokenizer for testing if needed
-
-**API connection issues:**
-- Verify endpoint URLs are correct
-- Check API key format authorization
-- Test with curl directly first
-
-**Completion not working:**
-- Ensure FIM tokens are correctly configured
-- Check `scratchpad` type is appropriate
-- Verify context format matches model expectations
-
-### Debug Commands
-
-```bash
-
-# Test specific endpoints
-curl http://127.0.0.1:8001/v1/caps
-curl http://127.0.0.1:8001/v1/rag-status
-
-# Validate configuration
-cargo check
-```
-
-## 💡 Examples
-
-### Example 1: Adding Claude 4 (Hypothetical)
-
-Make sure your model is listed in the config with all required fields — like n_ctx, and any other relevant settings.
-
--  **Update anthropic.yaml:**
-```yaml
-chat_models:
-  claude-4:
-    n_ctx: 200000
-    supports_tools: true
-    supports_multimodality: true
-    supports_agent: true
-    supports_reasoning: anthropic
-    supports_boost_reasoning: true
-    tokenizer: hf://Xenova/claude-tokenizer
-
-  claude-3-7-sonnet-latest:
-    n_ctx: 200000
-    supports_tools: true
-    supports_multimodality: true
-    supports_agent: true
-    supports_reasoning: anthropic
-    supports_boost_reasoning: true
-    tokenizer: hf://Xenova/claude-tokenizer
-```
-
-### Example 2: Adding a New FIM Model
-
-```json
-"new-coder-model": {
-  "n_ctx": 16384,
-  "scratchpad_patch": {
-    "fim_prefix": "<PRE>",
-    "fim_suffix": "<SUF>",
-    "fim_middle": "<MID>",
-    "eot": "<EOT>"
-  },
-  "scratchpad": "FIM-PSM",
-  "tokenizer": "hf://company/new-coder-model"
-}
-```
-
-### Example 3: Adding a Custom Provider
-
-```yaml
-# custom-ai.yaml
-chat_endpoint: https://api.anthropic.com/v1/chat/completions
-supports_completion: false
-
-api_key: sk-ant-...
-
-chat_models:
-  claude-3-7-sonnet-latest:
-    n_ctx: 200000
-    supports_tools: true
-    supports_multimodality: true
-    supports_clicks: true
-    supports_agent: true
-    supports_reasoning: anthropic
-    tokenizer: hf://Xenova/claude-tokenizer
-
-model_default_settings_ui:
-  chat:
-    n_ctx: 200000
-    supports_tools: true
-    supports_multimodality: true
-    supports_agent: true
-    tokenizer: hf://Xenova/claude-tokenizer
+# Проверить состояние
+kubectl get pods -A
+kubectl get hpa -A
+kubectl -n kafka get kafka
+
+# Port-forward для доступа к UI
+kubectl port-forward -n argocd svc/argocd-server 8080:443
+kubectl port-forward -n platform-webui svc/webui-frontend 3000:3000
+kubectl port-forward -n platform-observability svc/grafana 3001:80
 ```
 
 ---
 
-## 🎯 Next Steps
+### Работа над сервисами
 
-1. **Join our [Discord](https://www.smallcloud.ai/discord)** for community support
-2. **Check [GitHub Issues](https://github.com/smallcloudai/refact/issues)** for contribution opportunities - search for tags related to good first issues
-3. **Check [Documentation](https://docs.refact.ai/)** for more details
+#### Go‑сервисы (correlator, remediation-controller)
 
-Happy contributing! 🚀
+**Расположение:**
+- `services/aiops-correlator/` — корреляция eBPF/OTel, Kafka consumers, Neo4j RCA, ML‑интеграция
+- `services/remediation-controller/` — автоматическая ремедиация, Argo Rollouts, GitLab Issues ITSM
 
+**Локальная разработка:**
 
+```
+# Correlator
+cd services/aiops-correlator
+go mod download
+go test ./...
+go build -o aiops-correlator main.go
 
+# Remediation Controller
+cd ../remediation-controller
+go mod download
+go test ./...
+go build -o remediation-controller main.go
+```
+
+**Сборка Docker‑образа:**
+
+```
+cd services/aiops-correlator
+docker build -t ghcr.io/your-org/aiops-correlator:latest .
+kind load docker-image ghcr.io/your-org/aiops-correlator:latest --name aiops-platform
+kubectl rollout restart deployment -n platform-aiops-correlator aiops-correlator
+```
+
+**Best practices:**
+- Покрывай новые функции юнит‑тестами
+- Избегай ломающих изменений в HTTP‑эндпоинтах без обновления Web UI и MCP
+- Используй structured logging (zerolog, logrus)
+- Следуй Go code style: `gofmt`, `golangci-lint`
+
+---
+
+#### Python‑сервисы (ML, MCP, backend)
+
+**Расположение:**
+- `services/ml-anomaly-detector/` — FastAPI + scikit-learn Isolation Forest
+- `services/mcp-aiops-server/` — MCP сервер для Refact Agent
+- `apps/webui/backend/` — FastAPI backend для Web UI
+
+**Локальная разработка:**
+
+```
+# ML Anomaly Detector
+cd services/ml-anomaly-detector
+python -m venv venv
+source venv/bin/activate  # или venv\Scripts\activate на Windows
+pip install -r requirements.txt
+python main.py  # тестирование локально
+
+# Сборка образа
+docker build -t ghcr.io/your-org/ml-anomaly-detector:latest .
+kind load docker-image ghcr.io/your-org/ml-anomaly-detector:latest --name aiops-platform
+kubectl rollout restart deployment -n platform-ml ml-anomaly-detector
+```
+
+**Best practices:**
+- Фиксируй зависимости в `requirements.txt` с точными версиями
+- Используй виртуальные окружения (venv, poetry)
+- Добавляй type hints (mypy)
+- Форматирование: `black`, `isort`
+- Тесты: `pytest`
+
+---
+
+#### Frontend (Next.js)
+
+**Расположение:** `apps/webui/frontend/`
+
+**Локальная разработка:**
+
+```
+cd apps/webui/frontend
+npm ci
+npm run dev  # запустит dev-сервер на http://localhost:3000
+```
+
+Backend API должен быть доступен на порту 8000 (или настроен через переменные окружения в `.env.local`).
+
+**Сборка production‑образа:**
+
+```
+npm run build
+docker build -t ghcr.io/your-org/aiops-webui:latest .
+kind load docker-image ghcr.io/your-org/aiops-webui:latest --name aiops-platform
+kubectl rollout restart deployment -n platform-webui webui-frontend
+```
+
+**Best practices:**
+- Фавикон и бренд‑ресурсы в `public/favicon.ico` — следи за консистентностью
+- Используй TypeScript для type safety
+- Линтинг: `npm run lint`
+- Тесты: `npm test` (если настроены Jest/React Testing Library)
+- Следуй UI/UX паттернам из существующих компонентов
+
+---
+
+### Git‑процесс
+
+**Основная ветка:** `main` (или `master`, в зависимости от настройки Gitverse/Gitflic)
+
+**Workflow:**
+
+1. **Форкни или создай feature‑ветку:**
+   ```
+   git checkout -b feature/kafka-integration
+   # или
+   git checkout -b fix/correlator-memory-leak
+   ```
+
+2. **Делай небольшие, осмысленные коммиты:**
+   - ✅ `feat: add Kafka consumer for eBPF events`
+   - ✅ `fix: resolve Neo4j connection timeout in correlator`
+   - ✅ `docs: update README with Strimzi setup`
+   - ❌ `update stuff` (слишком общее)
+   - ❌ `wip` (незаконченная работа в коммите)
+
+3. **Тестирование перед пушем:**
+   ```
+   # Go
+   go test ./...
+   
+   # Python
+   pytest
+   
+   # Frontend
+   npm run lint
+   npm test
+   
+   # Полная установка
+   ./install.sh
+   ```
+
+4. **Пуш и создание MR/PR:**
+   ```
+   git push origin feature/kafka-integration
+   ```
+   Создай Merge Request на Gitverse/Gitflic с описанием:
+   - Что изменилось
+   - Зачем (issue, use case)
+   - Как тестировать
+
+5. **Code Review:** Дождись ревью, ответь на комментарии, внеси правки при необходимости
+
+---
+
+### Pull Requests / Merge Requests
+
+**Структура хорошего MR:**
+
+- **Заголовок:** краткое описание (например, `feat: add ML anomaly detector with Isolation Forest`)
+- **Описание:**
+  - Мотивация (зачем это нужно)
+  - Список изменений
+  - Влияние на установку / breaking changes
+  - Ссылки на связанные issues
+- **Тесты:** добавлены или обновлены (если применимо)
+- **Документация:** обновлена (README, комментарии в коде)
+
+**Чек‑лист перед созданием MR:**
+
+- [ ] Код следует стилю проекта (Go fmt, Python black, TypeScript eslint)
+- [ ] Добавлены/обновлены тесты
+- [ ] Документация актуальна
+- [ ] Локальная установка `./install.sh` проходит успешно
+- [ ] Нет хардкоженных секретов и чувствительных данных
+- [ ] Коммиты имеют осмысленные сообщения
+
+---
+
+### Стиль и лучшие практики
+
+**Go:**
+- Следуй [Effective Go](https://go.dev/doc/effective_go)
+- Форматирование: `gofmt`, `goimports`
+- Линтинг: `golangci-lint run`
+- Обработка ошибок: всегда проверяй `err != nil`
+
+**Python:**
+- PEP 8, type hints
+- Форматирование: `black`, `isort`
+- Линтинг: `flake8`, `mypy`
+- Docstrings: используй Google/NumPy style
+
+**TypeScript/JavaScript:**
+- ES6+, async/await
+- Форматирование: Prettier
+- Линтинг: ESLint
+- Типизация: строгая проверка TypeScript
+
+**Kubernetes manifests:**
+- YAML lint: `yamllint`
+- Используй `kubectl apply --dry-run=client` для валидации
+- Секреты — через Secret ресурсы, не хардкодь в манифестах
+
+**Документация:**
+- README должен быть актуальным
+- Комментарии в коде — только там, где логика неочевидна
+- Примеры и диаграммы приветствуются
+
+---
+
+### Тестирование
+
+**Unit tests:**
+
+```
+# Go
+cd services/aiops-correlator
+go test -v ./...
+
+# Python
+cd services/ml-anomaly-detector
+pytest -v
+
+# Frontend (если настроены)
+cd apps/webui/frontend
+npm test
+```
+
+**Integration tests:**
+
+Полная установка на kind:
+
+```
+./install.sh
+
+# Проверка здоровья компонентов
+kubectl get pods -A
+kubectl get hpa -A
+kubectl -n kafka get kafka
+kubectl logs -n platform-aiops-correlator -l app=aiops-correlator --tail=50
+```
+
+**Manual testing checklist:**
+
+- [ ] Kafka‑кластер Ready, топики созданы
+- [ ] Correlator читает из Kafka, пишет в Neo4j
+- [ ] ML‑детектор возвращает аномалии через `/predict`
+- [ ] Web UI показывает инциденты и метрики
+- [ ] HPA корректно масштабирует реплики при нагрузке
+- [ ] Remediation controller выполняет playbooks
+
+---
+
+### Обратная совместимость
+
+Старайся делать изменения обратносовместимыми:
+
+- **HTTP API:** добавление новых полей — ок, удаление/переименование — breaking change
+- **Kafka message format:** новые поля в JSON — ок, изменение структуры — breaking change
+- **Kubernetes manifests:** новые ресурсы — ок, удаление required полей — breaking change
+
+Если breaking change неизбежен:
+1. Обсуди в issue
+2. Обнови документацию с migration guide
+3. Обнови CHANGELOG (если есть)
+4. Обнови версию сервиса/образа
+
+---
+
+### Code of Conduct
+
+Базовые принципы:
+- Уважение к другим участникам
+- Конструктивная критика
+- Отсутствие токсичности, харассмента, дискриминации
+
+Мы следуем духу открытого сотрудничества. Если нужен формальный Code of Conduct, можем добавить [Contributor Covenant](https://www.contributor-covenant.org/).
+
+---
+
+### Вопросы и помощь
+
+**Где задавать вопросы:**
+
+- **Issues на Gitverse/Gitflic:** для багов, feature requests, обсуждений
+- **Draft MR/PR:** для экспериментальных изменений, требующих обсуждения
+- **README:** проверь документацию и примеры сначала
+
+**Полезные ресурсы:**
+
+- [README.md](./README.md) — обзор проекта, quick start
+- [README-platform.md](./README-platform.md) — краткий обзор платформы на русском
+- [Официальная документация Strimzi](https://strimzi.io/docs/)
+- [Argo CD Documentation](https://argo-cd.readthedocs.io/)
+- [Neo4j Graph Database](https://neo4j.com/docs/)
+
+---
+
+## Примеры вкладов
+
+### Пример 1: Добавление нового ML‑алгоритма
+
+1. Форк и feature‑ветка: `feature/add-lstm-anomaly-detector`
+2. Код: `services/ml-anomaly-detector/models/lstm.py`
+3. Тесты: `services/ml-anomaly-detector/tests/test_lstm.py`
+4. Endpoint: обновить `main.py` с новым route `/predict/lstm`
+5. Документация: обновить README с описанием LSTM‑модели
+6. MR с описанием: зачем LSTM, какие метрики улучшились, как тестировать
+
+### Пример 2: Улучшение Web UI
+
+1. Feature‑ветка: `feature/add-rca-graph-zoom`
+2. Код: `apps/webui/frontend/components/RCAGraph.tsx`
+3. Зависимости: `npm install react-zoom-pan-pinch`
+4. Тесты: обновить snapshot tests
+5. Screenshot: добавить в MR пример нового UI
+6. Документация: обновить README‑platform с новой фичей
+
+### Пример 3: Оптимизация Kafka
+
+1. Feature‑ветка: `fix/kafka-consumer-lag`
+2. Изменения:
+   - `services/aiops-correlator/main.go`: batch processing
+   - `platform-aiops-correlator/hpa.yaml`: обновить metrics
+3. Тесты: load testing скрипт для Kafka throughput
+4. Документация: добавить раздел "Performance Tuning" в README
+5. MR: показать до/после метрики (messages/sec, lag)
+
+---
+
+## Благодарности
+
+Спасибо всем контрибьюторам, которые помогают развивать Refact AIOps Platform!
+
+Каждый вклад — от исправления опечатки до реализации нового ML‑алгоритма — делает проект лучше и помогает сообществу осваивать AIOps на практике.
+
+**Добро пожаловать в команду! 🚀**
+
+---
+
+**Made with ❤️ by the Refact community**
