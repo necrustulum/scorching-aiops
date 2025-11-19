@@ -342,7 +342,7 @@ metadata:
   namespace: kafka
 spec:
   kafka:
-    version: 3.9.0
+    version: 4.1.0
     replicas: 1
     listeners:
       - name: plain
