@@ -60,6 +60,7 @@ spec:
                 secretKeyRef:
                   name: neo4j-auth
                   key: password
+
             # ITSM Integration (GitVerse или GitFlic)
             - name: ITSM_PLATFORM
               value: "gitverse"  # или "gitflic"
@@ -76,25 +77,30 @@ spec:
             # Dry-run mode (для тестирования)
             - name: REMEDIATION_DRY_RUN
               value: "false"
-                      resources:
-                        requests:
-                          cpu: "100m"
-                          memory: "256Mi"
-                        limits:
-                          cpu: "500m"
-                          memory: "512Mi"
+
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: remediation-controller
   namespace: platform-remediation-controller
+  labels:
+    app: remediation-controller
 spec:
   selector:
     app: remediation-controller
   ports:
-    - port: 8080
+    - name: http
+      port: 8080
       targetPort: 8080
+      protocol: TCP
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -125,8 +131,7 @@ rules:
     resources: ["deployments/rollback"]
     verbs: ["create"]
 
-  # НОВОЕ: права читать список namespaces (как требует NewRemediationController)
-  # Это кластерный ресурс, поэтому нужен ClusterRole с ресурсом "namespaces".
+  # Права читать список namespaces (как требует NewRemediationController)
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "list"]

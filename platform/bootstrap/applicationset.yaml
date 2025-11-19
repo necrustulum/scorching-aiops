@@ -48,6 +48,13 @@ spec:
             project: platform-production
             syncWave: "3"
             namespace: platform-aiops-correlator
+          
+          # 6.1. ML anomaly detector (FastAPI + Isolation Forest)
+          - name: ml-anomaly-detector
+            path: services/ml-anomaly-detector
+            project: platform-production
+            syncWave: "3"
+            namespace: platform-ml
 
           # 7. Remediation controller (авто-ремедиация по RCA)
           - name: remediation-controller
