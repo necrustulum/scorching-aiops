@@ -71,6 +71,7 @@ spec:
                 secretKeyRef:
                   name: itsm-credentials
                   key: token
+                  optional: true
             - name: ITSM_PROJECT_ID
               value: "12345"  # ID проекта в GitVerse/GitFlic
 
