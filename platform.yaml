@@ -9,6 +9,13 @@ metadata:
 apiVersion: v1
 kind: Namespace
 metadata:
+  name: platform-ml
+  labels:
+    kubernetes.io/metadata.name: platform-ml
+---
+apiVersion: v1
+kind: Namespace
+metadata:
   name: platform-clickhouse
   labels:
     kubernetes.io/metadata.name: platform-clickhouse
@@ -102,6 +109,12 @@ spec:
         project: platform-production
         syncWave: "3"
         namespace: platform-aiops-correlator
+
+      - name: ml-anomaly-detector
+        path: services/ml-anomaly-detector
+        project: platform-production
+        syncWave: "3"
+        namespace: platform-ml
 
       - name: remediation-controller
         path: services/remediation-controller/k8s
