@@ -1,4 +1,10 @@
 # platform-aiops-correlator/hpa.yaml
+
+# 0. Namespace для ML, чтобы HPA не падал
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-ml
 ---
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
