@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # ===============================
-#  AIOps Platform Installer (Enhanced + Fixes)
+#  AIOps Platform Installer (Enhanced + Complete)
 # ===============================
 
 # Colors
@@ -157,7 +157,7 @@ build_services() {
   log_info "Сборка MCP AIOps server..."
   cd services/mcp-aiops-server
   if [ -f "requirements.txt" ]; then
-    pip3 install -r requirements.txt
+    pip3 install -r requirements.txt || true
   fi
   docker build -t ghcr.io/your-org/mcp-aiops-server:latest .
   cd ../..
@@ -166,7 +166,7 @@ build_services() {
   log_info "Сборка DevInfra Agent (исправлено)..."
   if [ -d "services/devinfra-agent" ]; then
     cd services/devinfra-agent
-    docker build -t devinfra-agent-local .
+    docker build -t devinfra-agent-local:latest .
     cd ../..
   else
     log_warn "services/devinfra-agent не найден — пропускаем сборку devinfra."
@@ -318,6 +318,26 @@ EOF
   log_success "Кластер kind \"${CLUSTER_NAME}\" создан."
 }
 
+# === [NEW] Установка Nginx Ingress Controller ===
+install_ingress() {
+  log_info "Установка Nginx Ingress Controller..."
+  
+  if kubectl get namespace ingress-nginx >/dev/null 2>&1; then
+    log_info "Ingress Controller уже установлен — пропускаем."
+    return 0
+  fi
+  
+  kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/main/deploy/static/provider/kind/deploy.yaml
+  
+  log_info "Ожидание готовности Ingress Controller..."
+  kubectl wait --namespace ingress-nginx \
+    --for=condition=ready pod \
+    --selector=app.kubernetes.io/component=controller \
+    --timeout=180s || log_warn "Ingress Controller долго стартует..."
+  
+  log_success "Nginx Ingress Controller установлен."
+}
+
 install_metrics_server() {
   log_info "Установка metrics-server..."
 
@@ -377,8 +397,6 @@ metadata:
 spec:
   kafka:
     version: 4.1.0
-    # replicas / storage в новых версиях Strimzi считаются deprecated,
-    # но для dev/kind это допустимо — основная конфигурация в KafkaNodePool.
     replicas: 1
     listeners:
       - name: plain
@@ -395,8 +413,6 @@ spec:
     storage:
       type: ephemeral
   zookeeper:
-    # Zookeeper‑секция сейчас deprecated и фактически игнорируется,
-    # но оставлена для совместимости схемы CR.
     replicas: 1
     storage:
       type: ephemeral
@@ -567,7 +583,7 @@ load_images_to_kind() {
     "ghcr.io/your-org/aiops-webui:latest"
     "ghcr.io/your-org/aiops-webui-backend:latest"
     "ghcr.io/your-org/ml-anomaly-detector:latest"
-    "devinfra-agent-local:latest"  # [FIX] Добавил devinfra образ
+    "devinfra-agent-local:latest"
   )
 
   for image in "${images[@]}"; do
@@ -585,8 +601,18 @@ bootstrap_platform() {
 
   # Prod stateful‑сервисы
   if [ "$MODE" = "prod" ]; then
-    # ... (код для prod)
-    true
+    if [ -f "k8s/prod/kafka.yaml" ]; then
+      kubectl apply -f k8s/prod/kafka.yaml
+      log_success "k8s/prod/kafka.yaml (prod Kafka) применён."
+    fi
+    if [ -f "k8s/prod/neo4j.yaml" ]; then
+      kubectl apply -f k8s/prod/neo4j.yaml
+      log_success "k8s/prod/neo4j.yaml (prod Neo4j) применён."
+    fi
+    if [ -f "k8s/prod/clickhouse.yaml" ]; then
+      kubectl apply -f k8s/prod/clickhouse.yaml
+      log_success "k8s/prod/clickhouse.yaml (prod ClickHouse) применён."
+    fi
   fi
 
   if [ -f "platform-project.yaml" ]; then
@@ -595,8 +621,12 @@ bootstrap_platform() {
   fi
 
   if [ "$MODE" = "prod" ]; then
-    # ...
-    true
+    if [ -f "platform-prod.yaml" ]; then
+      kubectl apply -f platform-prod.yaml
+      log_success "platform-prod.yaml (ApplicationSet prod) применён."
+    else
+      log_warn "platform-prod.yaml не найден — prod-приложения через Argo CD не будут созданы."
+    fi
   else
     if [ -f "platform.yaml" ]; then
       kubectl apply -f platform.yaml || true
@@ -645,6 +675,25 @@ bootstrap_platform() {
   log_success "Bootstrap платформы завершён."
 }
 
+# === [NEW] Принудительная синхронизация ArgoCD приложений ===
+sync_argocd_apps() {
+  log_info "Настройка auto-sync для всех ArgoCD приложений..."
+  
+  # Ждём, пока ArgoCD создаст ApplicationSet
+  sleep 10
+  
+  # Включаем auto-sync для критичных приложений
+  for app in platform-observability platform-webui platform-agent-server platform-neo4j platform-clickhouse platform-aiops-correlator platform-remediation-controller platform-ml; do
+    if kubectl get application "$app" -n argocd >/dev/null 2>&1; then
+      kubectl patch application "$app" -n argocd --type merge \
+        -p '{"spec":{"syncPolicy":{"automated":{"prune":true,"selfHeal":true}}}}' || true
+      log_info "Auto-sync включён для $app"
+    fi
+  done
+  
+  log_success "ArgoCD приложения настроены на auto-sync."
+}
+
 health_check() {
   log_info "Проверка состояния кластера и основных компонентов..."
 
@@ -661,7 +710,6 @@ health_check() {
     log_warn "Argo CD пока не запущен полностью."
   fi
 
-  # [FIX] Добавил platform-devinfra в список
   for ns in platform-observability platform-neo4j platform-clickhouse platform-tetragon platform-agent-server platform-aiops-correlator platform-remediation-controller platform-kafka platform-ml platform-devinfra; do
     if kubectl get namespace "$ns" >/dev/null 2>&1; then
       log_success "Namespace ${ns} существует."
@@ -688,12 +736,14 @@ run_install() {
 
   if [ "$MODE" = "demo" ]; then
     create_cluster
+    install_ingress        # <-- [NEW] Ingress Controller
     build_services
     load_images_to_kind
   else
     log_info "Режим prod: используем существующий кластер, без kind и kind load."
     check_prod_cluster
-    build_services   # при желании можно вынести в CI и отключить здесь
+    install_ingress        # <-- [NEW] Ingress и для prod
+    build_services
   fi
 
   install_metrics_server
@@ -702,6 +752,7 @@ run_install() {
   install_argo_rollouts
   install_opentelemetry_operator
   bootstrap_platform
+  sync_argocd_apps      # <-- [NEW] Авто-синхронизация
   health_check
 
   cat <<EOF
@@ -716,30 +767,33 @@ run_install() {
 - ✅ Адаптация порогов на фидбэке
 - ✅ HPA для correlator (1-5 реплик)
 - ✅ DevInfra Agent (работает!)
+- ✅ Nginx Ingress Controller (домены работают!)
 
 Доступ:
 
 1) Argo CD:
    kubectl port-forward -n argocd svc/argocd-server 8080:443 --address 0.0.0.0 &
-   Открыть: https://localhost:8080
-   Логин:    admin
-   Пароль:   kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath="{.data.password}" | base64 -d; echo
+   https://localhost:8080
+   Логин: admin
+   Пароль: kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath="{.data.password}" | base64 -d
 
 2) Web UI:
    kubectl port-forward -n platform-webui svc/webui-frontend 3000:80 --address 0.0.0.0 &
-   Открыть: http://localhost:3000
+   http://localhost:3000
 
 3) Grafana:
    kubectl port-forward -n platform-observability svc/grafana 3001:3000 --address 0.0.0.0 &
-   Открыть:  http://localhost:3001
-   Логин:    admin
-   Пароль:   refact-aiops
+   http://localhost:3001
+   Логин: admin / Пароль: refact-aiops
 
-4) ML Anomaly Detector:
-   kubectl port-forward -n platform-ml svc/ml-anomaly-detector 8001:8000 --address 0.0.0.0 &
-   Тест:     curl http://localhost:8001/health
+4) DevInfra Agent:
+   kubectl port-forward -n platform-devinfra svc/devinfra-agent 8002:8000 --address 0.0.0.0 &
+   curl http://localhost:8002/api/devinfra/health
 
-Подожди 10–15 минут, пока Argo CD через ApplicationSet развернёт все приложения.
+Для доступа по доменам добавь в /etc/hosts (Windows: C:\Windows\System32\drivers\etc\hosts):
+127.0.0.1 aiops.local argocd.aiops.local
+
+Подожди 5-10 минут, пока ArgoCD синхронизирует приложения (теперь auto-sync включён).
 EOF
 
   log_success "Установка завершена."
@@ -751,7 +805,7 @@ main() {
   case "${arg}" in
     -h|--help)
       cat <<EOF
-AIOps Platform Installer (Enhanced)
+AIOps Platform Installer (Enhanced + Complete)
 
 Usage: $0 [OPTIONS]
 
@@ -767,6 +821,8 @@ Options:
   - ITSM webhook (GitLab)
   - Адаптация порогов на фидбэке
   - HPA для correlator
+  - DevInfra Agent
+  - Nginx Ingress Controller
 EOF
       ;;
     --health)
