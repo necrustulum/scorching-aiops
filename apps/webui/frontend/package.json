@@ -16,7 +16,8 @@
     "next": "14.0.0",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
-    "recharts": "^2.12.0",
+    "react-hot-toast": "^2.6.0",
+    "recharts": "^2.15.4",
     "vis-data": "^7.1.6",
     "vis-network": "^9.1.6"
   },
