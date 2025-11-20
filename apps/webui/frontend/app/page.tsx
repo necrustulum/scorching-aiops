@@ -29,6 +29,12 @@ interface PlatformMetrics {
   autonomous_remediations: number;
   active_incidents: number;
   total_incidents: number;
+  trends?: {
+    active_incidents?: number;
+    mttr_minutes?: number;
+    rca_accuracy?: number;
+    autonomous_remediations?: number;
+  };
 }
 
 interface MetricCardProps {
@@ -166,7 +172,7 @@ export default function DashboardPage() {
     <>
       <Toaster position="top-right" />
 
-      {/* Header - ЯВНЫЙ margin-bottom через style */}
+      {/* Header */}
       <section className="glass-card rounded-[28px]" style={{ padding: '2.5rem 2.5rem', marginBottom: '3rem' }}>
         <h1 className="text-4xl font-bold text-white tracking-tight" style={{ marginBottom: '0.75rem' }}>
           Platform Overview
@@ -176,13 +182,13 @@ export default function DashboardPage() {
         </p>
       </section>
 
-      {/* KPI Grid - ЯВНЫЙ margin-bottom */}
+      {/* KPI Grid */}
       <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-8" style={{ marginBottom: '3rem' }}>
         <MetricCard
           title="Active Incidents"
           value={metrics?.active_incidents ?? 0}
           icon={AlertTriangle}
-          trend={-12}
+          trend={metrics?.trends?.active_incidents ?? -12}
           color="orange"
         />
         <MetricCard
@@ -190,7 +196,7 @@ export default function DashboardPage() {
           value={metrics?.mttr_minutes?.toFixed(1) ?? '0.0'}
           icon={Clock}
           unit="min"
-          trend={-8}
+          trend={metrics?.trends?.mttr_minutes ?? -8}
           color="blue"
         />
         <MetricCard
@@ -198,19 +204,19 @@ export default function DashboardPage() {
           value={((metrics?.rca_accuracy ?? 0) * 100).toFixed(0)}
           icon={ShieldCheck}
           unit="%"
-          trend={5}
+          trend={metrics?.trends?.rca_accuracy ?? 5}
           color="green"
         />
         <MetricCard
           title="Auto Remediations (24h)"
           value={metrics?.autonomous_remediations ?? 0}
           icon={Zap}
-          trend={18}
+          trend={metrics?.trends?.autonomous_remediations ?? 18}
           color="purple"
         />
       </section>
 
-      {/* Active Incidents - ЯВНЫЙ padding через style */}
+      {/* Active Incidents */}
       <section className="glass-strong rounded-[28px]" style={{ padding: '3rem 2.5rem' }}>
         <div className="flex items-center justify-between" style={{ marginBottom: '2.5rem' }}>
           <h2 className="text-3xl font-bold text-white flex items-center">
