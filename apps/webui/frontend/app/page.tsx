@@ -56,9 +56,8 @@ const MetricCard = ({
   };
 
   return (
-    // ИСПРАВЛЕНО: py-10 px-8 — большой вертикальный отступ
-    <div className="glass-card py-10 px-8 hover:scale-[1.02] transition-all duration-300">
-      <div className="flex items-start justify-between mb-6">
+    <div className="glass-card rounded-[28px]" style={{ padding: '2.5rem 2rem' }}>
+      <div className="flex items-start justify-between" style={{ marginBottom: '1.5rem' }}>
         <div
           className={`bg-gradient-to-br ${colorClasses[color]} p-5 rounded-3xl backdrop-blur-sm border border-white/10`}
         >
@@ -77,15 +76,15 @@ const MetricCard = ({
           </div>
         )}
       </div>
-      <div className="space-y-2">
+      <div style={{ marginBottom: '0.5rem' }}>
         <p className="text-xs font-medium text-white/50 uppercase tracking-wide">
           {title}
         </p>
-        <p className="text-4xl font-bold text-white tracking-tight">
-          {value}
-          <span className="text-xl font-medium ml-2 text-white/60">{unit}</span>
-        </p>
       </div>
+      <p className="text-4xl font-bold text-white tracking-tight">
+        {value}
+        <span className="text-xl font-medium ml-2 text-white/60">{unit}</span>
+      </p>
     </div>
   );
 };
@@ -105,7 +104,7 @@ const IncidentRow = ({ incident }: { incident: Incident }) => {
 
   return (
     <Link href={`/incidents/${incident.id}`}>
-      <div className="glass-interactive p-6 rounded-[24px] mb-4 group">
+      <div className="glass-interactive rounded-[24px]" style={{ padding: '1.5rem', marginBottom: '1rem' }}>
         <div className="flex items-center justify-between">
           <div className="flex items-center space-x-6">
             <span
@@ -167,9 +166,9 @@ export default function DashboardPage() {
     <>
       <Toaster position="top-right" />
 
-      {/* Header - ИСПРАВЛЕНО: py-10 px-10 дают воздух внутри */}
-      <section className="glass-card py-10 px-10 mb-12">
-        <h1 className="text-4xl font-bold text-white mb-3 tracking-tight">
+      {/* Header - ЯВНЫЙ margin-bottom через style */}
+      <section className="glass-card rounded-[28px]" style={{ padding: '2.5rem 2.5rem', marginBottom: '3rem' }}>
+        <h1 className="text-4xl font-bold text-white tracking-tight" style={{ marginBottom: '0.75rem' }}>
           Platform Overview
         </h1>
         <p className="text-white/65 text-base">
@@ -177,8 +176,8 @@ export default function DashboardPage() {
         </p>
       </section>
 
-      {/* KPI Grid - ИСПРАВЛЕНО: mb-12 даёт явный вертикальный зазор */}
-      <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-8 mb-12">
+      {/* KPI Grid - ЯВНЫЙ margin-bottom */}
+      <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-8" style={{ marginBottom: '3rem' }}>
         <MetricCard
           title="Active Incidents"
           value={metrics?.active_incidents ?? 0}
@@ -211,9 +210,9 @@ export default function DashboardPage() {
         />
       </section>
 
-      {/* Active Incidents - ИСПРАВЛЕНО: py-12 px-10 */}
-      <section className="glass-strong py-12 px-10">
-        <div className="flex items-center justify-between mb-10">
+      {/* Active Incidents - ЯВНЫЙ padding через style */}
+      <section className="glass-strong rounded-[28px]" style={{ padding: '3rem 2.5rem' }}>
+        <div className="flex items-center justify-between" style={{ marginBottom: '2.5rem' }}>
           <h2 className="text-3xl font-bold text-white flex items-center">
             <Activity className="mr-4 text-indigo-400" size={32} strokeWidth={1.5} />
             Active Incidents
@@ -222,9 +221,11 @@ export default function DashboardPage() {
         </div>
         <div>
           {incidents.length === 0 ? (
-            <div className="text-center py-20">
-              <ShieldCheck className="w-20 h-20 text-emerald-400 mx-auto mb-8" strokeWidth={1.5} />
-              <p className="text-white text-2xl font-semibold mb-3">All Systems Operational</p>
+            <div className="text-center" style={{ paddingTop: '5rem', paddingBottom: '5rem' }}>
+              <ShieldCheck className="w-20 h-20 text-emerald-400 mx-auto" strokeWidth={1.5} style={{ marginBottom: '2rem' }} />
+              <p className="text-white text-2xl font-semibold" style={{ marginBottom: '0.75rem' }}>
+                All Systems Operational
+              </p>
               <p className="text-white/50 text-base">No active incidents detected</p>
             </div>
           ) : (
