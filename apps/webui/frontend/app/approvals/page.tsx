@@ -48,8 +48,8 @@ export default function ApprovalsPage() {
       <Toaster />
 
       {/* Header */}
-      <section className="glass-card py-10 px-10 mb-12">
-        <h1 className="text-4xl font-bold text-white mb-3 flex items-center tracking-tight">
+      <section className="glass-card rounded-[28px]" style={{ padding: '2.5rem 2.5rem', marginBottom: '3rem' }}>
+        <h1 className="text-4xl font-bold text-white flex items-center tracking-tight" style={{ marginBottom: '0.75rem' }}>
           <Clock className="mr-4 text-orange-400" size={40} strokeWidth={1.5} />
           Manual Approvals Required
         </h1>
@@ -59,16 +59,18 @@ export default function ApprovalsPage() {
       </section>
 
       {/* Approvals List */}
-      <section className="space-y-6">
+      <section>
         {loading ? (
-          <div className="glass-card p-16 text-center">
-            <div className="w-14 h-14 border-4 border-white/20 border-t-indigo-400 rounded-full animate-spin mx-auto mb-6" />
+          <div className="glass-card rounded-[28px] text-center" style={{ padding: '4rem 2.5rem' }}>
+            <div className="w-14 h-14 border-4 border-white/20 border-t-indigo-400 rounded-full animate-spin mx-auto" style={{ marginBottom: '1.5rem' }} />
             <p className="text-white text-lg">Loading pending approvals...</p>
           </div>
         ) : items.length === 0 ? (
-          <div className="glass-card p-20 text-center">
-            <Check className="w-24 h-24 text-emerald-400 mx-auto mb-8" strokeWidth={1.5} />
-            <p className="text-3xl font-semibold text-white mb-4">All Clear</p>
+          <div className="glass-card rounded-[28px] text-center" style={{ padding: '5rem 2.5rem' }}>
+            <Check className="w-24 h-24 text-emerald-400 mx-auto" strokeWidth={1.5} style={{ marginBottom: '2rem' }} />
+            <p className="text-3xl font-semibold text-white" style={{ marginBottom: '1rem' }}>
+              All Clear
+            </p>
             <p className="text-white/50 text-lg">
               No pending approvals. System is operating autonomously.
             </p>
@@ -77,15 +79,18 @@ export default function ApprovalsPage() {
           items.map((item) => (
             <div
               key={item.incident_id}
-              className="glass-interactive py-8 px-8 hover:scale-[1.01] transition-all"
+              className="glass-interactive rounded-[28px] hover:scale-[1.01] transition-all"
+              style={{ padding: '2rem 2rem', marginBottom: '1.5rem' }}
             >
               <div className="flex items-center justify-between gap-6">
-                <div className="flex-1 space-y-4">
-                  <div className="flex items-center gap-3">
+                <div className="flex-1">
+                  <div className="flex items-center gap-3" style={{ marginBottom: '1rem' }}>
                     <AlertTriangle className="text-orange-400" size={22} strokeWidth={2} />
                     <p className="text-white font-mono text-base">{item.incident_id}</p>
                   </div>
-                  <p className="text-white text-xl font-semibold">{item.type}</p>
+                  <p className="text-white text-xl font-semibold" style={{ marginBottom: '1rem' }}>
+                    {item.type}
+                  </p>
                   <div className="flex flex-wrap items-center gap-4 text-sm text-white/50">
                     <span>
                       Target:{' '}

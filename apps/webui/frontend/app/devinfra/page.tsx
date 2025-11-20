@@ -110,13 +110,13 @@ export default function DevInfraPage() {
       <Toaster />
 
       {/* Header */}
-      <section className="glass-card py-9 px-10 mb-12">
+      <section className="glass-card rounded-[28px]" style={{ padding: '2rem 2.5rem', marginBottom: '3rem' }}>
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-4">
             <Terminal className="text-indigo-300" size={26} strokeWidth={1.5} />
             <div>
               <h1 className="text-2xl font-semibold text-white">DevInfra Agent</h1>
-              <p className="text-sm text-white/60 mt-1">
+              <p className="text-sm text-white/60" style={{ marginTop: '0.25rem' }}>
                 AI‑powered infrastructure automation
               </p>
             </div>
@@ -127,22 +127,30 @@ export default function DevInfraPage() {
         </div>
       </section>
 
-      {/* Chat */}
-      <section className="glass-strong py-8 px-8 min-h-[260px] max-h-[55vh] overflow-y-auto mb-12">
-        <div className="space-y-7">
+      {/* Chat - РОВНЫЕ сообщения */}
+      <section 
+        className="glass-strong rounded-[28px] overflow-y-auto" 
+        style={{ padding: '2rem', marginBottom: '3rem', minHeight: '300px', maxHeight: '55vh' }}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
           {messages.map((msg, idx) => (
             <div
               key={idx}
-              className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+              style={{
+                display: 'flex',
+                justifyContent: msg.role === 'user' ? 'flex-end' : 'flex-start',
+              }}
             >
               <div
-                className={`max-w-[80%] rounded-[22px] shadow-lg py-5 px-6 ${
-                  msg.role === 'user'
-                    ? 'bg-indigo-600/85 text-white'
-                    : 'glass-card bg-white/5 text-white'
-                }`}
+                className={msg.role === 'user' ? 'bg-indigo-600/85' : 'glass-card bg-white/5'}
+                style={{
+                  maxWidth: '75%',
+                  padding: '1.25rem 1.5rem',
+                  borderRadius: '20px',
+                  color: 'white',
+                }}
               >
-                <div className="flex items-center gap-3 mb-3">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.75rem' }}>
                   {msg.role === 'user' ? (
                     <User size={18} className="opacity-80" />
                   ) : (
@@ -158,18 +166,19 @@ export default function DevInfraPage() {
                 </div>
 
                 {msg.type === 'plan' && msg.data && (
-                  <div className="mt-5 rounded-2xl border border-white/10 bg-black/50 p-5">
-                    <div className="flex items-center text-xs font-semibold text-white/70 mb-3">
+                  <div className="rounded-2xl border border-white/10 bg-black/50" style={{ marginTop: '1.25rem', padding: '1.25rem' }}>
+                    <div className="flex items-center text-xs font-semibold text-white/70" style={{ marginBottom: '0.75rem' }}>
                       <Code className="w-4 h-4 mr-2" />
                       Generated plan
                     </div>
-                    <pre className="text-xs font-mono text-emerald-300 bg-zinc-950/80 rounded-xl p-4 max-h-56 overflow-auto">
+                    <pre className="text-xs font-mono text-emerald-300 bg-zinc-950/80 rounded-xl overflow-auto" style={{ padding: '1rem', maxHeight: '14rem' }}>
                       {msg.data.plan || JSON.stringify(msg.data.actions, null, 2)}
                     </pre>
-                    <div className="mt-4 flex justify-end">
+                    <div style={{ marginTop: '1rem', display: 'flex', justifyContent: 'flex-end' }}>
                       <button
                         onClick={() => handleApply(msg.data)}
-                        className="inline-flex items-center px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-sm font-medium text-white transition"
+                        className="inline-flex items-center bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl transition text-sm font-medium"
+                        style={{ padding: '0.625rem 1.25rem' }}
                       >
                         <Play className="w-4 h-4 mr-2" />
                         Approve &amp; Apply
@@ -182,8 +191,8 @@ export default function DevInfraPage() {
           ))}
 
           {isLoading && (
-            <div className="flex justify-start">
-              <div className="glass-card px-5 py-4 rounded-[18px] flex items-center gap-3">
+            <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
+              <div className="glass-card rounded-[18px] flex items-center" style={{ padding: '1rem 1.25rem', gap: '0.75rem' }}>
                 <Loader2 className="w-4 h-4 text-indigo-300 animate-spin" />
                 <span className="text-sm text-white/80">Agent is thinking…</span>
               </div>
@@ -194,7 +203,7 @@ export default function DevInfraPage() {
       </section>
 
       {/* Input */}
-      <section className="glass-card py-6 px-6">
+      <section className="glass-card rounded-[28px]" style={{ padding: '1.5rem' }}>
         <div className="relative">
           <textarea
             value={input}
@@ -206,18 +215,20 @@ export default function DevInfraPage() {
               }
             }}
             placeholder="Describe infrastructure needs (e.g., 'Deploy Postgres with 2 replicas')…"
-            className="w-full bg-black/40 border border-white/10 rounded-2xl px-5 py-4 pr-12 text-sm text-white/90 placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-indigo-500/60 focus:border-indigo-400 transition resize-none"
+            className="w-full bg-black/40 border border-white/10 rounded-2xl text-sm text-white/90 placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-indigo-500/60 focus:border-indigo-400 transition resize-none"
             rows={2}
+            style={{ padding: '1rem 3rem 1rem 1.25rem' }}
           />
           <button
             onClick={handleSend}
             disabled={isLoading || !input.trim()}
-            className="absolute right-3 bottom-3 inline-flex items-center justify-center w-10 h-10 rounded-xl bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed transition"
+            className="absolute bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed transition inline-flex items-center justify-center"
+            style={{ right: '0.5rem', bottom: '0.5rem', width: '2.5rem', height: '2.5rem' }}
           >
             <Send className="w-4 h-4" />
           </button>
         </div>
-        <p className="mt-3 text-[11px] text-center text-white/40">
+        <p className="text-[11px] text-center text-white/40" style={{ marginTop: '0.75rem' }}>
           AI can make mistakes. Always review the plan before applying.
         </p>
       </section>
