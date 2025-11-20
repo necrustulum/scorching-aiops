@@ -1,12 +1,14 @@
-import "./globals.css";
-import type { Metadata } from "next";
-import React from "react";
-import { GlassNavbar } from "../components/GlassNavbar";
+import './globals.css';
+import type { Metadata } from 'next';
+import { Inter } from 'next/font/google';
+import Link from 'next/link';
+import { LayoutDashboard, Terminal, CheckSquare, Activity, AlertCircle } from 'lucide-react';
+
+const inter = Inter({ subsets: ['latin'] });
 
 export const metadata: Metadata = {
-  title: "AIOps Platform",
-  description:
-    "Разработка программного комплекса для анализа телеметрии и автоматизированного устранения инцидентов",
+  title: 'AIOps Platform',
+  description: 'Autonomous Infrastructure Operations with AI',
 };
 
 export default function RootLayout({
@@ -15,25 +17,52 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="ru" suppressHydrationWarning>
-      <body className="min-h-screen text-slate-50">
-        <div className="flex min-h-screen w-full flex-col">
-          {/* Навбар с комфортными отступами от краёв */}
-          <header className="w-full px-4 pt-4 pb-3 sm:px-8 sm:pt-6 lg:px-16 lg:pt-8">
-            <GlassNavbar />
-          </header>
+    <html lang="en">
+      <body className={inter.className}>
+        <div className="flex h-screen bg-gray-900">
+          {/* Sidebar */}
+          <aside className="w-64 bg-gradient-to-b from-slate-900 to-slate-950 border-r border-white/10 flex flex-col">
+            <div className="p-6 border-b border-white/10">
+              <h1 className="text-xl font-bold tracking-tight flex items-center gap-2 text-white">
+                <Activity className="text-blue-400" />
+                AIOps Platform
+              </h1>
+              <p className="text-xs text-white/60 mt-1">Enterprise Edition</p>
+            </div>
+            
+            <nav className="flex-1 p-4 space-y-2">
+              <NavItem href="/" icon={<LayoutDashboard size={20} />} label="Dashboard" />
+              <NavItem href="/approvals" icon={<CheckSquare size={20} />} label="Approvals" />
+              <NavItem href="/devinfra" icon={<Terminal size={20} />} label="DevInfra Agent" />
+            </nav>
 
-          {/* Контентная область на всю ширину */}
-          <main className="flex-1 w-full px-4 pb-8 pt-4 sm:px-8 sm:pt-6 lg:px-16 lg:pt-8">
+            <div className="p-4 border-t border-white/10 text-xs text-slate-500 text-center">
+              <div className="flex items-center justify-center gap-2 mb-2">
+                <div className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
+                <span className="text-green-400 font-medium">System Operational</span>
+              </div>
+              <p>v1.1.0 • 2025</p>
+            </div>
+          </aside>
+
+          {/* Main Content */}
+          <main className="flex-1 overflow-auto">
             {children}
           </main>
-
-          {/* Футер */}
-          <footer className="w-full border-t border-white/10 px-4 py-4 text-center text-[11px] text-slate-400 sm:px-8 lg:px-16">
-            AIOps Platform © 2025 · Kubernetes · Neo4j · eBPF · LLM
-          </footer>
         </div>
       </body>
     </html>
+  );
+}
+
+function NavItem({ href, icon, label }: { href: string; icon: React.ReactNode; label: string }) {
+  return (
+    <Link 
+      href={href} 
+      className="flex items-center px-4 py-3 text-slate-300 hover:bg-white/5 hover:text-white rounded-xl transition-all group border border-transparent hover:border-white/10"
+    >
+      <span className="mr-3 group-hover:text-blue-400 transition-colors">{icon}</span>
+      <span className="font-medium">{label}</span>
+    </Link>
   );
 }

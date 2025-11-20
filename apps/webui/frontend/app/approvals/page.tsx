@@ -1,9 +1,11 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { Toaster, toast } from 'react-hot-toast';
+import { Check, X, Clock, AlertTriangle } from 'lucide-react';
 
 interface ApprovalItem {
-  id: string;
+  incident_id: string;
   type: string;
   playbook: string;
   pod_name: string;
@@ -16,97 +18,95 @@ export default function ApprovalsPage() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    fetch('/api/approvals') // Proxy to FastAPI
-      .then((res) => res.json())
-      .then((data) => {
-        setItems(data);
-        setLoading(false);
-      });
+    fetch('/api/approvals')
+      .then(res => res.json())
+      .then(setItems)
+      .catch(() => toast.error('Failed to fetch approvals'))
+      .finally(() => setLoading(false));
   }, []);
 
   const handleDecision = async (id: string, decision: 'approve' | 'reject') => {
+    const toastId = toast.loading(`Processing ${decision}...`);
     try {
       const res = await fetch(`/api/approvals/${id}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ decision, comment: 'UI Action' }),
+        headers: { 'Content-Type': 'application/json', 'X-Role': 'sre' },
+        body: JSON.stringify({ decision, comment: 'Decision from WebUI' }),
       });
+
+      if (!res.ok) throw new Error();
       
-      if (res.ok) {
-        // Remove item from list locally
-        setItems(items.filter((i) => i.id !== id));
-        alert(`Action ${decision}d successfully!`);
-      } else {
-        alert('Error processing request');
-      }
-    } catch (e) {
-      console.error(e);
+      toast.success(`Successfully ${decision}d`, { id: toastId });
+      setItems(items.filter(item => item.incident_id !== id));
+    } catch {
+      toast.error(`Failed to ${decision}`, { id: toastId });
     }
   };
 
-  if (loading) return <div className="p-8">Loading pending approvals...</div>;
-
   return (
-    <div className="min-h-screen bg-gray-50 p-8">
-      <div className="max-w-6xl mx-auto">
-        <h1 className="text-3xl font-bold text-gray-900 mb-2">🛑 Human-in-the-Loop Approvals</h1>
-        <p className="text-gray-600 mb-8">
-          The following remediation actions require SRE confirmation before execution.
-        </p>
+    <div className="min-h-screen gradient-bg-cool p-8">
+      <Toaster />
+      <div className="max-w-7xl mx-auto space-y-8">
+        {/* Header */}
+        <div className="glass-strong p-8 rounded-3xl">
+          <h1 className="text-4xl font-bold text-white mb-2 flex items-center">
+            <Clock className="mr-4 text-orange-400" size={40} />
+            Manual Approvals Required
+          </h1>
+          <p className="text-white/70">Critical automated actions pending SRE confirmation</p>
+        </div>
 
-        <div className="bg-white shadow rounded-lg overflow-hidden">
-          <table className="min-w-full divide-y divide-gray-200">
-            <thead className="bg-gray-50">
-              <tr>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Incident</th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Detected Issue</th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Proposed Action</th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Confidence</th>
-                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Decision</th>
-              </tr>
-            </thead>
-            <tbody className="bg-white divide-y divide-gray-200">
-              {items.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="px-6 py-8 text-center text-gray-500">
-                    No pending approvals. System is running autonomously. ✅
-                  </td>
-                </tr>
-              ) : (
-                items.map((item) => (
-                  <tr key={item.id} className="hover:bg-gray-50">
-                    <td className="px-6 py-4 whitespace-nowrap font-mono text-sm text-blue-600">{item.id}</td>
-                    <td className="px-6 py-4 whitespace-nowrap">
-                      <span className="px-2 inline-flex text-xs leading-5 font-semibold rounded-full bg-red-100 text-red-800">
-                        {item.type}
-                      </span>
-                      <div className="text-xs text-gray-500 mt-1">on {item.pod_name}</div>
-                    </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900 font-bold">
-                      {item.playbook}
-                    </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                      {(item.confidence * 100).toFixed(0)}%
-                    </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2">
-                      <button
-                        onClick={() => handleDecision(item.id, 'reject')}
-                        className="bg-white border border-gray-300 text-gray-700 px-4 py-2 rounded hover:bg-gray-100 transition"
-                      >
-                        Reject
-                      </button>
-                      <button
-                        onClick={() => handleDecision(item.id, 'approve')}
-                        className="bg-green-600 text-white px-4 py-2 rounded hover:bg-green-700 shadow-sm transition"
-                      >
-                        Approve & Execute
-                      </button>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+        {/* Approvals List */}
+        <div className="space-y-4">
+          {loading ? (
+            <div className="glass-card p-12 rounded-3xl text-center">
+              <div className="w-12 h-12 border-4 border-white/30 border-t-white rounded-full animate-spin mx-auto mb-4" />
+              <p className="text-white">Loading pending approvals...</p>
+            </div>
+          ) : items.length === 0 ? (
+            <div className="glass-card p-12 rounded-3xl text-center">
+              <Check className="w-20 h-20 text-green-400 mx-auto mb-4" />
+              <p className="text-2xl font-semibold text-white mb-2">✅ All Clear</p>
+              <p className="text-white/60">No pending approvals. System is operating autonomously.</p>
+            </div>
+          ) : (
+            items.map(item => (
+              <div key={item.incident_id} className="glass-interactive p-6 rounded-3xl hover:scale-[1.02] transition-transform">
+                <div className="flex items-center justify-between">
+                  <div className="space-y-2 flex-1">
+                    <div className="flex items-center gap-3">
+                      <AlertTriangle className="text-orange-400" size={20} />
+                      <p className="text-white font-mono text-sm">{item.incident_id}</p>
+                    </div>
+                    <p className="text-white text-lg font-semibold">{item.type}</p>
+                    <div className="flex items-center gap-4 text-sm text-white/60">
+                      <span>Target: <span className="text-white/80 font-medium">{item.pod_name}</span></span>
+                      <span>•</span>
+                      <span>Action: <span className="text-blue-300 font-medium">{item.playbook}</span></span>
+                      <span>•</span>
+                      <span>Confidence: <span className="text-white/80">{(item.confidence * 100).toFixed(0)}%</span></span>
+                    </div>
+                  </div>
+                  <div className="flex items-center space-x-3">
+                    <button
+                      onClick={() => handleDecision(item.incident_id, 'reject')}
+                      className="p-4 rounded-2xl bg-red-500/20 border border-red-500/50 text-red-300 hover:bg-red-500/30 hover:scale-110 transition-all"
+                      title="Reject Action"
+                    >
+                      <X size={24} />
+                    </button>
+                    <button
+                      onClick={() => handleDecision(item.incident_id, 'approve')}
+                      className="p-4 rounded-2xl bg-green-500/20 border border-green-500/50 text-green-300 hover:bg-green-500/30 hover:scale-110 transition-all"
+                      title="Approve & Execute"
+                    >
+                      <Check size={24} />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))
+          )}
         </div>
       </div>
     </div>
