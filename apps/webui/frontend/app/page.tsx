@@ -56,8 +56,9 @@ const MetricCard = ({
   };
 
   return (
-    <div className="glass-card py-8 px-8 hover:scale-[1.02] transition-all duration-300">
-      <div className="flex items-start justify-between mb-5">
+    // ИСПРАВЛЕНО: py-10 px-8 — большой вертикальный отступ
+    <div className="glass-card py-10 px-8 hover:scale-[1.02] transition-all duration-300">
+      <div className="flex items-start justify-between mb-6">
         <div
           className={`bg-gradient-to-br ${colorClasses[color]} p-5 rounded-3xl backdrop-blur-sm border border-white/10`}
         >
@@ -76,7 +77,7 @@ const MetricCard = ({
           </div>
         )}
       </div>
-      <div className="space-y-1">
+      <div className="space-y-2">
         <p className="text-xs font-medium text-white/50 uppercase tracking-wide">
           {title}
         </p>
@@ -163,12 +164,12 @@ export default function DashboardPage() {
   }
 
   return (
-    <div className="space-y-12">
+    <>
       <Toaster position="top-right" />
 
-      {/* Header */}
-      <section className="glass-card py-8 px-10">
-        <h1 className="text-4xl font-bold text-white mb-2 tracking-tight">
+      {/* Header - ИСПРАВЛЕНО: py-10 px-10 дают воздух внутри */}
+      <section className="glass-card py-10 px-10 mb-12">
+        <h1 className="text-4xl font-bold text-white mb-3 tracking-tight">
           Platform Overview
         </h1>
         <p className="text-white/65 text-base">
@@ -176,8 +177,8 @@ export default function DashboardPage() {
         </p>
       </section>
 
-      {/* KPI Grid */}
-      <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-8">
+      {/* KPI Grid - ИСПРАВЛЕНО: mb-12 даёт явный вертикальный зазор */}
+      <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-8 mb-12">
         <MetricCard
           title="Active Incidents"
           value={metrics?.active_incidents ?? 0}
@@ -210,9 +211,9 @@ export default function DashboardPage() {
         />
       </section>
 
-      {/* Active Incidents */}
-      <section className="glass-strong p-10">
-        <div className="flex items-center justify-between mb-8">
+      {/* Active Incidents - ИСПРАВЛЕНО: py-12 px-10 */}
+      <section className="glass-strong py-12 px-10">
+        <div className="flex items-center justify-between mb-10">
           <h2 className="text-3xl font-bold text-white flex items-center">
             <Activity className="mr-4 text-indigo-400" size={32} strokeWidth={1.5} />
             Active Incidents
@@ -221,9 +222,9 @@ export default function DashboardPage() {
         </div>
         <div>
           {incidents.length === 0 ? (
-            <div className="text-center py-16">
-              <ShieldCheck className="w-20 h-20 text-emerald-400 mx-auto mb-6" strokeWidth={1.5} />
-              <p className="text-white text-2xl font-semibold mb-2">All Systems Operational</p>
+            <div className="text-center py-20">
+              <ShieldCheck className="w-20 h-20 text-emerald-400 mx-auto mb-8" strokeWidth={1.5} />
+              <p className="text-white text-2xl font-semibold mb-3">All Systems Operational</p>
               <p className="text-white/50 text-base">No active incidents detected</p>
             </div>
           ) : (
@@ -231,6 +232,6 @@ export default function DashboardPage() {
           )}
         </div>
       </section>
-    </div>
+    </>
   );
 }
