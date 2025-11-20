@@ -157,3 +157,32 @@ a:hover {
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(79, 70, 229, 0.7);
 }
+
+/* ... (весь предыдущий код остаётся) ... */
+
+/* Apple-style Navigation Item Hover */
+.nav-item-glass:hover {
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.1) 0%,
+    rgba(255, 255, 255, 0.05) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  color: #ffffff;
+  transform: translateX(4px);
+}
+
+.nav-item-glass:hover .nav-icon {
+  color: #818cf8;
+  transform: scale(1.1);
+}
+
+/* Pulse animation для статуса */
+@keyframes pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.5;
+  }
+}

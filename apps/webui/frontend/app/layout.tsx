@@ -20,35 +20,81 @@ export default function RootLayout({
     <html lang="en">
       <body className={inter.className}>
         <div className="flex h-screen bg-black overflow-hidden">
-          {/* Sidebar */}
-          <aside className="w-72 bg-gradient-to-b from-zinc-950 via-zinc-900 to-zinc-950 border-r border-white/5 flex flex-col flex-shrink-0">
-            <div className="p-8 border-b border-white/5">
-              <h1 className="text-2xl font-bold tracking-tight flex items-center gap-3 text-white">
+          {/* Sidebar - Apple Liquid Glass Style */}
+          <aside
+            style={{
+              width: '280px',
+              background: 'linear-gradient(180deg, rgba(255,255,255,0.08) 0%, rgba(255,255,255,0.03) 100%)',
+              backdropFilter: 'blur(40px) saturate(180%)',
+              WebkitBackdropFilter: 'blur(40px) saturate(180%)',
+              borderRight: '1px solid rgba(255,255,255,0.08)',
+              boxShadow: '0 8px 32px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.05)',
+              display: 'flex',
+              flexDirection: 'column',
+              flexShrink: 0,
+            }}
+          >
+            {/* Header */}
+            <div
+              style={{
+                padding: '2rem 1.5rem',
+                borderBottom: '1px solid rgba(255,255,255,0.06)',
+              }}
+            >
+              <h1
+                className="text-2xl font-bold tracking-tight flex items-center text-white"
+                style={{ gap: '0.75rem', marginBottom: '0.5rem' }}
+              >
                 <Activity className="text-indigo-400" size={28} />
                 AIOps Platform
               </h1>
-              <p className="text-xs text-white/50 mt-2">Enterprise Edition</p>
+              <p className="text-xs text-white/50">Enterprise Edition</p>
             </div>
 
-            <nav className="flex-1 p-6 space-y-3">
+            {/* Navigation */}
+            <nav style={{ flex: 1, padding: '1.5rem 1rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
               <NavItem href="/" icon={<LayoutDashboard size={20} />} label="Dashboard" />
               <NavItem href="/approvals" icon={<CheckSquare size={20} />} label="Approvals" />
               <NavItem href="/devinfra" icon={<Terminal size={20} />} label="DevInfra Agent" />
             </nav>
 
-            <div className="p-6 border-t border-white/5 text-xs text-zinc-500 text-center space-y-2">
-              <div className="flex items-center justify-center gap-2">
-                <div className="w-2.5 h-2.5 rounded-full bg-green-500 animate-pulse" />
-                <span className="text-green-400 font-medium text-sm">Operational</span>
+            {/* Footer */}
+            <div
+              style={{
+                padding: '1.5rem',
+                borderTop: '1px solid rgba(255,255,255,0.06)',
+                textAlign: 'center',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '0.5rem',
+                  marginBottom: '0.75rem',
+                }}
+              >
+                <div
+                  style={{
+                    width: '8px',
+                    height: '8px',
+                    borderRadius: '50%',
+                    background: '#10b981',
+                    boxShadow: '0 0 8px rgba(16,185,129,0.6)',
+                    animation: 'pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite',
+                  }}
+                />
+                <span className="text-emerald-400 font-medium text-sm">Operational</span>
               </div>
-              <p className="text-zinc-600">v1.1.0 • 2025</p>
+              <p className="text-zinc-600 text-xs">v1.1.0 • 2025</p>
             </div>
           </aside>
 
-          {/* Main content container: ВСЕ вертикальные отступы и «воздух» */}
+          {/* Main content */}
           <main className="flex-1 overflow-y-auto bg-black">
             <div className="w-full flex justify-center">
-              <div className="w-full max-w-6xl px-10 pt-16 pb-12 space-y-12">
+              <div className="w-full max-w-6xl" style={{ padding: '4rem 2.5rem 3rem 2.5rem' }}>
                 {children}
               </div>
             </div>
@@ -71,9 +117,23 @@ function NavItem({
   return (
     <Link
       href={href}
-      className="flex items-center px-5 py-3 text-zinc-400 hover:bg-white/5 hover:text-white rounded-2xl transition-all border border-transparent hover:border-white/10"
+      className="nav-item-glass"
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        padding: '0.875rem 1.25rem',
+        color: 'rgba(226, 232, 240, 0.7)',
+        borderRadius: '16px',
+        transition: 'all 200ms cubic-bezier(0.4, 0, 0.2, 1)',
+        border: '1px solid transparent',
+        textDecoration: 'none',
+        position: 'relative',
+        overflow: 'hidden',
+      }}
     >
-      <span className="mr-3 text-indigo-300">{icon}</span>
+      <span className="nav-icon" style={{ marginRight: '0.875rem', color: '#a5b4fc', transition: 'all 200ms' }}>
+        {icon}
+      </span>
       <span className="font-medium text-sm">{label}</span>
     </Link>
   );
