@@ -45,10 +45,11 @@ export default function RootLayout({
             </div>
           </aside>
 
-          {/* Main content: ВСЕ ОТСТУПЫ ЗДЕСЬ */}
+          {/* Main content */}
           <main className="flex-1 overflow-y-auto bg-black">
             <div className="w-full flex justify-center">
-              <div className="w-full max-w-6xl px-10 py-10 space-y-10">
+              {/* ИМЕННО ЗДЕСЬ: большие отступы сверху/снизу + расстояние между секциями */}
+              <div className="w-full max-w-6xl px-10 pt-16 pb-12 space-y-12">
                 {children}
               </div>
             </div>

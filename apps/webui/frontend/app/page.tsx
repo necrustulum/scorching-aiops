@@ -56,8 +56,8 @@ const MetricCard = ({
   };
 
   return (
-    <div className="glass-card p-8 rounded-[28px] hover:scale-[1.02] transition-all duration-300">
-      <div className="flex items-start justify-between mb-6">
+    <div className="glass-card rounded-[28px] py-8 px-8 hover:scale-[1.02] transition-all duration-300">
+      <div className="flex items-start justify-between mb-5">
         <div
           className={`bg-gradient-to-br ${colorClasses[color]} p-5 rounded-3xl backdrop-blur-sm border border-white/10`}
         >
@@ -76,13 +76,15 @@ const MetricCard = ({
           </div>
         )}
       </div>
-      <p className="text-xs font-medium text-white/50 mb-2 uppercase tracking-wide">
-        {title}
-      </p>
-      <p className="text-5xl font-bold text-white tracking-tight">
-        {value}
-        <span className="text-2xl font-medium ml-2 text-white/60">{unit}</span>
-      </p>
+      <div className="space-y-1">
+        <p className="text-xs font-medium text-white/50 uppercase tracking-wide">
+          {title}
+        </p>
+        <p className="text-4xl font-bold text-white tracking-tight">
+          {value}
+          <span className="text-xl font-medium ml-2 text-white/60">{unit}</span>
+        </p>
+      </div>
     </div>
   );
 };
@@ -161,18 +163,20 @@ export default function DashboardPage() {
   }
 
   return (
-    <div className="space-y-10">
+    <div className="space-y-12">
       <Toaster position="top-right" />
 
-      {/* Header */}
-      <section className="glass-card p-10 rounded-[28px]">
-        <h1 className="text-5xl font-bold text-white mb-3 tracking-tight">Platform Overview</h1>
-        <p className="text-white/60 text-lg">
+      {/* Header – увеличен внутренний padding и уменьшен шрифт, чтобы не лез в края */}
+      <section className="glass-card rounded-[28px] py-8 px-10">
+        <h1 className="text-4xl font-bold text-white mb-2 tracking-tight">
+          Platform Overview
+        </h1>
+        <p className="text-white/65 text-base">
           Real-time monitoring and autonomous incident response
         </p>
       </section>
 
-      {/* KPI Grid - ИСПРАВЛЕНО: gap-8 (32px) вместо gap-6 */}
+      {/* KPI Grid – большой gap по горизонтали, «воздух» между плитками */}
       <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-8">
         <MetricCard
           title="Active Incidents"
@@ -206,7 +210,7 @@ export default function DashboardPage() {
         />
       </section>
 
-      {/* Active Incidents */}
+      {/* Active Incidents – разделён по вертикали от KPI за счёт space-y-12 в layout */}
       <section className="glass-strong p-10 rounded-[28px] mb-4">
         <div className="flex items-center justify-between mb-8">
           <h2 className="text-3xl font-bold text-white flex items-center">
