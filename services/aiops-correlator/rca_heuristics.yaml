@@ -6,66 +6,129 @@ metadata:
 data:
   heuristics.yaml: |
     rules:
+      # ============================================================
+      # 1. Advanced Analytics (Statistical Anomaly Detection)
+      # ============================================================
+      - name: "latency_anomaly_zscore"
+        description: "Latency deviation > 3 sigma from baseline (Adaptive Threshold)"
+        conditions:
+          # Requires Prometheus recording rule: (val - mean) / stddev
+          - metric: "service_p99_latency_zscore"
+            operator: ">"
+            threshold: 3.0 # 3 Standard Deviations (99.7% probability anomaly)
+            duration: "2m"
+          - metric: "request_rate"
+            operator: ">"
+            threshold: 10 # Filter out low traffic noise to avoid false positives
+            duration: "2m"
+        confidence: 0.85
+        severity: "warning"
+
+      # ============================================================
+      # 2. Golden Signals: Latency & Errors (Cascading Failure)
+      # ============================================================
       - name: "latency_cascade"
-        description: "DB latency causing API timeouts and frontend errors"
+        description: "DB latency causing API timeouts and frontend errors (The Butterfly Effect)"
         conditions:
           - metric: "db_p99_latency"
             operator: ">"
-            threshold: 1000
+            threshold: 1000 # ms
             duration: "2m"
           - metric: "api_p99_latency" 
             operator: ">"
-            threshold: 2000
+            threshold: 2000 # ms
             duration: "1m"
           - metric: "frontend_error_rate"
             operator: ">"
-            threshold: 0.05
+            threshold: 0.05 # 5% errors
             duration: "1m"
-        confidence: 0.85
-        severity: "high"
-        
+        confidence: 0.95
+        severity: "critical"
+
+      # ============================================================
+      # 3. Golden Signals: Saturation (OOM & CrashLoop)
+      # ============================================================
       - name: "oom_restart_cascade"
-        description: "Pod OOM causing restarts and latency degradation"
+        description: "Pod OOM (Out of Memory) causing CrashLoopBackOff and service degradation"
         conditions:
           - metric: "pod_oom_events"
             operator: ">"
-            threshold: 1
+            threshold: 1 # At least one OOM kill
             duration: "5m"
           - metric: "pod_restart_count"
             operator: ">"
-            threshold: 3
+            threshold: 3 # Recurring restarts
             duration: "5m"
-          - metric: "service_p99_latency"
-            operator: ">"
-            threshold: 5000
+          - metric: "service_availability"
+            operator: "<"
+            threshold: 0.99 # SLA breach
             duration: "2m"
         confidence: 0.90
         severity: "high"
-        
+
+      # ============================================================
+      # 4. Golden Signals: Traffic & Network Saturation
+      # ============================================================
       - name: "network_degradation"
-        description: "Network issues causing service disruptions"
+        description: "Network packet loss or saturation causing retransmits"
         conditions:
           - metric: "tcp_retransmit_rate"
             operator: ">"
-            threshold: 0.1
+            threshold: 0.02 # >2% retransmits is bad (Industry standard <1%)
             duration: "3m"
           - metric: "service_timeout_rate"
             operator: ">"
-            threshold: 0.2
+            threshold: 0.10 # 10% timeouts
             duration: "2m"
         confidence: 0.75
         severity: "medium"
-        
+
+      # ============================================================
+      # 5. Golden Signals: Resource Saturation (CPU)
+      # ============================================================
       - name: "cpu_saturation"
-        description: "CPU saturation causing request queueing"
+        description: "CPU throttling causing request queueing"
         conditions:
-          - metric: "container_cpu_usage"
+          - metric: "container_cpu_usage_ratio" # Usage / Limit
             operator: ">"
-            threshold: 0.9
+            threshold: 0.95 # Near saturation
             duration: "3m"
-          - metric: "request_queue_length"
+          - metric: "container_cpu_throttled_seconds"
+            operator: ">"
+            threshold: 10 # Significant throttling
+            duration: "2m"
+        confidence: 0.80
+        severity: "medium"
+
+      # ============================================================
+      # 6. Golden Signals: Saturation (DB Connections)
+      # ============================================================
+      - name: "db_pool_exhaustion"
+        description: "Database connection pool saturation leading to extensive waits"
+        conditions:
+          - metric: "db_pool_usage_ratio" # active / max_open
+            operator: ">"
+            threshold: 0.90 # 90% full
+            duration: "2m"
+          - metric: "db_pool_wait_count"
             operator: ">"
             threshold: 100
             duration: "1m"
-        confidence: 0.80
-        severity: "medium"
+        confidence: 0.90
+        severity: "high"
+
+      # ============================================================
+      # 7. Security / Compliance (eBPF based)
+      # ============================================================
+      - name: "critical_process_termination"
+        description: "Unexpected termination of critical PID (detected via eBPF/Tetragon)"
+        conditions:
+          - metric: "process_kprobe_exit_code"
+            operator: "!="
+            threshold: 0
+            duration: "0s" # Immediate detection
+          - metric: "process_name"
+            operator: "in"
+            value: ["postgres", "nginx", "java"]
+        confidence: 0.99
+        severity: "critical"

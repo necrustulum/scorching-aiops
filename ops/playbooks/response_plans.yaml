@@ -1,0 +1,67 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: remediation-playbooks
+  namespace: platform-remediation
+data:
+  response_plans.yaml: |
+    plans:
+      # --- Scaling Remediation ---
+      - name: "scale-up"
+        description: "Vertical or Horizontal scaling to mitigate saturation"
+        trigger: "cpu_saturation" # Matches heuristics name
+        actions:
+          - type: "kubectl"
+            command: "scale deployment {deployment} --replicas={replicas} -n {namespace}"
+            description: "Scale out to reduce load per pod"
+            parameters:
+              replicas: 5 # Default boost
+          
+          # Alternative action (if supported): Vertical Pod Autoscaler recommender check
+          # - type: "vpa-check" ...
+
+      # --- Restart Remediation ---
+      - name: "restart-pod"
+        description: "Restart pod to clear transient states (deadlocks, leaks)"
+        trigger: "oom_restart_cascade" # Matches heuristics name (and critical_process_termination via mapping)
+        actions:
+          - type: "kubectl"
+            command: "delete pod {pod_name} -n {namespace}"
+            description: "Force pod restart by deleting it"
+          
+          # Wait for readiness
+          - type: "wait"
+            duration: "30s"
+
+      # --- Rollback Remediation (GitOps style) ---
+      - name: "rollback-deployment"
+        description: "Emergency rollback to previous known good state"
+        trigger: "network_degradation" # Often caused by bad config/code changes
+        actions:
+          - type: "kubectl"
+            command: "rollout undo deployment/{deployment} -n {namespace}"
+            description: "Undo rollout via K8s API"
+            
+      # --- Canary Remediation (Argo Rollouts) ---
+      - name: "canary-rollout"
+        description: "Advanced remediation using Argo Rollouts for ML anomalies"
+        trigger: "ml_anomaly"
+        actions:
+          # Step 1: Promote stable if canary is bad? Or rollback canary?
+          # Assuming we want to fix a "bad canary" detected by ML:
+          - type: "argo-rollout"
+            command: "abort rollout {rollout} -n {namespace}" 
+            description: "Abort current canary step"
+            
+          - type: "argo-rollout"
+            command: "retry rollout {rollout} -n {namespace}" # Or specific logic
+            description: "Retry or rollback logic based on parameters"
+
+      # --- DB Saturation Remediation ---
+      - name: "restart-app-pool"
+        description: "Restart application to release stuck DB connections"
+        trigger: "db_pool_exhaustion"
+        actions:
+          - type: "kubectl"
+            command: "rollout restart deployment/{deployment} -n {namespace}"
+            description: "Rolling restart of consumers to reset connection pools"

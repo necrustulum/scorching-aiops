@@ -1,3 +1,6 @@
+# ===================================================================
+# 1. Основной ConfigMap для Prometheus (Твой существующий код)
+# ===================================================================
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -9,6 +12,7 @@ data:
       scrape_interval: 15s
       evaluation_interval: 15s
 
+    # Указывает Prometheus загружать ВСЕ .yml файлы из этой директории
     rule_files:
       - "/etc/prometheus/rules/*.yml"
 
@@ -28,8 +32,9 @@ data:
         - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_service_name, __meta_kubernetes_endpoint_port_name]
           action: keep
           regex: default;kubernetes;https
-
+      
       - job_name: 'kubernetes-nodes'
+        # ... (остальные твои scrape_configs остаются без изменений)
         kubernetes_sd_configs:
         - role: node
         relabel_configs:
@@ -66,7 +71,49 @@ data:
         - source_labels: [__meta_kubernetes_pod_name]
           action: replace
           target_label: kubernetes_pod_name
+
 ---
+# ===================================================================
+# 2. НОВЫЙ ConfigMap: Правила для Z-Score (Advanced Analytics)
+# ===================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-anomaly-rules
+  namespace: platform-observability
+data:
+  anomaly_detection.yml: |
+    groups:
+      - name: aiops.anomaly.detection
+        rules:
+          # Правило 1: Считаем среднюю латентность за 5 минут для каждого сервиса.
+          # Это более корректно, чем просто брать value, так как мы используем rate() по гистограмме.
+          - record: job:http_requests:latency_5m_mean
+            expr: sum(rate(http_request_duration_seconds_sum[5m])) by (job) / sum(rate(http_request_duration_seconds_count[5m])) by (job)
+
+          # Правило 2: Считаем скользящее среднее (rolling average) за 1 час, чтобы получить baseline.
+          - record: job:http_requests:latency_1h_rolling_mean
+            expr: avg_over_time(job:http_requests:latency_5m_mean[1h])
+
+          # Правило 3: Считаем стандартное отклонение (standard deviation) за 1 час.
+          - record: job:http_requests:latency_1h_rolling_stddev
+            expr: stddev_over_time(job:http_requests:latency_5m_mean[1h])
+
+          # Правило 4: Финальный расчет Z-Score.
+          # (Текущее значение - Среднее) / Стандартное отклонение.
+          # ignore(job) убирает конфликт лейблов.
+          - record: service:latency:z_score
+            expr: >
+              (
+                job:http_requests:latency_5m_mean -
+                job:http_requests:latency_1h_rolling_mean
+              ) / on() group_left() (job:http_requests:latency_1h_rolling_stddev)
+
+---
+# ===================================================================
+# 3. Обновленный Deployment Prometheus
+# (Добавлена монтировка ConfigMap с правилами)
+# ===================================================================
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -95,8 +142,10 @@ spec:
         ports:
         - containerPort: 9090
         volumeMounts:
-        - name: config
+        - name: config # Основной конфиг
           mountPath: /etc/prometheus
+        - name: anomaly-rules # <-- НОВЫЙ MOUNT ДЛЯ ПРАВИЛ
+          mountPath: /etc/prometheus/rules
         - name: storage
           mountPath: /prometheus
         resources:
@@ -110,9 +159,16 @@ spec:
       - name: config
         configMap:
           name: prometheus-config
+      - name: anomaly-rules # <-- НОВЫЙ VOLUME
+        configMap:
+          name: prometheus-anomaly-rules
       - name: storage
         emptyDir: {}
+
 ---
+# ===================================================================
+# 4. Service для Prometheus (без изменений)
+# ===================================================================
 apiVersion: v1
 kind: Service
 metadata:

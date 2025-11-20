@@ -18,7 +18,6 @@ spec:
     spec:
       serviceAccountName: remediation-sa
 
-      # Ждём Neo4j, чтобы не ловить connection refused на VerifyConnectivity
       initContainers:
         - name: wait-for-neo4j
           image: busybox:1.36
@@ -46,8 +45,14 @@ spec:
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8080
+          
+          # ДОБАВЛЕНО: монтируем ConfigMap с playbook'ами
+          volumeMounts:
+            - name: playbooks-volume
+              mountPath: /etc/aiops/playbooks
+              readOnly: true
+          
           env:
-            # Ровно то, что читает main.go
             - name: NEO4J_URI
               value: "bolt://neo4j.platform-neo4j.svc:7687"
             - name: NEO4J_USER
@@ -60,12 +65,36 @@ spec:
                 secretKeyRef:
                   name: neo4j-auth
                   key: password
+            
+            # Путь к playbook'ам (соответствует volumeMount)
+            - name: PLAYBOOKS_PATH
+              value: "/etc/aiops/playbooks/response_plans.yaml"
+            
+            # ClickHouse (для Audit Trail)
+            - name: CLICKHOUSE_ADDR
+              value: "clickhouse.platform-clickhouse.svc:9000"
+            - name: CLICKHOUSE_USER
+              value: "default"
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: clickhouse-auth
+                  key: password
+                  optional: true
+            - name: CLICKHOUSE_DATABASE
+              value: "otel"
+            
+            # Kafka
+            - name: KAFKA_BROKERS
+              value: "kafka-cluster-kafka-bootstrap.kafka.svc:9092"
+            - name: ENABLE_KAFKA
+              value: "true"
 
             # ITSM Integration (GitVerse или GitFlic)
             - name: ITSM_PLATFORM
-              value: "gitverse"  # или "gitflic"
+              value: "gitverse"
             - name: ITSM_URL
-              value: "https://gitverse.ru"  # или "https://gitflic.ru"
+              value: "https://gitverse.ru"
             - name: ITSM_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -73,7 +102,7 @@ spec:
                   key: token
                   optional: true
             - name: ITSM_PROJECT_ID
-              value: "12345"  # ID проекта в GitVerse/GitFlic
+              value: "12345"
 
             # Dry-run mode (для тестирования)
             - name: REMEDIATION_DRY_RUN
@@ -86,6 +115,13 @@ spec:
             limits:
               cpu: "500m"
               memory: "512Mi"
+      
+      # ДОБАВЛЕНО: volume для playbook'ов
+      volumes:
+        - name: playbooks-volume
+          configMap:
+            name: remediation-playbooks
+
 ---
 apiVersion: v1
 kind: Service
@@ -114,25 +150,18 @@ kind: ClusterRole
 metadata:
   name: remediation-role
 rules:
-  # Доступ к Pod'ам для рестартов
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "delete"]
-
-  # Доступ к деплойментам / ReplicaSet'ам для scale/rollback
   - apiGroups: ["apps"]
     resources: ["deployments", "replicasets"]
     verbs: ["get", "list", "patch", "update"]
-
   - apiGroups: ["apps"]
     resources: ["deployments/scale"]
     verbs: ["get", "update"]
-
   - apiGroups: ["apps"]
     resources: ["deployments/rollback"]
     verbs: ["create"]
-
-  # Права читать список namespaces (как требует NewRemediationController)
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "list"]

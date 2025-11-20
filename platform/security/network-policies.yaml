@@ -1,40 +1,115 @@
+# ============================================================
+# 1. Observability: Allow traffic to OTel Collector
+# ============================================================
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: allow-observability
   namespace: platform-observability
 spec:
-  podSelector: {}
+  podSelector: {} # Applies to all pods in this namespace (Collector)
+  policyTypes:
+  - Ingress
   ingress:
   - from:
-    - namespaceSelector: {}
+    - namespaceSelector: {} # Allow logs/metrics from ALL namespaces
     ports:
     - protocol: TCP
-      port: 4317
+      port: 4317 # OTLP gRPC
     - protocol: TCP
-      port: 4318
+      port: 4318 # OTLP HTTP
     - protocol: TCP
-      port: 9411
+      port: 9411 # Zipkin
     - protocol: TCP
-      port: 14250
+      port: 14250 # Jaeger
     - protocol: TCP
-      port: 14268
+      port: 14268 # Jaeger
 
 ---
+# ============================================================
+# 2. Neo4j: Allow access ONLY from Correlator & WebUI
+# ============================================================
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: allow-neo4j-correlator
+  name: allow-neo4j-access
   namespace: platform-neo4j
 spec:
   podSelector:
     matchLabels:
       app: neo4j
+  policyTypes:
+  - Ingress
   ingress:
   - from:
+    # Allow Correlator (Write/Read Graph)
     - namespaceSelector:
         matchLabels:
           name: platform-correlator
+      podSelector:
+        matchLabels:
+          app: aiops-correlator
+    # Allow Remediation Controller (Read/Update Status)
+    - namespaceSelector:
+        matchLabels:
+          name: platform-remediation
+      podSelector:
+        matchLabels:
+          app: remediation-controller
+    # Allow WebUI (Read Visualization)
+    - namespaceSelector:
+        matchLabels:
+          name: platform-webui
     ports:
     - protocol: TCP
-      port: 7687
+      port: 7687 # Bolt Protocol
+    - protocol: TCP
+      port: 7474 # HTTP Interface
+
+---
+# ============================================================
+# 3. Remediation Controller: Protect Sensitive API (Zero Trust)
+# ============================================================
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: protect-remediation-controller
+  namespace: platform-remediation
+spec:
+  podSelector:
+    matchLabels:
+      app: remediation-controller
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    # 1. Allow Correlator (To trigger auto-remediation via API, if HTTP used)
+    # Note: Even if using Kafka, allowing HTTP health checks is good practice.
+    - namespaceSelector:
+        matchLabels:
+          name: platform-correlator
+      podSelector:
+        matchLabels:
+          app: aiops-correlator
+          
+    # 2. Allow WebUI (For SRE Manual Trigger / Approval)
+    - namespaceSelector:
+        matchLabels:
+          name: platform-webui
+      podSelector:
+        matchLabels:
+          app: backend # Assuming backend makes the calls
+          
+    # 3. Allow Prometheus (Scrape /metrics)
+    - namespaceSelector:
+        matchLabels:
+          name: monitoring # Standard Prometheus namespace
+    
+    # 4. Allow Ingress Controller (If exposed externally via Ingress)
+    - namespaceSelector:
+        matchLabels:
+          name: ingress-nginx # Or your ingress namespace
+          
+    ports:
+    - protocol: TCP
+      port: 8080 # API Port

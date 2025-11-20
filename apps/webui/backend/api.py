@@ -1,7 +1,7 @@
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Query
 from fastapi.middleware.cors import CORSMiddleware
 from neo4j import GraphDatabase
-from typing import List, Dict, Optional, Any
+from typing import List, Dict, Optional, Any, Literal
 import os
 import logging
 from datetime import datetime, timedelta
@@ -43,7 +43,7 @@ class Neo4jConnection:
 neo4j_conn = Neo4jConnection()
 
 # ------------------------------
-# ClickHouse & Refact settings
+# ClickHouse & Refact & Remediation settings
 # ------------------------------
 CLICKHOUSE_HTTP_URL = os.getenv(
     "CLICKHOUSE_HTTP_URL",
@@ -58,6 +58,11 @@ REFACT_URL = os.getenv(
 )
 REFACT_MODEL = os.getenv("REFACT_MODEL", "gpt-4o-mini")
 REFACT_API_KEY = os.getenv("REFACT_API_KEY", "")
+
+REMEDIATION_URL = os.getenv(
+    "REMEDIATION_URL",
+    "http://remediation-controller.platform-remediation.svc:8080",
+)
 
 
 def ch_query(sql: str) -> List[Dict[str, Any]]:
@@ -150,6 +155,22 @@ class IncidentExplanation(BaseModel):
     incident_id: str
     explanation: str
     model: str
+
+
+# --- NEW: Approvals models ---
+
+class ApprovalItem(BaseModel):
+    incident_id: str
+    type: str
+    playbook: Optional[str]
+    pod_name: Optional[str]
+    created_at: str
+    confidence: Optional[float]
+
+
+class ApprovalDecision(BaseModel):
+    decision: Literal["approve", "reject"]
+    comment: Optional[str] = None
 
 
 # ------------------------------
@@ -247,7 +268,7 @@ async def get_incident_rca(incident_id: str):
             OPTIONAL MATCH path = (rca)-[rels*1..3]-(node)
             WITH rca, collect(DISTINCT nodes(path)) AS nsets, collect(DISTINCT rels) AS rsets
             WITH rca, reduce(ns = [], n IN nsets | ns + n) AS nodes,
-                       reduce(rs = [], r IN rsets | rs + r) AS relationships
+                   reduce(rs = [], r IN rsets | rs + r) AS relationships
             RETURN nodes, relationships
             """
 
@@ -768,6 +789,137 @@ async def get_playbooks():
                 ],
             },
         ]
+    }
+
+
+# ------------------------------
+# NEW: Approvals API (Human-in-the-loop)
+# ------------------------------
+@app.get("/api/approvals", response_model=List[ApprovalItem])
+async def get_pending_approvals() -> List[ApprovalItem]:
+    """
+    Список инцидентов, которые находятся в статусе 'pending_approval'
+    и ждут решения SRE.
+    """
+    cypher = """
+    MATCH (rca:RCAFinding)
+    WHERE rca.status = 'pending_approval'
+    OPTIONAL MATCH (rca)-[:ROOT_CAUSE]->(cause)
+    RETURN rca, cause
+    ORDER BY rca.timestamp DESC
+    LIMIT 100
+    """
+    items: List[ApprovalItem] = []
+    with neo4j_conn.get_session() as session:
+        result = session.run(cypher)
+        for rec in result:
+            rca = rec["rca"]
+            item = ApprovalItem(
+                incident_id=rca.get("id", ""),
+                type=rca.get("type", "unknown"),
+                playbook=rca.get("remediation_playbook"),
+                pod_name=rca.get("root_cause_service") or rca.get("pod_name"),
+                created_at=str(rca.get("timestamp", "")),
+                confidence=rca.get("confidence"),
+            )
+            items.append(item)
+    return items
+
+
+@app.post("/api/approvals/{incident_id}")
+async def process_approval(incident_id: str, body: ApprovalDecision):
+    """
+    Принять решение по инциденту, требующему manual_approval.
+    - approve: дергаем Remediation Controller /api/remediate
+    - reject: помечаем инцидент как 'rejected'
+    """
+    # 1. Проверяем, что инцидент существует и достаём playbook
+    with neo4j_conn.get_session() as session:
+        rec = session.run(
+            """
+            MATCH (rca:RCAFinding {id: $id})
+            RETURN rca.id AS id,
+                   rca.type AS type,
+                   rca.remediation_playbook AS playbook,
+                   rca.status AS status
+            """,
+            id=incident_id,
+        ).single()
+
+    if not rec:
+        raise HTTPException(status_code=404, detail="Incident not found")
+
+    playbook = rec["playbook"]
+    status = rec["status"]
+
+    if body.decision == "approve":
+        if not playbook:
+            raise HTTPException(
+                status_code=400,
+                detail="Incident has no remediation_playbook configured",
+            )
+
+        # 2. Отправляем запрос в Remediation Controller
+        try:
+            resp = requests.post(
+                f"{REMEDIATION_URL.rstrip('/')}/api/remediate",
+                json={"incident_id": incident_id, "playbook": playbook},
+                headers={
+                    "X-Role": "sre",        # проходит RBAC в Go сервисе
+                    "X-User-ID": "webui",   # можно расширить до реального пользователя
+                },
+                timeout=10,
+            )
+        except Exception as e:
+            logger.error(f"Remediation controller request failed: {e}")
+            raise HTTPException(
+                status_code=502,
+                detail=f"Remediation controller request failed: {e}",
+            )
+
+        if resp.status_code >= 300:
+            logger.error(f"Remediation controller error: {resp.text}")
+            raise HTTPException(
+                status_code=502,
+                detail=f"Remediation controller error: {resp.text}",
+            )
+
+        # Optionally можно обновить статус в Neo4j сразу:
+        with neo4j_conn.get_session() as session:
+            session.run(
+                """
+                MATCH (rca:RCAFinding {id: $id})
+                SET rca.status = 'remediating',
+                    rca.approval_comment = $comment,
+                    rca.approved_at = datetime()
+                """,
+                id=incident_id,
+                comment=body.comment,
+            )
+
+        return {
+            "status": "approved",
+            "incident_id": incident_id,
+            "playbook": playbook,
+            "controller_response": resp.json() if resp.headers.get("content-type", "").startswith("application/json") else resp.text,
+        }
+
+    # decision == "reject"
+    with neo4j_conn.get_session() as session:
+        session.run(
+            """
+            MATCH (rca:RCAFinding {id: $id})
+            SET rca.status = 'rejected',
+                rca.approval_comment = $comment,
+                rca.rejected_at = datetime()
+            """,
+            id=incident_id,
+            comment=body.comment,
+        )
+
+    return {
+        "status": "rejected",
+        "incident_id": incident_id,
     }
 
 
