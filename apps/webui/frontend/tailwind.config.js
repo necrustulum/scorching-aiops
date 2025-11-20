@@ -1,4 +1,3 @@
-// apps/webui/frontend/tailwind.config.ts
 import type { Config } from "tailwindcss";
 
 const config: Config = {
@@ -9,6 +8,12 @@ const config: Config = {
   ],
   theme: {
     extend: {
+      spacing: {
+        '18': '4.5rem',   // 72px
+        '22': '5.5rem',   // 88px
+        '26': '6.5rem',   // 104px
+        '30': '7.5rem',   // 120px
+      },
       backdropBlur: {
         xs: "2px",
       },
@@ -27,6 +32,13 @@ const config: Config = {
           "sans-serif",
         ],
       },
+      colors: {
+        glass: {
+          light: 'rgba(255, 255, 255, 0.05)',
+          DEFAULT: 'rgba(255, 255, 255, 0.08)',
+          strong: 'rgba(255, 255, 255, 0.12)',
+        }
+      }
     },
   },
   plugins: [],
