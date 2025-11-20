@@ -1,62 +1,230 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+/* Tailwind v4: вместо @tailwind base/components/utilities */
+@import "tailwindcss";
 
-/* === Liquid Glass Utilities (Apple-style 2025) === */
-@layer utilities {
-  /* Base Glass Card */
-  .glass-card {
-    @apply bg-white/10 backdrop-blur-xl border border-white/20 shadow-2xl;
-  }
-  
-  /* Stronger Glass */
-  .glass-strong {
-    @apply bg-white/20 backdrop-blur-2xl border border-white/30 shadow-[0_8px_32px_rgba(0,0,0,0.12)];
-  }
-  
-  /* Dark Glass */
-  .glass-dark {
-    @apply bg-black/20 backdrop-blur-xl border border-white/10 shadow-2xl;
-  }
-  
-  /* Interactive Glass (with hover) */
-  .glass-interactive {
-    @apply glass-card transition-all duration-300 hover:bg-white/15 hover:border-white/30 hover:shadow-[0_8px_40px_rgba(0,0,0,0.15)] cursor-pointer;
-  }
-  
-  /* Floating animation */
-  .glass-float {
-    animation: float 6s ease-in-out infinite;
-  }
-  
-  @keyframes float {
-    0%, 100% { transform: translateY(0px); }
-    50% { transform: translateY(-10px); }
-  }
-  
-  /* Gradient Backgrounds */
-  .gradient-bg {
-    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  }
-  
-  .gradient-bg-warm {
-    background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
-  }
-  
-  .gradient-bg-cool {
-    background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
-  }
-
-  .gradient-bg-dark {
-    background: linear-gradient(135deg, #1e3a8a 0%, #312e81 100%);
-  }
+/* ============================================
+   Базовые стили (чистый CSS)
+   ============================================ */
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
 }
 
-/* === Base styles === */
 html {
-  scroll-behavior: smooth;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: "rlig" 1, "calt" 1, "ss01" 1;
 }
 
 body {
-  @apply antialiased;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display",
+    "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  color: #f8fafc;
+  background: linear-gradient(135deg, #0f172a 0%, #020617 50%, #0f172a 100%);
+  min-height: 100vh;
+  position: relative;
+  overflow-x: hidden;
+}
+
+/* Фоновые "огни" */
+body::before {
+  content: "";
+  position: fixed;
+  top: -10%;
+  left: -10%;
+  width: 500px;
+  height: 500px;
+  background: radial-gradient(circle, rgba(34, 211, 238, 0.15), transparent);
+  border-radius: 50%;
+  filter: blur(80px);
+  pointer-events: none;
+  z-index: -1;
+}
+
+body::after {
+  content: "";
+  position: fixed;
+  bottom: -15%;
+  right: -10%;
+  width: 600px;
+  height: 600px;
+  background: radial-gradient(circle, rgba(168, 85, 247, 0.12), transparent);
+  border-radius: 50%;
+  filter: blur(90px);
+  pointer-events: none;
+  z-index: -1;
+}
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  color: #f8fafc;
+  font-feature-settings: "ss01" 1, "cv05" 1;
+}
+
+p {
+  color: rgba(226, 232, 240, 0.9);
+  line-height: 1.75;
+}
+
+a {
+  color: #22d3ee;
+  text-decoration: none;
+  transition: color 200ms ease;
+}
+
+a:hover {
+  color: #67e8f9;
+}
+
+button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px #020617, 0 0 0 4px rgba(34, 211, 238, 0.5);
+}
+
+/* ============================================
+   Liquid Glass / Glassmorphism компоненты
+   (ЧИСТЫЙ CSS, БЕЗ @apply)
+   ============================================ */
+
+/* Основная стеклянная карточка (используется как .glass-card) */
+.glass-card {
+  position: relative;
+  border-radius: 24px;
+  padding: 24px;
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.08) 0%,
+    rgba(255, 255, 255, 0.02) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.75);
+  backdrop-filter: blur(24px) saturate(150%);
+  transition: all 300ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Укреплённое стекло (glass-strong) */
+.glass-strong {
+  position: relative;
+  border-radius: 24px;
+  padding: 24px;
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.16) 0%,
+    rgba(255, 255, 255, 0.04) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.85);
+  backdrop-filter: blur(28px) saturate(170%);
+  transition: all 300ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Тёмное стекло (sidebar/панели) */
+.glass-dark {
+  position: relative;
+  border-radius: 24px;
+  padding: 24px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.85);
+  backdrop-filter: blur(20px) saturate(150%);
+  transition: all 250ms ease;
+}
+
+/* Интерактивное стекло (hover) */
+.glass-interactive {
+  position: relative;
+  border-radius: 24px;
+  padding: 20px;
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.08) 0%,
+    rgba(255, 255, 255, 0.02) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 18px 54px rgba(0, 0, 0, 0.8);
+  backdrop-filter: blur(22px) saturate(150%);
+  transition: all 220ms ease;
+  cursor: pointer;
+}
+
+.glass-interactive:hover {
+  border-color: rgba(255, 255, 255, 0.25);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.9);
+  transform: translateY(-2px);
+}
+
+/* Градиентные фоны под стеклом (для страниц) */
+.gradient-bg {
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+}
+
+.gradient-bg-warm {
+  background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
+}
+
+.gradient-bg-cool {
+  background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
+}
+
+.gradient-bg-dark {
+  background: linear-gradient(135deg, #1e293b 0%, #020617 100%);
+}
+
+/* Анимация плавания (по желанию для декора) */
+.glass-float {
+  animation: glass-float 6s ease-in-out infinite;
+}
+
+@keyframes glass-float {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-10px);
+  }
+}
+
+/* ============================================
+   Утилиты и анимации
+   ============================================ */
+.page-fade {
+  animation: page-fade-in 500ms cubic-bezier(0.25, 0.8, 0.25, 1) forwards;
+}
+
+@keyframes page-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Кастомный скроллбар (Webkit) */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.5);
+  border-radius: 12px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(71, 85, 105, 0.7);
+  border-radius: 12px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.8);
 }
