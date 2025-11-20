@@ -86,7 +86,7 @@ spec:
             
             # Kafka
             - name: KAFKA_BROKERS
-              value: "kafka-cluster-kafka-bootstrap.kafka.svc:9092"
+              value: "kafka-kafka-bootstrap.kafka.svc:9092"
             - name: ENABLE_KAFKA
               value: "true"
 

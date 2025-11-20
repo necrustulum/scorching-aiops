@@ -47,5 +47,6 @@ EXPOSE 3000
 
 ENV PORT=3000
 ENV HOSTNAME="0.0.0.0"
+ENV BACKEND_API_URL=http://aiops-webui-backend.platform-webui.svc:8000
 
 CMD ["node", "server.js"]
