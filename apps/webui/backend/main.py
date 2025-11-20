@@ -28,6 +28,53 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+class ApprovalItem(BaseModel):
+    id: str
+    incident_id: str
+    playbook: str | None = None
+    status: str
+    created_at: datetime
+
+@app.get("/api/approvals", response_model=List[ApprovalItem])
+async def get_approvals(limit: int = 50):
+    """
+    Pending approvals = тикеты к инцидентам в статусах open / in_progress.
+    """
+    cypher = """
+    MATCH (t:Ticket)-[:FOR_INCIDENT]->(i:RCAFinding)
+    WHERE t.status IN ['open','in_progress']
+    RETURN
+      t.ticket_id AS id,
+      i.id        AS incident_id,
+      coalesce(i.remediation_playbook, '') AS playbook,
+      t.status    AS status,
+      t.created_at AS created_at
+    ORDER BY t.created_at DESC
+    LIMIT $limit
+    """
+    items: list[ApprovalItem] = []
+    try:
+        with neo4j_conn.get_session() as session:
+            res = session.run(cypher, {"limit": limit})
+            for rec in res:
+                created_at = rec["created_at"]
+                if hasattr(created_at, "to_native"):
+                    created_at = created_at.to_native()
+                items.append(
+                    ApprovalItem(
+                        id=rec["id"],
+                        incident_id=rec["incident_id"],
+                        playbook=rec["playbook"] or None,
+                        status=rec["status"],
+                        created_at=created_at,
+                    )
+                )
+    except Exception as e:
+        logger.error(f"Error fetching approvals: {e}")
+        # Возвращаем пустой список, чтобы UI не падал
+        return []
+
+    return items
 
 class Neo4jConnection:
     def __init__(self):
