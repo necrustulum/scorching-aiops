@@ -2,7 +2,7 @@ import './globals.css';
 import type { Metadata } from 'next';
 import { Inter } from 'next/font/google';
 import Link from 'next/link';
-import { LayoutDashboard, Terminal, CheckSquare, Activity, AlertCircle } from 'lucide-react';
+import { LayoutDashboard, Terminal, CheckSquare, Activity } from 'lucide-react';
 
 const inter = Inter({ subsets: ['latin'] });
 
@@ -19,9 +19,9 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body className={inter.className}>
-        <div className="flex h-screen bg-gray-900">
+        <div className="flex h-screen bg-gray-900 overflow-hidden">
           {/* Sidebar */}
-          <aside className="w-64 bg-gradient-to-b from-slate-900 to-slate-950 border-r border-white/10 flex flex-col">
+          <aside className="w-64 bg-gradient-to-b from-slate-900 to-slate-950 border-r border-white/10 flex flex-col flex-shrink-0">
             <div className="p-6 border-b border-white/10">
               <h1 className="text-xl font-bold tracking-tight flex items-center gap-2 text-white">
                 <Activity className="text-blue-400" />
@@ -46,8 +46,10 @@ export default function RootLayout({
           </aside>
 
           {/* Main Content */}
-          <main className="flex-1 overflow-auto">
-            {children}
+          <main className="flex-1 overflow-y-auto">
+            <div className="p-8">
+              {children}
+            </div>
           </main>
         </div>
       </body>
