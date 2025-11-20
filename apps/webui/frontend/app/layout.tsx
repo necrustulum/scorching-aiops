@@ -20,26 +20,23 @@ export default function RootLayout({
     <html lang="en">
       <body className={inter.className}>
         <div className="flex h-screen bg-black overflow-hidden">
-          {/* Sidebar - увеличил ширину */}
-          <aside className="w-80 bg-gradient-to-b from-zinc-950 via-zinc-900 to-zinc-950 border-r border-white/5 flex flex-col flex-shrink-0">
-            {/* Header с большими отступами */}
-            <div className="p-10 border-b border-white/5">
-              <h1 className="text-2xl font-bold tracking-tight flex items-center gap-3 text-white mb-2">
-                <Activity className="text-indigo-400" size={32} />
+          {/* Sidebar */}
+          <aside className="w-72 bg-gradient-to-b from-zinc-950 via-zinc-900 to-zinc-950 border-r border-white/5 flex flex-col flex-shrink-0">
+            <div className="p-8 border-b border-white/5">
+              <h1 className="text-2xl font-bold tracking-tight flex items-center gap-3 text-white">
+                <Activity className="text-indigo-400" size={28} />
                 AIOps Platform
               </h1>
-              <p className="text-sm text-white/50">Enterprise Edition</p>
+              <p className="text-xs text-white/50 mt-2">Enterprise Edition</p>
             </div>
-            
-            {/* Навигация с большими отступами */}
-            <nav className="flex-1 p-8 space-y-4">
-              <NavItem href="/" icon={<LayoutDashboard size={22} />} label="Dashboard" />
-              <NavItem href="/approvals" icon={<CheckSquare size={22} />} label="Approvals" />
-              <NavItem href="/devinfra" icon={<Terminal size={22} />} label="DevInfra Agent" />
+
+            <nav className="flex-1 p-6 space-y-3">
+              <NavItem href="/" icon={<LayoutDashboard size={20} />} label="Dashboard" />
+              <NavItem href="/approvals" icon={<CheckSquare size={20} />} label="Approvals" />
+              <NavItem href="/devinfra" icon={<Terminal size={20} />} label="DevInfra Agent" />
             </nav>
 
-            {/* Footer */}
-            <div className="p-8 border-t border-white/5 text-xs text-zinc-500 text-center space-y-3">
+            <div className="p-6 border-t border-white/5 text-xs text-zinc-500 text-center space-y-2">
               <div className="flex items-center justify-center gap-2">
                 <div className="w-2.5 h-2.5 rounded-full bg-green-500 animate-pulse" />
                 <span className="text-green-400 font-medium text-sm">Operational</span>
@@ -48,10 +45,12 @@ export default function RootLayout({
             </div>
           </aside>
 
-          {/* Main Content - УВЕЛИЧЕННЫЙ PADDING! */}
-          <main className="flex-1 overflow-y-auto bg-black relative z-10">
-            <div className="container mx-auto px-16 py-16 max-w-[1600px]">
-              {children}
+          {/* Main content: ВСЕ ОТСТУПЫ ЗДЕСЬ */}
+          <main className="flex-1 overflow-y-auto bg-black">
+            <div className="w-full flex justify-center">
+              <div className="w-full max-w-6xl px-10 py-10 space-y-10">
+                {children}
+              </div>
             </div>
           </main>
         </div>
@@ -62,12 +61,12 @@ export default function RootLayout({
 
 function NavItem({ href, icon, label }: { href: string; icon: React.ReactNode; label: string }) {
   return (
-    <Link 
-      href={href} 
-      className="flex items-center px-6 py-4 text-zinc-400 hover:bg-white/5 hover:text-white rounded-2xl transition-all duration-200 group border border-transparent hover:border-white/10"
+    <Link
+      href={href}
+      className="flex items-center px-5 py-3 text-zinc-400 hover:bg-white/5 hover:text-white rounded-2xl transition-all border border-transparent hover:border-white/10"
     >
-      <span className="mr-4 group-hover:text-indigo-400 transition-colors duration-200">{icon}</span>
-      <span className="font-medium text-base">{label}</span>
+      <span className="mr-3 text-indigo-300">{icon}</span>
+      <span className="font-medium text-sm">{label}</span>
     </Link>
   );
 }

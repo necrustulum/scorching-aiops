@@ -66,8 +66,8 @@ const MetricCard = ({
         {trend !== null && trend !== undefined && (
           <div
             className={`flex items-center text-xs font-semibold px-3 py-1.5 rounded-full ${
-              trend > 0 
-                ? 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/20' 
+              trend > 0
+                ? 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/20'
                 : 'bg-red-500/10 text-red-300 border border-red-500/20'
             }`}
           >
@@ -76,7 +76,9 @@ const MetricCard = ({
           </div>
         )}
       </div>
-      <p className="text-xs font-medium text-white/50 mb-2 uppercase tracking-wide">{title}</p>
+      <p className="text-xs font-medium text-white/50 mb-2 uppercase tracking-wide">
+        {title}
+      </p>
       <p className="text-5xl font-bold text-white tracking-tight">
         {value}
         <span className="text-2xl font-medium ml-2 text-white/60">{unit}</span>
@@ -90,26 +92,10 @@ const IncidentRow = ({ incident }: { incident: Incident }) => {
     Incident['severity'],
     { bg: string; border: string; text: string }
   > = {
-    critical: {
-      bg: 'bg-red-500/10',
-      border: 'border-red-500/30',
-      text: 'text-red-200',
-    },
-    high: {
-      bg: 'bg-orange-500/10',
-      border: 'border-orange-500/30',
-      text: 'text-orange-200',
-    },
-    medium: {
-      bg: 'bg-yellow-500/10',
-      border: 'border-yellow-500/30',
-      text: 'text-yellow-200',
-    },
-    low: {
-      bg: 'bg-zinc-500/10',
-      border: 'border-zinc-500/30',
-      text: 'text-zinc-300',
-    },
+    critical: { bg: 'bg-red-500/10', border: 'border-red-500/30', text: 'text-red-200' },
+    high: { bg: 'bg-orange-500/10', border: 'border-orange-500/30', text: 'text-orange-200' },
+    medium: { bg: 'bg-yellow-500/10', border: 'border-yellow-500/30', text: 'text-yellow-200' },
+    low: { bg: 'bg-zinc-500/10', border: 'border-zinc-500/30', text: 'text-zinc-300' },
   };
 
   const config = severityConfig[incident.severity] || severityConfig.low;
@@ -127,9 +113,7 @@ const IncidentRow = ({ incident }: { incident: Incident }) => {
             <span className="font-mono text-base text-indigo-300 group-hover:text-indigo-200 transition-colors">
               {incident.id}
             </span>
-            <span className="text-sm text-white/70 hidden lg:block">
-              {incident.type}
-            </span>
+            <span className="text-sm text-white/70 hidden lg:block">{incident.type}</span>
           </div>
           <div className="flex items-center space-x-4">
             <span className="text-xs text-white/40">
@@ -177,7 +161,7 @@ export default function DashboardPage() {
   }
 
   return (
-    <div className="min-h-full max-w-6xl mx-auto space-y-10 mt-2">
+    <div className="space-y-10">
       <Toaster position="top-right" />
 
       {/* Header */}
@@ -223,7 +207,7 @@ export default function DashboardPage() {
       </section>
 
       {/* Active Incidents */}
-      <section className="glass-strong p-10 rounded-[28px] mb-8">
+      <section className="glass-strong p-10 rounded-[28px] mb-4">
         <div className="flex items-center justify-between mb-8">
           <h2 className="text-3xl font-bold text-white flex items-center">
             <Activity className="mr-4 text-indigo-400" size={32} strokeWidth={1.5} />
@@ -235,17 +219,11 @@ export default function DashboardPage() {
           {incidents.length === 0 ? (
             <div className="text-center py-16">
               <ShieldCheck className="w-20 h-20 text-emerald-400 mx-auto mb-6" strokeWidth={1.5} />
-              <p className="text-white text-2xl font-semibold mb-2">
-                All Systems Operational
-              </p>
-              <p className="text-white/50 text-base">
-                No active incidents detected
-              </p>
+              <p className="text-white text-2xl font-semibold mb-2">All Systems Operational</p>
+              <p className="text-white/50 text-base">No active incidents detected</p>
             </div>
           ) : (
-            incidents.map((inc) => (
-              <IncidentRow key={inc.id} incident={inc} />
-            ))
+            incidents.map((inc) => <IncidentRow key={inc.id} incident={inc} />)
           )}
         </div>
       </section>

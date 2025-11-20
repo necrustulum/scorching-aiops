@@ -44,7 +44,7 @@ export default function ApprovalsPage() {
   };
 
   return (
-    <div className="min-h-full max-w-6xl mx-auto space-y-10 mt-2">
+    <div className="space-y-10">
       <Toaster />
 
       {/* Header */}
@@ -59,16 +59,16 @@ export default function ApprovalsPage() {
       </section>
 
       {/* Approvals List */}
-      <section className="space-y-5 mb-8">
+      <section className="space-y-5 mb-4">
         {loading ? (
           <div className="glass-card p-16 rounded-[28px] text-center">
             <div className="w-14 h-14 border-4 border-white/20 border-t-indigo-400 rounded-full animate-spin mx-auto mb-6" />
             <p className="text-white text-lg">Loading pending approvals...</p>
           </div>
         ) : items.length === 0 ? (
-          <div className="glass-card p-20 rounded-[28px] text-center">
+          <div className="glass-card p-18 rounded-[28px] text-center">
             <Check className="w-24 h-24 text-emerald-400 mx-auto mb-6" strokeWidth={1.5} />
-            <p className="text-3xl font-semibold text-white mb-3">✅ All Clear</p>
+            <p className="text-3xl font-semibold text-white mb-3">All Clear</p>
             <p className="text-white/50 text-lg">
               No pending approvals. System is operating autonomously.
             </p>
