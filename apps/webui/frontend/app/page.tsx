@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { Toaster, toast } from 'react-hot-toast';
-import { AlertTriangle, ShieldCheck, Zap, Clock, TrendingUp, Activity, ArrowRight } from 'lucide-react';
+import { AlertTriangle, ShieldCheck, Zap, Clock, TrendingUp, Activity, ArrowRight, LucideIcon } from 'lucide-react';
 import Link from 'next/link';
 
 interface Incident {
@@ -22,7 +22,17 @@ interface PlatformMetrics {
   total_incidents: number;
 }
 
-const MetricCard = ({ title, value, icon: Icon, unit = '', trend = null, color = 'blue' }) => {
+// === ИСПРАВЛЕНИЕ ЗДЕСЬ: Явный интерфейс ===
+interface MetricCardProps {
+  title: string;
+  value: string | number;
+  icon: LucideIcon;
+  unit?: string;
+  trend?: number | null; // Теперь явно разрешаем number
+  color?: 'blue' | 'green' | 'orange' | 'purple';
+}
+
+const MetricCard = ({ title, value, icon: Icon, unit = '', trend = null, color = 'blue' }: MetricCardProps) => {
   const colorClasses = {
     blue: 'from-blue-500/20 to-purple-500/20 text-blue-400',
     green: 'from-green-500/20 to-emerald-500/20 text-green-400',
@@ -36,7 +46,8 @@ const MetricCard = ({ title, value, icon: Icon, unit = '', trend = null, color =
         <div className={`bg-gradient-to-br ${colorClasses[color]} p-4 rounded-2xl backdrop-blur-sm border border-white/20`}>
           <Icon size={28} className="text-white" />
         </div>
-        {trend && (
+        {/* Проверка на null/undefined и рендеринг тренда */}
+        {trend !== null && trend !== undefined && (
           <div className={`flex items-center text-sm font-semibold ${trend > 0 ? 'text-green-400' : 'text-red-400'}`}>
             <TrendingUp size={16} className="mr-1" />
             {Math.abs(trend)}%
@@ -153,7 +164,7 @@ export default function DashboardPage() {
           <MetricCard 
             title="Auto Remediations (24h)" 
             value={metrics?.autonomous_remediations ?? 0} 
-            icon={Zap}
+            icon={Zap} 
             trend={18}
             color="purple"
           />
