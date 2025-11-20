@@ -164,12 +164,12 @@ build_services() {
 
   # === [FIX] Сборка DevInfra Agent ===
   log_info "Сборка DevInfra Agent (исправлено)..."
-  if [ -d "services/devinfra-agent" ]; then
-    cd services/devinfra-agent
+  if [ -d "services/devinfra_agent" ]; then
+    cd services/devinfra_agent
     docker build -t devinfra-agent-local:latest .
     cd ../..
   else
-    log_warn "services/devinfra-agent не найден — пропускаем сборку devinfra."
+    log_warn "services/devinfra_agent не найден — пропускаем сборку devinfra."
   fi
 
   # Web UI backend (FastAPI)
