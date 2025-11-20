@@ -27,7 +27,7 @@ type CorrelationService struct {
 	driver     neo4j.DriverWithContext
 	producer   sarama.SyncProducer
 	heuristics HeuristicsConfig
-	mu         sync.RWMutex // защита для адаптации эвристик
+	mu         sync.RWMutex
 }
 
 type Incident struct {
@@ -38,9 +38,8 @@ type Incident struct {
 	Description string    `json:"description"`
 	Severity    string    `json:"severity"`
 	Status      string    `json:"status"`
-	// Поля для Remediation Controller
-	PodName string `json:"pod_name,omitempty"`
-	Reason  string `json:"reason,omitempty"`
+	PodName     string    `json:"pod_name,omitempty"`
+	Reason      string    `json:"reason,omitempty"`
 }
 
 type Correlation struct {
@@ -51,16 +50,11 @@ type Correlation struct {
 	Timestamp  time.Time `json:"timestamp"`
 }
 
-// Обратная связь от SRE / пользователя
 type FeedbackRequest struct {
 	IncidentID      string `json:"incident_id"`
 	IsFalsePositive bool   `json:"is_false_positive"`
 	Comment         string `json:"comment,omitempty"`
 }
-
-// =====================================================
-// Heuristics config (из YAML)
-// =====================================================
 
 type HeuristicsConfig struct {
 	Heuristics map[string]map[string]interface{} `yaml:"heuristics"`
@@ -119,21 +113,14 @@ func (cfg *HeuristicsConfig) StrValue(heuristic, key, fallback string) string {
 	return fallback
 }
 
-// =====================================================
-// Конструктор
-// =====================================================
-
 func NewCorrelationService(uri, username, password, heuristicsPath string, kafkaBrokers []string) (*CorrelationService, error) {
-	// 1. Neo4j Connection
 	driver, err := neo4j.NewDriverWithContext(uri, neo4j.BasicAuth(username, password, ""))
 	if err != nil {
 		return nil, err
 	}
 
-	// 2. Load Heuristics
 	heuristics := loadHeuristics(heuristicsPath)
 
-	// 3. Kafka Producer (Critical for Remediation!)
 	config := sarama.NewConfig()
 	config.Producer.Return.Successes = true
 	config.Producer.RequiredAcks = sarama.WaitForAll
@@ -142,7 +129,7 @@ func NewCorrelationService(uri, username, password, heuristicsPath string, kafka
 	if len(kafkaBrokers) > 0 && kafkaBrokers[0] != "" {
 		producer, err = sarama.NewSyncProducer(kafkaBrokers, config)
 		if err != nil {
-			log.Printf("Warning: Failed to start Kafka producer: %v. Remediation will not work.", err)
+			log.Printf("Warning: Failed to start Kafka producer: %v", err)
 		} else {
 			log.Println("Kafka Producer initialized successfully.")
 		}
@@ -162,16 +149,12 @@ func (s *CorrelationService) Close() {
 	}
 }
 
-// Helper to publish incidents to Kafka
 func (s *CorrelationService) publishIncidentToKafka(incident Incident) {
 	if s.producer == nil {
 		return
 	}
 
-	// Map internal Incident to the format expected by Remediation Controller
-	// Remediation Controller expects: { "id": "...", "pod_name": "...", "reason": "..." }
 	payload, _ := json.Marshal(incident)
-
 	msg := &sarama.ProducerMessage{
 		Topic: "incidents",
 		Value: sarama.ByteEncoder(payload),
@@ -184,10 +167,6 @@ func (s *CorrelationService) publishIncidentToKafka(incident Incident) {
 		log.Printf("-> Sent Incident %s to Kafka (Reason: %s)", incident.ID, incident.Reason)
 	}
 }
-
-// =====================================================
-// Ingestion: eBPF event
-// =====================================================
 
 func (s *CorrelationService) IngestEBPFEvent(event map[string]interface{}) error {
 	ctx := context.Background()
@@ -248,10 +227,6 @@ MERGE (p)-[:GENERATED]->(e)
 	)
 	return err
 }
-
-// =====================================================
-// Ingestion: OTel span
-// =====================================================
 
 func (s *CorrelationService) IngestOTelSpan(span map[string]interface{}) error {
 	ctx := context.Background()
@@ -329,10 +304,6 @@ CALL {
 	return err
 }
 
-// =====================================================
-// Background: Correlation (eBPF <-> OTel)
-// =====================================================
-
 func (s *CorrelationService) RunCorrelation() {
 	ctx := context.Background()
 	ts := time.Now().UTC().Format(time.RFC3339Nano)
@@ -370,10 +341,6 @@ RETURN count(r) AS cnt
 		}
 	}
 }
-
-// =====================================================
-// Background: RCA Heuristics
-// =====================================================
 
 func (s *CorrelationService) RunRCAHeuristics() {
 	ctx := context.Background()
@@ -437,12 +404,11 @@ RETURN rca.id AS id, db.name AS db_name
 			dbName, _ := rec.Get("db_name")
 			log.Printf("🚨 DETECTED: RCAFinding (latency_cascade): %v", id)
 
-			// TRIGGER REMEDIATION
 			s.publishIncidentToKafka(Incident{
 				ID:          toString(id),
 				Type:        "latency_cascade",
-				Reason:      "High Latency",   // Matches Playbook Trigger
-				PodName:     toString(dbName), // Assuming service maps to pod for demo
+				Reason:      "High Latency",
+				PodName:     toString(dbName),
 				Severity:    severity,
 				Description: "DB latency cascade",
 				Timestamp:   time.Now(),
@@ -499,11 +465,10 @@ RETURN rca.id AS id, p.name AS pod_name
 			podName, _ := rec.Get("pod_name")
 			log.Printf("🚨 DETECTED: RCAFinding (oom_restart_latency): %v", id)
 
-			// TRIGGER REMEDIATION
 			s.publishIncidentToKafka(Incident{
 				ID:          toString(id),
 				Type:        "oom_restart_latency",
-				Reason:      "Critical Process Termination", // Matches Playbook Trigger
+				Reason:      "Critical Process Termination",
 				PodName:     toString(podName),
 				Severity:    severity,
 				Description: "Service restart loop detected",
@@ -561,11 +526,10 @@ RETURN rca.id AS id, svc.name as svc_name
 			svcName, _ := rec.Get("svc_name")
 			log.Printf("🚨 DETECTED: RCAFinding (network_degradation): %v", id)
 
-			// TRIGGER REMEDIATION
 			s.publishIncidentToKafka(Incident{
 				ID:          toString(id),
 				Type:        "network_degradation",
-				Reason:      "Network Packet Loss", // Matches Playbook Trigger
+				Reason:      "Network Packet Loss",
 				PodName:     toString(svcName),
 				Severity:    severity,
 				Description: "High network retransmission",
@@ -575,22 +539,18 @@ RETURN rca.id AS id, svc.name as svc_name
 	}
 }
 
-// =====================================================
-// Background: ML Anomaly Detection
-// =====================================================
-
 func (s *CorrelationService) DetectMLAnomalies() {
 	ctx := context.Background()
 	mlURL := getEnv("ML_DETECTOR_URL", "http://ml-anomaly-detector.platform-ml.svc:8000")
 
 	result, err := neo4j.ExecuteQuery(ctx, s.driver,
 		`MATCH (svc:Service)
-		 WHERE svc.p99_latency IS NOT NULL
-		 RETURN svc.name AS name, 
-		        svc.p99_latency AS latency,
-		        coalesce(svc.error_rate, 0.0) AS error_rate,
-		        coalesce(svc.cpu_usage, 0.3) AS cpu,
-		        coalesce(svc.memory_usage, 0.4) AS memory`,
+                 WHERE svc.p99_latency IS NOT NULL
+                 RETURN svc.name AS name,
+                        svc.p99_latency AS latency,
+                        coalesce(svc.error_rate, 0.0) AS error_rate,
+                        coalesce(svc.cpu_usage, 0.3) AS cpu,
+                        coalesce(svc.memory_usage, 0.4) AS memory`,
 		nil,
 		neo4j.EagerResultTransformer,
 		neo4j.ExecuteQueryWithDatabase("neo4j"),
@@ -599,149 +559,6 @@ func (s *CorrelationService) DetectMLAnomalies() {
 		log.Printf("Failed to fetch service metrics: %v", err)
 		return
 	}
-
-	// =====================================================
-	// Feedback Loop: обучение на False Positive
-	// =====================================================
-
-	// HTTP‑обработчик для приёма обратной связи
-	func (s *CorrelationService) HandleFeedback(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-
-		var req FeedbackRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "invalid JSON", http.StatusBadRequest)
-			return
-		}
-		if req.IncidentID == "" {
-			http.Error(w, "incident_id is required", http.StatusBadRequest)
-			return
-		}
-
-		ctx := r.Context()
-
-		// Сохраняем Feedback в граф и вытаскиваем тип инцидента
-		result, err := neo4j.ExecuteQuery(
-			ctx,
-			s.driver,
-			`
-	MATCH (rca:RCAFinding {id: $id})
-	MERGE (fb:Feedback {id: randomUUID()})
-	SET fb.timestamp      = datetime(),
-		fb.false_positive = $fp,
-		fb.comment        = $comment
-	MERGE (fb)-[:FOR]->(rca)
-	RETURN rca.type AS type
-	`,
-			map[string]any{
-				"id":      req.IncidentID,
-				"fp":      req.IsFalsePositive,
-				"comment": req.Comment,
-			},
-			neo4j.EagerResultTransformer,
-			neo4j.ExecuteQueryWithDatabase("neo4j"),
-		)
-		if err != nil {
-			log.Printf("feedback error: %v", err)
-			http.Error(w, "failed to store feedback", http.StatusInternalServerError)
-			return
-		}
-		if len(result.Records) == 0 {
-			http.Error(w, "incident not found", http.StatusNotFound)
-			return
-		}
-
-		ruleTypeAny, _ := result.Records[0].Get("type")
-		ruleType := toString(ruleTypeAny)
-
-		// Если это false positive — пробуем адаптировать пороги
-		if req.IsFalsePositive && ruleType != "" {
-			go s.TuneHeuristics(context.Background(), ruleType)
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"status":    "ok",
-			"rule_type": ruleType,
-		})
-	}
-
-	// Адаптация конфигурации эвристик на основе накопленных False Positive
-	func (s *CorrelationService) TuneHeuristics(ctx context.Context, rcaType string) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-
-		log.Printf("🧠 Tuning heuristics for type=%s based on false positives", rcaType)
-
-		// 1) Смотрим, было ли достаточное количество FP за последние 24 часа
-		result, err := neo4j.ExecuteQuery(
-			ctx,
-			s.driver,
-			`
-	MATCH (rca:RCAFinding {type: $type})<-[:FOR]-(fb:Feedback)
-	WHERE fb.false_positive = true
-	AND fb.timestamp > datetime() - duration('P1D')
-	RETURN count(fb) AS fp_count
-	`,
-			map[string]any{"type": rcaType},
-			neo4j.EagerResultTransformer,
-			neo4j.ExecuteQueryWithDatabase("neo4j"),
-		)
-		if err != nil {
-			log.Printf("TuneHeuristics count error: %v", err)
-			return
-		}
-		if len(result.Records) == 0 {
-			return
-		}
-
-		fpAny, _ := result.Records[0].Get("fp_count")
-		fp := int(toFloat64(fpAny))
-		if fp < 3 {
-			// Пока мало примеров ложных срабатываний — не трогаем
-			log.Printf("TuneHeuristics: only %d false positives for %s, skipping", fp, rcaType)
-			return
-		}
-
-		// 2) Увеличиваем порог confidence на 0.05 в ThresholdConfig в Neo4j
-		result2, err := neo4j.ExecuteQuery(
-			ctx,
-			s.driver,
-			`
-	MATCH (cfg:ThresholdConfig {heuristic: $type, parameter: 'confidence'})
-	SET cfg.value = least(cfg.value + 0.05, 0.99),
-		cfg.last_updated = datetime()
-	RETURN cfg.value AS new_value
-	`,
-			map[string]any{"type": rcaType},
-			neo4j.EagerResultTransformer,
-			neo4j.ExecuteQueryWithDatabase("neo4j"),
-		)
-		if err != nil {
-			log.Printf("TuneHeuristics update error: %v", err)
-			return
-		}
-		if len(result2.Records) == 0 {
-			log.Printf("TuneHeuristics: no ThresholdConfig found for %s.confidence", rcaType)
-			return
-		}
-
-		newValAny, _ := result2.Records[0].Get("new_value")
-		newVal := toFloat64(newValAny)
-
-		// 3) Обновляем конфиг в памяти, чтобы не ждать рестарта/релода
-		if h, ok := s.heuristics.Heuristics[rcaType]; ok {
-			h["confidence"] = newVal
-			s.heuristics.Heuristics[rcaType] = h
-			log.Printf("✅ Updated in-memory confidence for heuristic '%s' to %.2f", rcaType, newVal)
-		} else {
-			log.Printf("TuneHeuristics: heuristic '%s' not found in in-memory config", rcaType)
-		}
-	}
-
 
 	for _, rec := range result.Records {
 		name, _ := rec.Get("name")
@@ -761,7 +578,6 @@ func (s *CorrelationService) DetectMLAnomalies() {
 		body, _ := json.Marshal(payload)
 		resp, err := http.Post(mlURL+"/predict", "application/json", bytes.NewBuffer(body))
 		if err != nil {
-			// Silent fail if ML service is down
 			continue
 		}
 		defer resp.Body.Close()
@@ -805,7 +621,6 @@ func (s *CorrelationService) createMLAnomalyIncident(serviceName string, confide
 	)
 	log.Printf("Created ML anomaly incident for service %s (confidence: %.2f)", serviceName, confidence)
 
-	// TRIGGER REMEDIATION
 	s.publishIncidentToKafka(Incident{
 		ID:         id,
 		Type:       "ml_anomaly",
@@ -817,9 +632,136 @@ func (s *CorrelationService) createMLAnomalyIncident(serviceName string, confide
 	})
 }
 
-// =====================================================
-// Background: Adaptive Thresholds
-// =====================================================
+// HTTP‑обработчик для приёма обратной связи
+func (s *CorrelationService) HandleFeedback(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req FeedbackRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+	if req.IncidentID == "" {
+		http.Error(w, "incident_id is required", http.StatusBadRequest)
+		return
+	}
+
+	ctx := r.Context()
+
+	result, err := neo4j.ExecuteQuery(
+		ctx,
+		s.driver,
+		`
+        MATCH (rca:RCAFinding {id: $id})
+        MERGE (fb:Feedback {id: randomUUID()})
+        SET fb.timestamp      = datetime(),
+                fb.false_positive = $fp,
+                fb.comment        = $comment
+        MERGE (fb)-[:FOR]->(rca)
+        RETURN rca.type AS type
+        `,
+		map[string]any{
+			"id":      req.IncidentID,
+			"fp":      req.IsFalsePositive,
+			"comment": req.Comment,
+		},
+		neo4j.EagerResultTransformer,
+		neo4j.ExecuteQueryWithDatabase("neo4j"),
+	)
+	if err != nil {
+		log.Printf("feedback error: %v", err)
+		http.Error(w, "failed to store feedback", http.StatusInternalServerError)
+		return
+	}
+	if len(result.Records) == 0 {
+		http.Error(w, "incident not found", http.StatusNotFound)
+		return
+	}
+
+	ruleTypeAny, _ := result.Records[0].Get("type")
+	ruleType := toString(ruleTypeAny)
+
+	if req.IsFalsePositive && ruleType != "" {
+		go s.TuneHeuristics(context.Background(), ruleType)
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"status":    "ok",
+		"rule_type": ruleType,
+	})
+}
+
+func (s *CorrelationService) TuneHeuristics(ctx context.Context, rcaType string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	log.Printf("🧠 Tuning heuristics for type=%s based on false positives", rcaType)
+
+	result, err := neo4j.ExecuteQuery(
+		ctx,
+		s.driver,
+		`
+        MATCH (rca:RCAFinding {type: $type})<-[:FOR]-(fb:Feedback)
+        WHERE fb.false_positive = true
+        AND fb.timestamp > datetime() - duration('P1D')
+        RETURN count(fb) AS fp_count
+        `,
+		map[string]any{"type": rcaType},
+		neo4j.EagerResultTransformer,
+		neo4j.ExecuteQueryWithDatabase("neo4j"),
+	)
+	if err != nil {
+		log.Printf("TuneHeuristics count error: %v", err)
+		return
+	}
+	if len(result.Records) == 0 {
+		return
+	}
+
+	fpAny, _ := result.Records[0].Get("fp_count")
+	fp := int(toFloat64(fpAny))
+	if fp < 3 {
+		log.Printf("TuneHeuristics: only %d false positives for %s, skipping", fp, rcaType)
+		return
+	}
+
+	result2, err := neo4j.ExecuteQuery(
+		ctx,
+		s.driver,
+		`
+        MATCH (cfg:ThresholdConfig {heuristic: $type, parameter: 'confidence'})
+        SET cfg.value = least(cfg.value + 0.05, 0.99),
+                cfg.last_updated = datetime()
+        RETURN cfg.value AS new_value
+        `,
+		map[string]any{"type": rcaType},
+		neo4j.EagerResultTransformer,
+		neo4j.ExecuteQueryWithDatabase("neo4j"),
+	)
+	if err != nil {
+		log.Printf("TuneHeuristics update error: %v", err)
+		return
+	}
+	if len(result2.Records) == 0 {
+		log.Printf("TuneHeuristics: no ThresholdConfig found for %s.confidence", rcaType)
+		return
+	}
+
+	newValAny, _ := result2.Records[0].Get("new_value")
+	newVal := toFloat64(newValAny)
+
+	if h, ok := s.heuristics.Heuristics[rcaType]; ok {
+		h["confidence"] = newVal
+		s.heuristics.Heuristics[rcaType] = h
+		log.Printf("✅ Updated in-memory confidence for heuristic '%s' to %.2f", rcaType, newVal)
+	} else {
+		log.Printf("TuneHeuristics: heuristic '%s' not found in in-memory config", rcaType)
+	}
+}
 
 func (s *CorrelationService) initThresholdConfig() {
 	ctx := context.Background()
@@ -828,7 +770,7 @@ func (s *CorrelationService) initThresholdConfig() {
 		for key, val := range params {
 			_, _ = neo4j.ExecuteQuery(ctx, s.driver,
 				`MERGE (cfg:ThresholdConfig {heuristic: $heuristic, parameter: $key})
-				 ON CREATE SET cfg.value = $value, cfg.last_updated = datetime()`,
+                                 ON CREATE SET cfg.value = $value, cfg.last_updated = datetime()`,
 				map[string]any{
 					"heuristic": heuristic,
 					"key":       key,
@@ -846,9 +788,9 @@ func (s *CorrelationService) AdaptThresholds() {
 
 	result, _ := neo4j.ExecuteQuery(ctx, s.driver,
 		`MATCH (r:RCAFinding {type: 'latency_cascade'})
-		 WHERE r.remediation_completed >= datetime() - duration('PT10M')
-		   AND r.remediation_success = true
-		 RETURN count(*) AS cnt`,
+                 WHERE r.remediation_completed >= datetime() - duration('PT10M')
+                   AND r.remediation_success = true
+                 RETURN count(*) AS cnt`,
 		nil,
 		neo4j.EagerResultTransformer,
 		neo4j.ExecuteQueryWithDatabase("neo4j"),
@@ -859,9 +801,9 @@ func (s *CorrelationService) AdaptThresholds() {
 		if c, ok := cnt.(int64); ok && c > 5 {
 			_, _ = neo4j.ExecuteQuery(ctx, s.driver,
 				`MATCH (cfg:ThresholdConfig {heuristic: 'latency_cascade', parameter: 'db_p99_latency'})
-				 SET cfg.value = cfg.value * 1.05,
-				     cfg.last_updated = datetime()
-				 RETURN cfg.value AS new_value`,
+                                 SET cfg.value = cfg.value * 1.05,
+                                     cfg.last_updated = datetime()
+                                 RETURN cfg.value AS new_value`,
 				nil,
 				neo4j.EagerResultTransformer,
 				neo4j.ExecuteQueryWithDatabase("neo4j"),
@@ -871,10 +813,6 @@ func (s *CorrelationService) AdaptThresholds() {
 	}
 }
 
-// =====================================================
-// REST API
-// =====================================================
-
 func (s *CorrelationService) GetIncidents(limit int) ([]Incident, error) {
 	ctx := context.Background()
 
@@ -883,12 +821,12 @@ func (s *CorrelationService) GetIncidents(limit int) ([]Incident, error) {
 		s.driver,
 		`
 MATCH (rca:RCAFinding)
-RETURN rca.id as id, 
-       rca.type as type, 
+RETURN rca.id as id,
+       rca.type as type,
        rca.confidence as confidence,
-       rca.timestamp as timestamp, 
+       rca.timestamp as timestamp,
        rca.description as description,
-       rca.severity as severity, 
+       rca.severity as severity,
        rca.status as status
 ORDER BY rca.timestamp DESC
 LIMIT $limit
@@ -943,15 +881,15 @@ MATCH (rca:RCAFinding {id: $id})
 OPTIONAL MATCH path = (rca)-[rels*1..3]->(node)
 WITH rca,
      [n IN nodes(path) | {
-       id: elementId(n), 
-       labels: labels(n), 
+       id: elementId(n),
+       labels: labels(n),
        properties: properties(n)
      }] as nodes,
      [r IN rels(path) | {
-       id: elementId(r), 
-       type: type(r), 
-       start: elementId(startNode(r)), 
-       end: elementId(endNode(r)), 
+       id: elementId(r),
+       type: type(r),
+       start: elementId(startNode(r)),
+       end: elementId(endNode(r)),
        properties: properties(r)
      }] as relationships
 RETURN rca, nodes, relationships
@@ -988,8 +926,8 @@ func (s *CorrelationService) GetCorrelations(limit int) ([]Correlation, error) {
 		s.driver,
 		`
 MATCH (e:EBPFEvent)-[r:CORRELATES_WITH]->(span:OTelSpan)
-RETURN elementId(r) AS id, 
-       e.id AS ebpf_event, 
+RETURN elementId(r) AS id,
+       e.id AS ebpf_event,
        span.span_id AS otel_span,
        r.confidence AS confidence,
        r.timestamp AS timestamp
@@ -1031,10 +969,6 @@ LIMIT $limit
 	return corrs, nil
 }
 
-// =====================================================
-// Kafka consumers
-// =====================================================
-
 func (s *CorrelationService) ConsumeEBPFEvents(brokers []string) {
 	config := sarama.NewConfig()
 	config.Consumer.Return.Errors = true
@@ -1045,7 +979,6 @@ func (s *CorrelationService) ConsumeEBPFEvents(brokers []string) {
 	}
 	defer consumer.Close()
 
-	// Note: "telemetry.ebpf" matches vector-tetragon-shipper.yaml
 	partitionConsumer, err := consumer.ConsumePartition("telemetry.ebpf", 0, sarama.OffsetNewest)
 	if err != nil {
 		log.Printf("Failed to consume partition for eBPF: %v", err)
@@ -1094,10 +1027,6 @@ func (s *CorrelationService) ConsumeOTelSpans(brokers []string) {
 	}
 }
 
-// =====================================================
-// HTTP handlers
-// =====================================================
-
 func main() {
 	neo4jURI := getEnv("NEO4J_URI", "bolt://neo4j.platform-neo4j.svc:7687")
 	neo4jUser := getEnv("NEO4J_USER", "neo4j")
@@ -1116,14 +1045,12 @@ func main() {
 
 	service.initThresholdConfig()
 
-	// Kafka consumers
 	if enableKafka {
 		go service.ConsumeEBPFEvents(kafkaBrokers)
 		go service.ConsumeOTelSpans(kafkaBrokers)
 		log.Println("Kafka consumers started")
 	}
 
-	// Background loops
 	go func() {
 		ticker := time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
@@ -1156,7 +1083,6 @@ func main() {
 		}
 	}()
 
-	// HTTP handlers
 	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("OK"))
@@ -1258,16 +1184,11 @@ func main() {
 		_ = json.NewEncoder(w).Encode(rca)
 	})
 
-	// NEW: Feedback Loop endpoint
-    http.HandleFunc("/api/feedback", service.HandleFeedback)
+	http.HandleFunc("/api/feedback", service.HandleFeedback)
 
 	log.Println("Starting AIOps correlator on :8080")
 	log.Fatal(http.ListenAndServe(":8080", nil))
 }
-
-// =====================================================
-// Utility functions
-// =====================================================
 
 func getEnv(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
