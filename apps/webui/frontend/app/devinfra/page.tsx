@@ -2,15 +2,7 @@
 
 import React, { useState, useRef, useEffect } from 'react';
 import { Toaster, toast } from 'react-hot-toast';
-import {
-  Send,
-  Play,
-  Loader2,
-  Terminal,
-  Code,
-  User,
-  Bot,
-} from 'lucide-react';
+import { Send, Play, Loader2, Terminal, Code, User, Bot } from 'lucide-react';
 
 interface Message {
   role: 'user' | 'assistant';
@@ -58,8 +50,7 @@ export default function DevInfraPage() {
         ...prev,
         {
           role: 'assistant',
-          content:
-            data.summary || "Here's the proposed infrastructure plan:",
+          content: data.summary || "Here's the proposed infrastructure plan:",
           type: 'plan',
           data,
         },
@@ -116,28 +107,30 @@ export default function DevInfraPage() {
   };
 
   return (
-    <div className="flex flex-col h-full gradient-bg-dark">
+    <div className="min-h-full space-y-8">
       <Toaster />
 
-      {/* Header */}
-      <header className="glass-card m-0 mb-4 p-4 rounded-3xl shadow-2xl">
-        <div className="flex items-center">
-          <Terminal className="text-blue-400 mr-3" size={28} />
-          <div>
-            <h1 className="text-xl font-bold text-white">DevInfra Agent</h1>
-            <p className="text-white/60 text-sm">
-              AI-powered infrastructure automation
-            </p>
+      {/* Header - ИСПРАВЛЕНО: добавил padding и margin */}
+      <div className="glass-card p-10 rounded-[32px]">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-4">
+            <Terminal className="text-indigo-400" size={32} strokeWidth={1.5} />
+            <div>
+              <h1 className="text-3xl font-bold text-white">DevInfra Agent</h1>
+              <p className="text-white/50 text-base mt-1">
+                AI-powered infrastructure automation
+              </p>
+            </div>
           </div>
-          <span className="ml-auto px-3 py-1 bg-green-500/20 border border-green-500/50 text-green-300 text-xs rounded-full font-mono">
+          <span className="px-4 py-2 bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-sm rounded-full font-mono">
             ● Active
           </span>
         </div>
-      </header>
+      </div>
 
-      {/* Chat Area */}
-      <div className="flex-1 overflow-y-auto pr-4 space-y-6">
-        <div className="max-w-4xl mx-auto space-y-6">
+      {/* Chat Area - ИСПРАВЛЕНО: добавил правильный padding и space-y */}
+      <div className="glass-strong p-10 rounded-[32px] min-h-[600px] max-h-[70vh] overflow-y-auto">
+        <div className="space-y-8">
           {messages.map((msg, idx) => (
             <div
               key={idx}
@@ -148,39 +141,39 @@ export default function DevInfraPage() {
               <div
                 className={`max-w-3xl ${
                   msg.role === 'user'
-                    ? 'bg-blue-600 text-white rounded-3xl rounded-br-none'
-                    : 'glass-card text-white rounded-3xl rounded-bl-none'
-                } p-5 shadow-xl`}
+                    ? 'bg-indigo-600/80 text-white rounded-[28px] rounded-br-md'
+                    : 'glass-card text-white rounded-[28px] rounded-bl-md'
+                } p-8 shadow-xl`}
               >
-                <div className="flex items-start gap-3 mb-2">
+                <div className="flex items-start gap-4 mb-4">
                   {msg.role === 'user' ? (
-                    <User size={20} className="mt-1" />
+                    <User size={22} className="mt-1" strokeWidth={1.5} />
                   ) : (
-                    <Bot size={20} className="mt-1 text-blue-400" />
+                    <Bot size={22} className="mt-1 text-indigo-300" strokeWidth={1.5} />
                   )}
-                  <span className="font-semibold text-sm">
+                  <span className="font-semibold text-base">
                     {msg.role === 'user' ? 'You' : 'Agent'}
                   </span>
                 </div>
 
-                <div className="whitespace-pre-wrap ml-8">{msg.content}</div>
+                <div className="whitespace-pre-wrap ml-10 text-base leading-relaxed">
+                  {msg.content}
+                </div>
 
                 {msg.type === 'plan' && msg.data && (
-                  <div className="mt-4 bg-black/30 rounded-2xl p-4 border border-white/10">
-                    <div className="flex items-center text-sm font-bold text-white/80 mb-3">
-                      <Code className="w-4 h-4 mr-2" /> Generated Infrastructure
-                      Plan:
+                  <div className="mt-6 bg-black/30 rounded-3xl p-6 border border-white/10">
+                    <div className="flex items-center text-sm font-bold text-white/70 mb-4">
+                      <Code className="w-5 h-5 mr-2" /> Generated Infrastructure Plan:
                     </div>
-                    <pre className="text-xs font-mono bg-gray-900 text-green-400 p-3 rounded-xl overflow-x-auto max-h-64 border border-green-500/20">
-                      {msg.data.plan ||
-                        JSON.stringify(msg.data.actions, null, 2)}
+                    <pre className="text-sm font-mono bg-zinc-950 text-emerald-400 p-5 rounded-2xl overflow-x-auto max-h-72 border border-emerald-500/20">
+                      {msg.data.plan || JSON.stringify(msg.data.actions, null, 2)}
                     </pre>
-                    <div className="mt-4 flex justify-end">
+                    <div className="mt-6 flex justify-end">
                       <button
                         onClick={() => handleApply(msg.data)}
-                        className="flex items-center bg-green-600 hover:bg-green-700 text-white px-5 py-2.5 rounded-xl transition shadow-lg font-medium text-sm"
+                        className="flex items-center bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-3 rounded-2xl transition-all shadow-lg font-medium text-base hover:scale-105 duration-200"
                       >
-                        <Play className="w-4 h-4 mr-2" />
+                        <Play className="w-5 h-5 mr-2" />
                         Approve & Apply
                       </button>
                     </div>
@@ -192,11 +185,9 @@ export default function DevInfraPage() {
 
           {isLoading && (
             <div className="flex justify-start">
-              <div className="glass-card p-4 rounded-3xl rounded-bl-none flex items-center space-x-3">
-                <Loader2 className="w-5 h-5 text-blue-400 animate-spin" />
-                <span className="text-white text-sm">
-                  Agent is thinking...
-                </span>
+              <div className="glass-card p-6 rounded-[28px] rounded-bl-md flex items-center space-x-4">
+                <Loader2 className="w-6 h-6 text-indigo-400 animate-spin" />
+                <span className="text-white text-base">Agent is thinking...</span>
               </div>
             </div>
           )}
@@ -204,9 +195,9 @@ export default function DevInfraPage() {
         </div>
       </div>
 
-      {/* Input Area */}
-      <div className="glass-card mt-4 p-4 rounded-3xl shadow-2xl">
-        <div className="max-w-4xl mx-auto relative">
+      {/* Input Area - ИСПРАВЛЕНО: добавил правильный padding */}
+      <div className="glass-card p-8 rounded-[32px]">
+        <div className="relative">
           <textarea
             value={input}
             onChange={(e) => setInput(e.target.value)}
@@ -217,18 +208,18 @@ export default function DevInfraPage() {
               }
             }}
             placeholder="Describe infrastructure needs (e.g., 'Deploy Postgres with 2 replicas')..."
-            className="w-full bg-black/30 border-0 rounded-2xl px-4 py-3 pr-14 text-white placeholder-white/50 focus:ring-2 focus:ring-blue-500 transition resize-none"
-            rows={2}
+            className="w-full bg-black/30 border-0 rounded-3xl px-6 py-5 pr-16 text-white placeholder-white/40 focus:ring-2 focus:ring-indigo-500/50 transition resize-none text-base"
+            rows={3}
           />
           <button
             onClick={handleSend}
             disabled={isLoading || !input.trim()}
-            className="absolute right-2 bottom-2 p-3 bg-blue-600 text-white rounded-xl hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition"
+            className="absolute right-3 bottom-3 p-4 bg-indigo-600 text-white rounded-2xl hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed transition-all hover:scale-105 duration-200"
           >
             <Send className="w-5 h-5" />
           </button>
         </div>
-        <p className="text-center text-xs text-white/50 mt-3">
+        <p className="text-center text-sm text-white/40 mt-4">
           AI can make mistakes. Always review the plan before applying.
         </p>
       </div>
