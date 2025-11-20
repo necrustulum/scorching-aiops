@@ -44,29 +44,29 @@ export default function ApprovalsPage() {
   };
 
   return (
-    <div className="space-y-10">
+    <div className="space-y-12">
       <Toaster />
 
       {/* Header */}
-      <section className="glass-card p-10 rounded-[28px]">
+      <section className="glass-card py-8 px-10">
         <h1 className="text-4xl font-bold text-white mb-3 flex items-center tracking-tight">
           <Clock className="mr-4 text-orange-400" size={40} strokeWidth={1.5} />
           Manual Approvals Required
         </h1>
-        <p className="text-white/60 text-lg">
+        <p className="text-white/60 text-base">
           Critical automated actions pending SRE confirmation
         </p>
       </section>
 
       {/* Approvals List */}
-      <section className="space-y-5 mb-4">
+      <section className="space-y-6">
         {loading ? (
-          <div className="glass-card p-16 rounded-[28px] text-center">
+          <div className="glass-card p-14 text-center">
             <div className="w-14 h-14 border-4 border-white/20 border-t-indigo-400 rounded-full animate-spin mx-auto mb-6" />
             <p className="text-white text-lg">Loading pending approvals...</p>
           </div>
         ) : items.length === 0 ? (
-          <div className="glass-card p-18 rounded-[28px] text-center">
+          <div className="glass-card p-16 text-center">
             <Check className="w-24 h-24 text-emerald-400 mx-auto mb-6" strokeWidth={1.5} />
             <p className="text-3xl font-semibold text-white mb-3">All Clear</p>
             <p className="text-white/50 text-lg">
@@ -77,7 +77,7 @@ export default function ApprovalsPage() {
           items.map((item) => (
             <div
               key={item.incident_id}
-              className="glass-interactive p-7 rounded-[28px] hover:scale-[1.01] transition-all"
+              className="glass-interactive p-7 hover:scale-[1.01] transition-all"
             >
               <div className="flex items-center justify-between gap-6">
                 <div className="flex-1 space-y-3">

@@ -31,7 +31,7 @@ export default function DevInfraPage() {
     if (!input.trim()) return;
 
     const userMsg: Message = { role: 'user', content: input };
-    setMessages(prev => [...prev, userMsg]);
+    setMessages((prev) => [...prev, userMsg]);
     setInput('');
     setIsLoading(true);
 
@@ -45,7 +45,7 @@ export default function DevInfraPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Failed to generate plan');
 
-      setMessages(prev => [
+      setMessages((prev) => [
         ...prev,
         {
           role: 'assistant',
@@ -55,7 +55,7 @@ export default function DevInfraPage() {
         },
       ]);
     } catch (e) {
-      setMessages(prev => [
+      setMessages((prev) => [
         ...prev,
         {
           role: 'assistant',
@@ -82,7 +82,7 @@ export default function DevInfraPage() {
 
       toast.success('Changes applied successfully!', { id: toastId });
 
-      setMessages(prev => [
+      setMessages((prev) => [
         ...prev,
         {
           role: 'assistant',
@@ -94,7 +94,7 @@ export default function DevInfraPage() {
       ]);
     } catch (e) {
       toast.error('Failed to apply changes', { id: toastId });
-      setMessages(prev => [
+      setMessages((prev) => [
         ...prev,
         {
           role: 'assistant',
@@ -106,17 +106,17 @@ export default function DevInfraPage() {
   };
 
   return (
-    <div className="min-h-full max-w-5xl mx-auto space-y-8">
+    <div className="space-y-12">
       <Toaster />
 
-      {/* Header: не прилипает к верху и краям */}
-      <section className="glass-card p-8 rounded-[28px] mt-2">
+      {/* Header */}
+      <section className="glass-card py-7 px-9">
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-4">
-            <Terminal className="text-indigo-300" size={28} strokeWidth={1.5} />
+            <Terminal className="text-indigo-300" size={26} strokeWidth={1.5} />
             <div>
               <h1 className="text-2xl font-semibold text-white">DevInfra Agent</h1>
-              <p className="text-sm text-white/60 mt-1">
+              <p className="text-xs text-white/60 mt-1">
                 AI‑powered infrastructure automation
               </p>
             </div>
@@ -127,27 +127,27 @@ export default function DevInfraPage() {
         </div>
       </section>
 
-      {/* Chat panel: фиксированная ширина, видимая высота, светлый текст */}
-      <section className="glass-strong p-6 rounded-[28px] min-h-[320px] max-h-[60vh] overflow-y-auto space-y-6">
+      {/* Chat */}
+      <section className="glass-strong p-6 min-h-[260px] max-h-[55vh] overflow-y-auto space-y-6">
         {messages.map((msg, idx) => (
           <div
             key={idx}
             className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
           >
             <div
-              className={`max-w-[80%] rounded-[24px] shadow-lg ${
+              className={`max-w-[80%] rounded-[22px] shadow-lg px-5 py-4 ${
                 msg.role === 'user'
                   ? 'bg-indigo-600/85 text-white'
                   : 'glass-card bg-white/5 text-white'
-              } p-5`}
+              }`}
             >
-              <div className="flex items-center gap-3 mb-3">
+              <div className="flex items-center gap-3 mb-2">
                 {msg.role === 'user' ? (
                   <User size={18} className="opacity-80" />
                 ) : (
                   <Bot size={18} className="text-indigo-200" />
                 )}
-                <span className="text-xs uppercase tracking-wide text-white/60">
+                <span className="text-[11px] uppercase tracking-wide text-white/60">
                   {msg.role === 'user' ? 'You' : 'Agent'}
                 </span>
               </div>
@@ -182,7 +182,7 @@ export default function DevInfraPage() {
 
         {isLoading && (
           <div className="flex justify-start">
-            <div className="glass-card px-4 py-3 rounded-[20px] flex items-center gap-3">
+            <div className="glass-card px-4 py-3 rounded-[18px] flex items-center gap-3">
               <Loader2 className="w-4 h-4 text-indigo-300 animate-spin" />
               <span className="text-xs text-white/80">Agent is thinking…</span>
             </div>
@@ -191,20 +191,20 @@ export default function DevInfraPage() {
         <div ref={scrollRef} />
       </section>
 
-      {/* Input: отделён от чата, большая зона клика, читаемый плейсхолдер */}
-      <section className="glass-card p-5 rounded-[28px] mb-4">
+      {/* Input */}
+      <section className="glass-card p-5">
         <div className="relative">
           <textarea
             value={input}
-            onChange={e => setInput(e.target.value)}
-            onKeyDown={e => {
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 handleSend();
               }
             }}
             placeholder="Describe infrastructure needs (e.g., 'Deploy Postgres with 2 replicas')…"
-            className="w-full bg-black/40 border border-white/10 rounded-2xl px-4 py-3 pr-12 text-sm text-white/90 placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-indigo-500/60 focus:border-indigo-400 transition resize-none"
+            className="w-full bg-black/40 border border-white/10 rounded-2xl px-4 py-3 pr-11 text-sm text-white/90 placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-indigo-500/60 focus:border-indigo-400 transition resize-none"
             rows={2}
           />
           <button

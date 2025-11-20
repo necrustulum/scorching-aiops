@@ -45,10 +45,9 @@ export default function RootLayout({
             </div>
           </aside>
 
-          {/* Main content */}
+          {/* Main content container: ВСЕ вертикальные отступы и «воздух» */}
           <main className="flex-1 overflow-y-auto bg-black">
             <div className="w-full flex justify-center">
-              {/* ИМЕННО ЗДЕСЬ: большие отступы сверху/снизу + расстояние между секциями */}
               <div className="w-full max-w-6xl px-10 pt-16 pb-12 space-y-12">
                 {children}
               </div>
@@ -60,7 +59,15 @@ export default function RootLayout({
   );
 }
 
-function NavItem({ href, icon, label }: { href: string; icon: React.ReactNode; label: string }) {
+function NavItem({
+  href,
+  icon,
+  label,
+}: {
+  href: string;
+  icon: React.ReactNode;
+  label: string;
+}) {
   return (
     <Link
       href={href}

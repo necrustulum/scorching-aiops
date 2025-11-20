@@ -56,7 +56,7 @@ const MetricCard = ({
   };
 
   return (
-    <div className="glass-card rounded-[28px] py-8 px-8 hover:scale-[1.02] transition-all duration-300">
+    <div className="glass-card py-8 px-8 hover:scale-[1.02] transition-all duration-300">
       <div className="flex items-start justify-between mb-5">
         <div
           className={`bg-gradient-to-br ${colorClasses[color]} p-5 rounded-3xl backdrop-blur-sm border border-white/10`}
@@ -154,7 +154,7 @@ export default function DashboardPage() {
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center">
-        <div className="glass-card p-12 rounded-[28px] text-center">
+        <div className="glass-card p-12 text-center">
           <div className="w-14 h-14 border-4 border-white/20 border-t-indigo-400 rounded-full animate-spin mx-auto mb-6" />
           <p className="text-white text-lg">Loading dashboard...</p>
         </div>
@@ -166,8 +166,8 @@ export default function DashboardPage() {
     <div className="space-y-12">
       <Toaster position="top-right" />
 
-      {/* Header – увеличен внутренний padding и уменьшен шрифт, чтобы не лез в края */}
-      <section className="glass-card rounded-[28px] py-8 px-10">
+      {/* Header */}
+      <section className="glass-card py-8 px-10">
         <h1 className="text-4xl font-bold text-white mb-2 tracking-tight">
           Platform Overview
         </h1>
@@ -176,7 +176,7 @@ export default function DashboardPage() {
         </p>
       </section>
 
-      {/* KPI Grid – большой gap по горизонтали, «воздух» между плитками */}
+      {/* KPI Grid */}
       <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-8">
         <MetricCard
           title="Active Incidents"
@@ -210,8 +210,8 @@ export default function DashboardPage() {
         />
       </section>
 
-      {/* Active Incidents – разделён по вертикали от KPI за счёт space-y-12 в layout */}
-      <section className="glass-strong p-10 rounded-[28px] mb-4">
+      {/* Active Incidents */}
+      <section className="glass-strong p-10">
         <div className="flex items-center justify-between mb-8">
           <h2 className="text-3xl font-bold text-white flex items-center">
             <Activity className="mr-4 text-indigo-400" size={32} strokeWidth={1.5} />
