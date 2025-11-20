@@ -49,35 +49,35 @@ const MetricCard = ({
   color = 'blue',
 }: MetricCardProps) => {
   const colorClasses: Record<string, string> = {
-    blue: 'from-blue-500/20 to-purple-500/20 text-blue-400',
-    green: 'from-green-500/20 to-emerald-500/20 text-green-400',
-    orange: 'from-orange-500/20 to-red-500/20 text-orange-400',
-    purple: 'from-purple-500/20 to-pink-500/20 text-purple-400',
+    blue: 'from-indigo-500/15 to-purple-500/15 text-indigo-300',
+    green: 'from-emerald-500/15 to-teal-500/15 text-emerald-300',
+    orange: 'from-orange-500/15 to-red-500/15 text-orange-300',
+    purple: 'from-violet-500/15 to-fuchsia-500/15 text-violet-300',
   };
 
   return (
-    <div className="glass-card p-6 rounded-3xl hover:scale-105 transition-transform duration-300">
-      <div className="flex items-start justify-between mb-4">
+    <div className="glass-card p-8 rounded-3xl hover:scale-[1.02] transition-all duration-300">
+      <div className="flex items-start justify-between mb-6">
         <div
-          className={`bg-gradient-to-br ${colorClasses[color]} p-4 rounded-2xl backdrop-blur-sm border border-white/20`}
+          className={`bg-gradient-to-br ${colorClasses[color]} p-5 rounded-3xl backdrop-blur-sm border border-white/10`}
         >
-          <Icon size={28} className="text-white" />
+          <Icon size={32} className="text-white" />
         </div>
         {trend !== null && trend !== undefined && (
           <div
-            className={`flex items-center text-sm font-semibold ${
-              trend > 0 ? 'text-green-400' : 'text-red-400'
+            className={`flex items-center text-sm font-semibold px-3 py-1.5 rounded-full ${
+              trend > 0 ? 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/20' : 'bg-red-500/10 text-red-300 border border-red-500/20'
             }`}
           >
-            <TrendingUp size={16} className="mr-1" />
+            <TrendingUp size={14} className="mr-1.5" />
             {Math.abs(trend)}%
           </div>
         )}
       </div>
-      <p className="text-sm font-medium text-white/70 mb-1">{title}</p>
-      <p className="text-4xl font-bold text-white">
+      <p className="text-sm font-medium text-white/60 mb-2">{title}</p>
+      <p className="text-5xl font-bold text-white">
         {value}
-        <span className="text-xl font-medium ml-1 text-white/80">{unit}</span>
+        <span className="text-2xl font-medium ml-2 text-white/70">{unit}</span>
       </p>
     </div>
   );
@@ -89,24 +89,24 @@ const IncidentRow = ({ incident }: { incident: Incident }) => {
     { bg: string; border: string; text: string }
   > = {
     critical: {
-      bg: 'bg-red-500/20',
-      border: 'border-red-500/50',
+      bg: 'bg-red-500/10',
+      border: 'border-red-500/30',
       text: 'text-red-300',
     },
     high: {
-      bg: 'bg-orange-500/20',
-      border: 'border-orange-500/50',
+      bg: 'bg-orange-500/10',
+      border: 'border-orange-500/30',
       text: 'text-orange-300',
     },
     medium: {
-      bg: 'bg-yellow-500/20',
-      border: 'border-yellow-500/50',
+      bg: 'bg-yellow-500/10',
+      border: 'border-yellow-500/30',
       text: 'text-yellow-300',
     },
     low: {
-      bg: 'bg-gray-500/20',
-      border: 'border-gray-500/50',
-      text: 'text-gray-300',
+      bg: 'bg-zinc-500/10',
+      border: 'border-zinc-500/30',
+      text: 'text-zinc-300',
     },
   };
 
@@ -114,28 +114,28 @@ const IncidentRow = ({ incident }: { incident: Incident }) => {
 
   return (
     <Link href={`/incidents/${incident.id}`}>
-      <div className="glass-interactive p-4 rounded-2xl mb-3 group">
+      <div className="glass-interactive p-6 rounded-3xl mb-4 group">
         <div className="flex items-center justify-between">
-          <div className="flex items-center space-x-4">
+          <div className="flex items-center space-x-6">
             <span
-              className={`px-3 py-1 text-xs font-bold rounded-full border ${config.bg} ${config.border} ${config.text}`}
+              className={`px-4 py-2 text-xs font-bold rounded-full border ${config.bg} ${config.border} ${config.text}`}
             >
               {incident.severity.toUpperCase()}
             </span>
-            <span className="font-mono text-sm text-blue-300 group-hover:text-blue-200 transition-colors">
+            <span className="font-mono text-base text-indigo-300 group-hover:text-indigo-200 transition-colors">
               {incident.id}
             </span>
-            <span className="text-sm text-white/80 hidden md:block">
+            <span className="text-base text-white/70 hidden md:block">
               {incident.type}
             </span>
           </div>
-          <div className="flex items-center space-x-3">
-            <span className="text-xs text-white/60">
+          <div className="flex items-center space-x-4">
+            <span className="text-sm text-white/50">
               {new Date(incident.timestamp).toLocaleTimeString()}
             </span>
             <ArrowRight
-              size={16}
-              className="text-white/40 group-hover:text-white/80 group-hover:translate-x-1 transition-all"
+              size={18}
+              className="text-white/30 group-hover:text-white/70 group-hover:translate-x-1 transition-all"
             />
           </div>
         </div>
@@ -164,30 +164,30 @@ export default function DashboardPage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen gradient-bg flex items-center justify-center">
-        <div className="glass-card p-8 rounded-3xl text-center">
-          <div className="w-12 h-12 border-4 border-white/30 border-t-white rounded-full animate-spin mx-auto mb-4" />
-          <p className="text-white">Loading dashboard...</p>
+      <div className="min-h-screen flex items-center justify-center">
+        <div className="glass-card p-10 rounded-3xl text-center">
+          <div className="w-14 h-14 border-4 border-white/20 border-t-indigo-400 rounded-full animate-spin mx-auto mb-6" />
+          <p className="text-white text-lg">Loading dashboard...</p>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="min-h-full gradient-bg">
+    <div className="min-h-full">
       <Toaster position="top-right" />
 
-      <div className="max-w-7xl mx-auto space-y-8">
+      <div className="max-w-7xl mx-auto space-y-10">
         {/* Header */}
-        <div className="glass-card p-8 rounded-3xl">
-          <h1 className="text-4xl font-bold text-white mb-2">Platform Overview</h1>
-          <p className="text-white/70">
+        <div className="glass-card p-10 rounded-3xl">
+          <h1 className="text-5xl font-bold text-white mb-3">Platform Overview</h1>
+          <p className="text-white/60 text-lg">
             Real-time monitoring and autonomous incident response
           </p>
         </div>
 
-        {/* KPI Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+        {/* KPI Grid - БОЛЬШЕ GAP! */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-8">
           <MetricCard
             title="Active Incidents"
             value={metrics?.active_incidents ?? 0}
@@ -221,22 +221,22 @@ export default function DashboardPage() {
         </div>
 
         {/* Active Incidents */}
-        <div className="glass-strong p-8 rounded-3xl">
-          <div className="flex items-center justify-between mb-6">
-            <h2 className="text-2xl font-bold text-white flex items-center">
-              <Activity className="mr-3 text-blue-400" />
+        <div className="glass-strong p-10 rounded-3xl">
+          <div className="flex items-center justify-between mb-8">
+            <h2 className="text-3xl font-bold text-white flex items-center">
+              <Activity className="mr-4 text-indigo-400" size={32} />
               Active Incidents
             </h2>
-            <span className="text-white/60 text-sm">Last 24 hours</span>
+            <span className="text-white/50 text-sm">Last 24 hours</span>
           </div>
           <div className="space-y-0">
             {incidents.length === 0 ? (
-              <div className="text-center py-12">
-                <ShieldCheck className="w-16 h-16 text-green-400 mx-auto mb-4" />
-                <p className="text-white/80 text-xl font-semibold">
+              <div className="text-center py-16">
+                <ShieldCheck className="w-20 h-20 text-emerald-400 mx-auto mb-6" />
+                <p className="text-white text-2xl font-semibold mb-2">
                   All Systems Operational
                 </p>
-                <p className="text-white/60 text-sm mt-2">
+                <p className="text-white/50 text-base">
                   No active incidents detected
                 </p>
               </div>
