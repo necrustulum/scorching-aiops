@@ -172,8 +172,8 @@ export default function DashboardPage() {
         </p>
       </section>
 
-      {/* KPI Grid */}
-      <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-6">
+      {/* KPI Grid - ИСПРАВЛЕНО: gap-8 (32px) вместо gap-6 */}
+      <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-8">
         <MetricCard
           title="Active Incidents"
           value={metrics?.active_incidents ?? 0}
