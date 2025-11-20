@@ -44,32 +44,32 @@ export default function ApprovalsPage() {
   };
 
   return (
-    <div className="min-h-full space-y-12">
+    <div className="min-h-full max-w-6xl mx-auto space-y-10 mt-2">
       <Toaster />
 
       {/* Header */}
-      <div className="glass-card p-12 rounded-[32px]">
-        <h1 className="text-5xl font-bold text-white mb-4 flex items-center">
-          <Clock className="mr-5 text-orange-400" size={48} strokeWidth={1.5} />
+      <section className="glass-card p-10 rounded-[28px]">
+        <h1 className="text-4xl font-bold text-white mb-3 flex items-center tracking-tight">
+          <Clock className="mr-4 text-orange-400" size={40} strokeWidth={1.5} />
           Manual Approvals Required
         </h1>
-        <p className="text-white/50 text-xl">
+        <p className="text-white/60 text-lg">
           Critical automated actions pending SRE confirmation
         </p>
-      </div>
+      </section>
 
-      {/* Approvals List - ИСПРАВЛЕНО: space-y вместо gap */}
-      <div className="space-y-6">
+      {/* Approvals List */}
+      <section className="space-y-5 mb-8">
         {loading ? (
-          <div className="glass-card p-16 rounded-[32px] text-center">
-            <div className="w-16 h-16 border-4 border-white/20 border-t-indigo-400 rounded-full animate-spin mx-auto mb-6" />
-            <p className="text-white text-xl">Loading pending approvals...</p>
+          <div className="glass-card p-16 rounded-[28px] text-center">
+            <div className="w-14 h-14 border-4 border-white/20 border-t-indigo-400 rounded-full animate-spin mx-auto mb-6" />
+            <p className="text-white text-lg">Loading pending approvals...</p>
           </div>
         ) : items.length === 0 ? (
-          <div className="glass-card p-20 rounded-[32px] text-center">
-            <Check className="w-28 h-28 text-emerald-400 mx-auto mb-8" strokeWidth={1.5} />
-            <p className="text-3xl font-semibold text-white mb-4">✅ All Clear</p>
-            <p className="text-white/50 text-xl">
+          <div className="glass-card p-20 rounded-[28px] text-center">
+            <Check className="w-24 h-24 text-emerald-400 mx-auto mb-6" strokeWidth={1.5} />
+            <p className="text-3xl font-semibold text-white mb-3">✅ All Clear</p>
+            <p className="text-white/50 text-lg">
               No pending approvals. System is operating autonomously.
             </p>
           </div>
@@ -77,16 +77,16 @@ export default function ApprovalsPage() {
           items.map((item) => (
             <div
               key={item.incident_id}
-              className="glass-interactive p-8 rounded-[32px] hover:scale-[1.01] transition-all"
+              className="glass-interactive p-7 rounded-[28px] hover:scale-[1.01] transition-all"
             >
-              <div className="flex items-center justify-between">
-                <div className="space-y-4 flex-1">
-                  <div className="flex items-center gap-4">
-                    <AlertTriangle className="text-orange-400" size={24} strokeWidth={2} />
-                    <p className="text-white font-mono text-lg">{item.incident_id}</p>
+              <div className="flex items-center justify-between gap-6">
+                <div className="flex-1 space-y-3">
+                  <div className="flex items-center gap-3">
+                    <AlertTriangle className="text-orange-400" size={22} strokeWidth={2} />
+                    <p className="text-white font-mono text-base">{item.incident_id}</p>
                   </div>
-                  <p className="text-white text-2xl font-semibold">{item.type}</p>
-                  <div className="flex flex-wrap items-center gap-5 text-base text-white/50">
+                  <p className="text-white text-xl font-semibold">{item.type}</p>
+                  <div className="flex flex-wrap items-center gap-4 text-sm text-white/50">
                     <span>
                       Target:{' '}
                       <span className="text-white/70 font-medium">{item.pod_name}</span>
@@ -105,27 +105,27 @@ export default function ApprovalsPage() {
                     </span>
                   </div>
                 </div>
-                <div className="flex items-center space-x-4">
+                <div className="flex items-center gap-3">
                   <button
                     onClick={() => handleDecision(item.incident_id, 'reject')}
-                    className="p-5 rounded-3xl bg-red-500/10 border border-red-500/30 text-red-300 hover:bg-red-500/20 hover:scale-110 transition-all"
+                    className="p-4 rounded-3xl bg-red-500/10 border border-red-500/30 text-red-300 hover:bg-red-500/20 hover:scale-110 transition-all"
                     title="Reject Action"
                   >
-                    <X size={28} strokeWidth={2} />
+                    <X size={24} strokeWidth={2} />
                   </button>
                   <button
                     onClick={() => handleDecision(item.incident_id, 'approve')}
-                    className="p-5 rounded-3xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20 hover:scale-110 transition-all"
+                    className="p-4 rounded-3xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20 hover:scale-110 transition-all"
                     title="Approve & Execute"
                   >
-                    <Check size={28} strokeWidth={2} />
+                    <Check size={24} strokeWidth={2} />
                   </button>
                 </div>
               </div>
             </div>
           ))
         )}
-      </div>
+      </section>
     </div>
   );
 }
