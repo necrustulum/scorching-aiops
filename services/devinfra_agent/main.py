@@ -332,8 +332,9 @@ async def plan_infra(req: RequestSpec) -> Plan:
 
     resp = await call_refact(system_prompt, user_prompt, model=req.model)
 
+    # ---- фиксим индекс в choices и даём контролируемый fallback ----
     try:
-        content = resp["choices"]["message"]["content"]
+        content = resp["choices"][0]["message"]["content"]
     except Exception as e:
         logger.error(f"Unexpected LLM response structure: {resp}")
         content = json.dumps(
@@ -348,6 +349,7 @@ async def plan_infra(req: RequestSpec) -> Plan:
             }
         )
 
+    # ---- строгий разбор JSON и валидация через Pydantic Plan ----
     try:
         json_str = extract_json(content)
         data = json.loads(json_str)

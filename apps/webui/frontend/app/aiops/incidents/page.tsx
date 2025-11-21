@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { Toaster, toast } from 'react-hot-toast';
-import { Bot, Share2, AlertCircle, ArrowLeft, CheckCircle, XCircle, Clock, Zap } from 'lucide-react';
+import { Bot, Share2, AlertCircle, ArrowLeft, CheckCircle, XCircle, Clock, Zap, Play} from 'lucide-react';
 
 interface IncidentDetails {
   id: string;
@@ -14,7 +14,11 @@ interface IncidentDetails {
   confidence: number;
   timestamp: string;
   remediation_playbook?: string;
-  remediation_success?: boolean;
+
+  // поля от AIOps‑backend / Neo4j
+  remediationsuccess?: boolean;
+  lastchangebranch?: string;
+  validationerrors?: Record<string, any> | null;
 }
 
 interface Explanation {
@@ -26,26 +30,63 @@ export default function IncidentDetailPage() {
   const params = useParams();
   const router = useRouter();
   const id = params.id as string;
-  
+
   const [incident, setIncident] = useState<IncidentDetails | null>(null);
   const [explanation, setExplanation] = useState<Explanation | null>(null);
   const [loading, setLoading] = useState(true);
 
+  // --- новое: модель+dry‑run для DevInfra и его состояние ---
+  const [devinfraModel, setDevinfraModel] = useState<string>('qwen2.5-coder:1.5b');
+  const [devinfraModels, setDevinfraModels] = useState<string[]>([]);
+  const [devinfraLoadingModels, setDevinfraLoadingModels] = useState(false);
+
+  const [devinfraPlan, setDevinfraPlan] = useState<any | null>(null);
+  const [devinfraPlanLoading, setDevinfraPlanLoading] = useState(false);
+  const [devinfraApplyLoading, setDevinfraApplyLoading] = useState(false);
+  const [devinfraDryRun, setDevinfraDryRun] = useState<boolean>(true);
+  const [devinfraLastResult, setDevinfraLastResult] = useState<any | null>(null);
+
   useEffect(() => {
     if (!id) return;
-    
+
+    // грузим сам инцидент + объяснение
     Promise.all([
-      fetch(`/api/incidents?limit=100`).then(r => r.json()),
-      fetch(`/api/incidents/${id}/explanation`).then(r => r.json()).catch(() => null)
+      fetch(`/api/incidents/${id}`).then((r) => r.json()),
+      fetch(`/api/incidents/${id}/explanation`).then((r) => r.json()).catch(() => null),
     ])
       .then(([incData, explData]) => {
-        const inc = incData.incidents?.find((i: any) => i.id === id);
-        setIncident(inc);
+        setIncident(incData);
         setExplanation(explData);
       })
       .catch(() => toast.error('Failed to load incident'))
       .finally(() => setLoading(false));
   }, [id]);
+
+  // грузим список моделей для DevInfra (тот же backend, что и DevInfra‑страница)
+  useEffect(() => {
+    const loadDevinfraModels = async () => {
+      setDevinfraLoadingModels(true);
+      try {
+        const res = await fetch('/api/providers');
+        if (!res.ok) throw new Error('Failed to load providers');
+        const data = (await res.json()) as { providers: { name: string; models: string[] }[] };
+        const ollama = data.providers.find((p) => p.name === 'ollama');
+        if (ollama && ollama.models.length > 0) {
+          setDevinfraModels(ollama.models);
+          if (!ollama.models.includes(devinfraModel)) {
+            setDevinfraModel(ollama.models[0]);
+          }
+        }
+      } catch (e) {
+        console.error(e);
+        toast.error('Failed to load DevInfra models');
+      } finally {
+        setDevinfraLoadingModels(false);
+      }
+    };
+
+    loadDevinfraModels().catch(console.error);
+  }, []);
 
   const handleFeedback = async (isFalsePositive: boolean) => {
     const toastId = toast.loading('Submitting feedback...');
@@ -65,6 +106,76 @@ export default function IncidentDetailPage() {
       toast.success('Thanks! AI will learn from this feedback.', { id: toastId });
     } catch {
       toast.error('Failed to submit feedback', { id: toastId });
+    }
+  };
+
+    const handleGenerateDevinfraPlan = async () => {
+    if (!incident) return;
+    setDevinfraPlanLoading(true);
+    setDevinfraLastResult(null);
+    const toastId = toast.loading('Generating DevInfra plan...');
+
+    try {
+      const res = await fetch(`/api/incidents/${incident.id}/devinfra-plan`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: devinfraModel,
+          dry_run: true,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Failed to generate plan');
+
+      setDevinfraPlan(data);
+      toast.success('Plan generated', { id: toastId });
+    } catch (e) {
+      toast.error(`DevInfra plan error: ${(e as Error).message}`, { id: toastId });
+    } finally {
+      setDevinfraPlanLoading(false);
+    }
+  };
+
+  const handleApplyDevinfraPlan = async () => {
+    if (!incident) return;
+    setDevinfraApplyLoading(true);
+    const toastId = toast.loading(
+      devinfraDryRun ? 'Validating changes (dry run)...' : 'Applying DevInfra changes...',
+    );
+
+    try {
+      const res = await fetch(`/api/incidents/${incident.id}/devinfra-apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: devinfraModel,
+          dry_run: devinfraDryRun,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Failed to apply plan');
+
+      setDevinfraLastResult(data);
+
+      // перезагрузим инцидент, чтобы увидеть обновлённый статус / remediationsuccess
+      try {
+        const incRes = await fetch(`/api/incidents/${incident.id}`);
+        const incData = await incRes.json();
+        setIncident(incData);
+      } catch (e) {
+        console.error('Failed to refresh incident after apply', e);
+      }
+
+      toast.success(
+        devinfraDryRun ? 'Validation completed' : 'DevInfra remediation executed',
+        { id: toastId },
+      );
+    } catch (e) {
+      toast.error(`DevInfra apply error: ${(e as Error).message}`, { id: toastId });
+    } finally {
+      setDevinfraApplyLoading(false);
     }
   };
 
@@ -147,6 +258,26 @@ export default function IncidentDetailPage() {
                   <p className="text-white/60 text-sm mb-1">Status</p>
                   <p className="text-white font-semibold capitalize">{incident.status}</p>
                 </div>
+                                <div>
+                  <p className="text-white/60 text-sm mb-1">Remediation status</p>
+                  <p className="text-white font-semibold flex items-center gap-2">
+                    {incident.remediationsuccess === true && (
+                      <>
+                        <CheckCircle size={16} className="text-emerald-400" />
+                        <span>Auto‑remediated via DevInfra</span>
+                      </>
+                    )}
+                    {incident.remediationsuccess === false && (
+                      <>
+                        <XCircle size={16} className="text-red-400" />
+                        <span>Change failed</span>
+                      </>
+                    )}
+                    {incident.remediationsuccess === undefined && (
+                      <span className="text-white/70">Not executed</span>
+                    )}
+                  </p>
+                </div>
                 <div>
                   <p className="text-white/60 text-sm mb-1">Confidence</p>
                   <p className="text-white font-semibold">{(incident.confidence * 100).toFixed(0)}%</p>
@@ -164,9 +295,25 @@ export default function IncidentDetailPage() {
                   <p className="text-white/60 text-sm mb-1">Description</p>
                   <p className="text-white">{incident.description}</p>
                 </div>
+                                {incident.lastchangebranch && (
+                  <div>
+                    <p className="text-white/60 text-sm mb-1">Last change branch</p>
+                    <p className="text-white font-mono text-xs">
+                      {incident.lastchangebranch}
+                    </p>
+                  </div>
+                )}
+
+                {incident.validationerrors && (
+                  <div className="col-span-2">
+                    <p className="text-white/60 text-sm mb-1">Validation errors</p>
+                    <pre className="text-[11px] font-mono text-red-300 bg-black/60 rounded-xl p-3 max-h-32 overflow-auto border border-red-500/40">
+                      {JSON.stringify(incident.validationerrors, null, 2)}
+                    </pre>
+                  </div>
+                )}
               </div>
             </div>
-
             {/* AI Analysis */}
             <div className="glass-strong p-8 rounded-3xl">
               <div className="flex items-center text-white mb-6">
@@ -199,6 +346,130 @@ export default function IncidentDetailPage() {
                 <p className="text-white/60 text-sm">Graph visualization</p>
                 <p className="text-white/40 text-xs">Coming soon</p>
               </div>
+            </div>
+
+            {/* DevInfra Automation */}
+            <div className="glass-strong p-6 rounded-3xl">
+              <div className="flex items-center justify-between mb-4">
+                <div className="flex items-center text-white">
+                  <Zap className="mr-2 text-emerald-400" />
+                  <h3 className="font-semibold">DevInfra Automation</h3>
+                </div>
+                <span className="px-3 py-1 rounded-full text-[11px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/40">
+                  {incident.remediationsuccess === true
+                    ? 'AUTO‑REMEDIATED'
+                    : incident.status === 'failed_change'
+                    ? 'CHANGE FAILED'
+                    : 'READY'}
+                </span>
+              </div>
+
+              <div className="space-y-3 mb-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-col">
+                    <span className="text-[11px] uppercase tracking-wide text-white/50">
+                      DevInfra model
+                    </span>
+                    <select
+                      className="mt-1 bg-black/40 border border-white/15 rounded-xl text-xs text-white/90 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                      value={devinfraModel}
+                      onChange={(e) => setDevinfraModel(e.target.value)}
+                      disabled={devinfraLoadingModels}
+                    >
+                      {devinfraModels.length === 0 && (
+                        <option value={devinfraModel}>{devinfraModel}</option>
+                      )}
+                      {devinfraModels.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setDevinfraDryRun((v) => !v)}
+                    className={`flex items-center gap-2 px-3 py-2 rounded-full text-[11px] font-mono border transition-colors ${
+                      devinfraDryRun
+                        ? 'border-yellow-400/60 bg-yellow-500/15 text-yellow-200'
+                        : 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block w-2 h-2 rounded-full ${
+                        devinfraDryRun ? 'bg-yellow-300' : 'bg-emerald-300'
+                      }`}
+                    />
+                    {devinfraDryRun ? 'DRY RUN' : 'APPLY'}
+                  </button>
+                </div>
+
+                <button
+                  onClick={handleGenerateDevinfraPlan}
+                  disabled={devinfraPlanLoading}
+                  className="w-full glass-interactive py-2.5 rounded-xl text-white font-medium flex items-center justify-center gap-2 disabled:opacity-50"
+                >
+                  {devinfraPlanLoading ? (
+                    <>
+                      <span className="animate-spin w-4 h-4 border-2 border-white/40 border-t-white rounded-full" />
+                      <span>Generating plan...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Bot size={16} />
+                      <span>Generate DevInfra plan</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {devinfraPlan && (
+                <div className="mt-3">
+                  <p className="text-white/60 text-xs mb-2">Proposed plan</p>
+                  <pre className="text-[11px] font-mono text-emerald-300 bg-black/60 rounded-xl p-3 max-h-40 overflow-auto border border-emerald-500/30">
+                    {JSON.stringify(devinfraPlan.plan ?? devinfraPlan.raw ?? devinfraPlan, null, 2)}
+                  </pre>
+                  <button
+                    onClick={handleApplyDevinfraPlan}
+                    disabled={devinfraApplyLoading}
+                    className="mt-3 w-full bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-medium py-2.5 flex items-center justify-center gap-2 disabled:opacity-60"
+                  >
+                    {devinfraApplyLoading ? (
+                      <>
+                        <span className="animate-spin w-4 h-4 border-2 border-white/40 border-t-white rounded-full" />
+                        <span>
+                          {devinfraDryRun ? 'Validating...' : 'Applying remediation...'}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <Play size={16} />
+                        <span>
+                          {devinfraDryRun ? 'Validate (dry run)' : 'Approve & Apply'}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+
+              {devinfraLastResult && (
+                <div className="mt-4 border-t border-white/10 pt-3">
+                  <p className="text-white/60 text-xs mb-1">Last DevInfra run</p>
+                  <p className="text-white text-xs mb-1">
+                    Status:{' '}
+                    <span className="font-mono">
+                      {devinfraLastResult.status || 'unknown'}
+                    </span>
+                  </p>
+                  {devinfraLastResult.branch && (
+                    <p className="text-white/60 text-[11px]">
+                      Branch: <span className="font-mono">{devinfraLastResult.branch}</span>
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Feedback */}

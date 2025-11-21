@@ -148,6 +148,30 @@ class IncidentExplanation(BaseModel):
     explanation: str
     model: str
 
+class IncidentDevInfraRequest(BaseModel):
+    model: Optional[str] = None
+    dry_run: bool = True
+
+class IncidentDevInfraPlanResponse(BaseModel):
+    incident_id: str
+    description: str
+    branch: str
+    plan: Dict[str, Any]
+    raw: Dict[str, Any]
+
+
+class IncidentDevInfraApplyRequest(BaseModel):
+    model: Optional[str] = None
+    dry_run: bool = False
+
+
+class IncidentDevInfraApplyResponse(BaseModel):
+    incident_id: str
+    branch: str
+    status: str
+    remediationsuccess: Optional[bool] = None
+    validation_errors: Optional[Dict[str, Any]] = None
+    applied_objects: Optional[List[str]] = None
 
 # --- Database Connections ---
 
@@ -869,6 +893,249 @@ async def get_incident_rca(incident_id: str, depth: int = 3):
         logger.error(f"Error fetching RCA for incident {incident_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+DEVINFRAURL = os.getenv("DEVINFRAURL", "http://devinfra-agent.platform-devinfra.svc:8000")
+
+
+def build_incident_description_for_plan(rca: Dict[str, Any], service_name: str | None, incident_id: str) -> str:
+    itype = rca.get("type", "unknown")
+    sev = rca.get("severity", "medium")
+    desc = rca.get("description") or ""
+    playbook = rca.get("remediationplaybook") or ""
+    svc = service_name or "unknown-service"
+
+    base = (
+        f"Incident {incident_id}: type={itype}, severity={sev}, service={svc}. "
+        f"Short summary: {desc}. "
+    )
+    if playbook:
+        base += f"Suggested remediation playbook: {playbook}. Use this as a hint, but keep the plan safe and minimal."
+    else:
+        base += "No remediation playbook is set; propose a safe minimal remediation."
+
+    return base
+
+
+@app.post(
+    "/api/incidents/{incident_id}/devinfra-plan",
+    response_model=IncidentDevInfraPlanResponse,
+)
+async def create_devinfra_plan_for_incident(
+    incident_id: str,
+    body: IncidentDevInfraRequest,
+):
+    # 1. достаём инцидент и сервис из Neo4j
+    try:
+        with neo4jconn.getsession() as session:
+            rec = session.run(
+                """
+                MATCH (rca:RCAFinding {id: $id})
+                OPTIONAL MATCH (rca)-[:ROOTCAUSE]->(cause)
+                OPTIONAL MATCH (rca)-[:AFFECTS]->(svc:Service)
+                RETURN rca, cause, svc
+                LIMIT 1
+                """,
+                id=incident_id,
+            ).single()
+    except Exception as e:
+        logger.error(f"Neo4j error in devinfra-plan for incident {incident_id}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+    if not rec:
+        raise HTTPException(status_code=404, detail="Incident not found")
+
+    rca = rec["rca"]
+    svc = rec["svc"]
+    svc_name = svc.get("name") if svc else None
+
+    description = build_incident_description_for_plan(rca, svc_name, incident_id)
+    target_branch = f"incident/{incident_id}"
+
+    payload = {
+        "description": description,
+        "target_branch": target_branch,
+        "dry_run": body.dry_run,
+        "model": body.model,
+    }
+
+    # 2. вызываем DevInfra Agent planner
+    async with httpx.AsyncClient(timeout=120.0) as client:
+        resp = await client.post(f"{DEVINFRAURL}/api/devinfra/plan", json=payload)
+
+    text = resp.text
+    if resp.status_code != 200:
+        logger.error(f"DevInfra plan error {resp.status_code} - {text}")
+        raise HTTPException(
+            status_code=resp.status_code,
+            detail=text or "DevInfra Agent error while generating plan",
+        )
+
+    try:
+        raw = resp.json()
+    except Exception as e:
+        logger.error(f"DevInfra plan JSON parse error: {e}, body={text}")
+        raise HTTPException(status_code=500, detail="Invalid JSON from DevInfra Agent")
+
+    branch = raw.get("branch") or target_branch
+
+    # 3. сохраняем ChangePlan в Neo4j
+    plan_id = f"plan-{incident_id}-{datetime.utcnow().isoformat()}"
+    try:
+        with neo4jconn.getsession() as session:
+            session.run(
+                """
+                MATCH (rca:RCAFinding {id: $id})
+                MERGE (p:ChangePlan {id: $plan_id})
+                SET p.raw = $raw,
+                    p.branch = $branch,
+                    p.description = $description,
+                    p.model = $model,
+                    p.dry_run = $dry_run,
+                    p.created_at = datetime()
+                MERGE (rca)-[:HAS_PLAN]->(p)
+                """,
+                id=incident_id,
+                plan_id=plan_id,
+                raw=raw,
+                branch=branch,
+                description=description,
+                model=body.model or "",
+                dry_run=body.dry_run,
+            )
+    except Exception as e:
+        logger.error(f"Neo4j error while saving ChangePlan for {incident_id}: {e}")
+        # план уже есть в ответе, поэтому не роняем запрос
+        pass
+
+    return IncidentDevInfraPlanResponse(
+        incident_id=incident_id,
+        description=description,
+        branch=branch,
+        plan=raw,
+        raw=raw,
+    )
+
+@app.post(
+    "/api/incidents/{incident_id}/devinfra-apply",
+    response_model=IncidentDevInfraApplyResponse,
+)
+async def apply_devinfra_plan_for_incident(
+    incident_id: str,
+    body: IncidentDevInfraApplyRequest,
+):
+    # 1. достаём последний ChangePlan и сам инцидент
+    try:
+        with neo4jconn.getsession() as session:
+            rec = session.run(
+                """
+                MATCH (rca:RCAFinding {id: $id})
+                OPTIONAL MATCH (rca)-[:HAS_PLAN]->(p:ChangePlan)
+                WITH rca, p
+                ORDER BY p.created_at DESC
+                LIMIT 1
+                RETURN rca, p
+                """,
+                id=incident_id,
+            ).single()
+    except Exception as e:
+        logger.error(f"Neo4j error in devinfra-apply (load plan) {incident_id}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+    if not rec:
+        raise HTTPException(status_code=404, detail="Incident or ChangePlan not found")
+
+    rca = rec["rca"]
+    plan_node = rec["p"]
+
+    if plan_node is None:
+        # план не создавали — собираем описание как в plan-эндпоинте
+        svc_name = rca.get("rootcauseservice") or None
+        description = build_incident_description_for_plan(rca, svc_name, incident_id)
+        branch = f"incident/{incident_id}"
+    else:
+        description = plan_node.get("description") or rca.get("description") or ""
+        branch = plan_node.get("branch") or f"incident/{incident_id}"
+
+    payload = {
+        "description": description,
+        "target_branch": branch,
+        "dry_run": body.dry_run,
+        "model": body.model,
+    }
+
+    # 2. вызываем DevInfra Agent /api/devinfra/apply
+    async with httpx.AsyncClient(timeout=300.0) as client:
+        resp = await client.post(f"{DEVINFRAURL}/api/devinfra/apply", json=payload)
+
+    text = resp.text
+    if resp.status_code != 200:
+        logger.error(f"DevInfra apply error {resp.status_code} - {text}")
+        raise HTTPException(
+            status_code=resp.status_code,
+            detail=text or "DevInfra Agent error while applying plan",
+        )
+
+    try:
+        raw = resp.json()
+    except Exception as e:
+        logger.error(f"DevInfra apply JSON parse error: {e}, body={text}")
+        raise HTTPException(status_code=500, detail="Invalid JSON from DevInfra Agent apply")
+
+    validation_errors = raw.get("validation_errors") or {}
+    applied_objects = raw.get("applied_objects")
+    pr_created = bool(raw.get("pr_created"))
+
+    # 3. вычисляем статус RCA в зависимости от результата
+    if body.dry_run:
+        status = "validation_passed" if not validation_errors else "validation_failed"
+        rem_success = None
+    else:
+        if validation_errors:
+            status = "failed_change"
+            rem_success = False
+        else:
+            status = "resolved"
+            rem_success = True
+
+    # 4. обновляем RCA и Ticket в Neo4j
+    try:
+        with neo4jconn.getsession() as session:
+            session.run(
+                """
+                MATCH (rca:RCAFinding {id: $id})
+                SET rca.status = $status,
+                    rca.remediationsuccess = $success,
+                    rca.remediationtimestamp = datetime(),
+                    rca.lastchangebranch = $branch,
+                    rca.validationerrors = $validation_errors
+                """,
+                id=incident_id,
+                status=status,
+                success=rem_success,
+                branch=branch,
+                validation_errors=validation_errors,
+            )
+    except Exception as e:
+        logger.error(f"Neo4j error while updating RCA after apply for {incident_id}: {e}")
+
+    # создаём/обновляем Ticket как ITSM-запрос
+    try:
+        ticket_status = "in-progress" if not body.dry_run else "planned"
+        ensureticketforincident(
+            incidentid=incident_id,
+            owner="devinfra-agent",
+            status=ticket_status,
+        )
+    except Exception as e:
+        logger.error(f"Failed to ensure ticket for incident {incident_id}: {e}")
+
+    return IncidentDevInfraApplyResponse(
+        incident_id=incident_id,
+        branch=branch,
+        status=status,
+        remediationsuccess=rem_success,
+        validation_errors=validation_errors or None,
+        applied_objects=applied_objects,
+    )
 
 def build_rca_subgraph_json(incident_id: str) -> Dict[str, Any]:
     """Small RCA subgraph around incident for LLM explanation."""
