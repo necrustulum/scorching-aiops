@@ -2,8 +2,8 @@
 import { NextRequest, NextResponse } from "next/server";
 
 const BACKEND_URL =
-  process.env.BACKENDAPIURL ||
-  "http://webui-backend.platform-webui.svc.cluster.local:8000";
+  process.env.BACKEND_API_URL ||
+  "http://webui-backend.platform-webui.svc:8000";
 
 export const dynamic = "force-dynamic";
 
@@ -30,12 +30,12 @@ export async function GET(_req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
+    const body = await req.text();
 
     const res = await fetch(`${BACKEND_URL}/api/providers`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body,
     });
 
     const text = await res.text();

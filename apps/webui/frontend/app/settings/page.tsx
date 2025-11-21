@@ -210,15 +210,17 @@ export default function SettingsPage() {
         for (const line of lines) {
           if (!line.trim()) continue;
           try {
+            // Ollama /api/pull шлёт объекты {status,total,completed} по строкам NDJSON [web:154][web:116]
             const json = JSON.parse(line);
             const status = json.status as string;
             let percentage: number | null = null;
             if (json.total && json.completed) {
               percentage = Math.round((json.completed / json.total) * 100);
             }
+
             setPullProgress({ status, percentage, error: undefined });
           } catch {
-            // Часть JSON размазана по чанкам — пропускаем
+            // обрезанный JSON чанком — пропускаем
           }
         }
       }
@@ -707,7 +709,9 @@ export default function SettingsPage() {
                     <div className="space-y-3 text-sm">
                       <div className="flex items-center justify-between border-b border-white/8 pb-2">
                         <span className="text-slate-400">Version</span>
-                        <span className="font-mono text-slate-100">v1.1.0</span>
+                        <span className="font-mono text-slate-100">
+                          v1.1.0
+                        </span>
                       </div>
                       <div className="flex items-center justify-between border-b border-white/8 pb-2">
                         <span className="text-slate-400">Build Date</span>

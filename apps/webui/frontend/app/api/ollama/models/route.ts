@@ -7,6 +7,7 @@ const OLLAMA_URL =
 
 export const dynamic = "force-dynamic";
 
+// Список моделей: проксируем /api/tags
 export async function GET() {
   try {
     const res = await fetch(`${OLLAMA_URL}/api/tags`, { cache: "no-store" });
@@ -27,7 +28,7 @@ export async function GET() {
   }
 }
 
-// ВАЖНО: стримим /api/pull как NDJSON
+// Pull модели: стримим NDJSON из /api/pull дальше на фронт
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
@@ -42,7 +43,7 @@ export async function POST(req: NextRequest) {
     const upstream = await fetch(`${OLLAMA_URL}/api/pull`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      // Ollama по умолчанию стримит JSON‑объекты статуса [web:93][web:116]
+      // Ollama по умолчанию шлёт stream JSON‑объектов статуса [status,total,completed] [web:154][web:116]
       body: JSON.stringify({ model, stream: true }),
     });
 
@@ -72,7 +73,7 @@ export async function POST(req: NextRequest) {
     return new NextResponse(stream, {
       status: upstream.status,
       headers: {
-        // Ollama шлёт NDJSON‑стрим: по одному JSON‑объекту в строке [web:116]
+        // NDJSON‑стрим: по одному JSON в строке [web:129][web:116]
         "Content-Type": "application/x-ndjson",
       },
     });
@@ -85,6 +86,7 @@ export async function POST(req: NextRequest) {
   }
 }
 
+// Удаление модели: /api/delete
 export async function DELETE(req: NextRequest) {
   try {
     const url = new URL(req.url);
