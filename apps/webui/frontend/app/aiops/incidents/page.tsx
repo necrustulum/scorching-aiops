@@ -3,7 +3,18 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { Toaster, toast } from 'react-hot-toast';
-import { Bot, Share2, AlertCircle, ArrowLeft, CheckCircle, XCircle, Clock, Zap, Play} from 'lucide-react';
+import {
+  Bot,
+  Share2,
+  AlertCircle,
+  ArrowLeft,
+  CheckCircle,
+  XCircle,
+  Clock,
+  Zap,
+  Play,
+} from 'lucide-react';
+import RCAGraph from '../../components/RCAGraph';
 
 interface IncidentDetails {
   id: string;
@@ -21,6 +32,22 @@ interface IncidentDetails {
   validationerrors?: Record<string, any> | null;
 }
 
+interface RcaGraphData {
+  nodes: {
+    id: string;
+    type?: string;
+    labels: string[];
+    properties: Record<string, any>;
+  }[];
+  relationships: {
+    id: string;
+    type: string;
+    source: string;
+    target: string;
+    properties: Record<string, any>;
+  }[];
+}
+
 interface Explanation {
   explanation: string;
   model: string;
@@ -35,7 +62,11 @@ export default function IncidentDetailPage() {
   const [explanation, setExplanation] = useState<Explanation | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // --- новое: модель+dry‑run для DevInfra и его состояние ---
+  // RCA‑граф
+  const [rcaGraph, setRcaGraph] = useState<RcaGraphData | null>(null);
+  const [rcaLoading, setRcaLoading] = useState<boolean>(true);
+
+  // модель+dry‑run для DevInfra и его состояние
   const [devinfraModel, setDevinfraModel] = useState<string>('qwen2.5-coder:1.5b');
   const [devinfraModels, setDevinfraModels] = useState<string[]>([]);
   const [devinfraLoadingModels, setDevinfraLoadingModels] = useState(false);
@@ -49,20 +80,29 @@ export default function IncidentDetailPage() {
   useEffect(() => {
     if (!id) return;
 
-    // грузим сам инцидент + объяснение
+    setRcaLoading(true);
+    setLoading(true);
+
     Promise.all([
       fetch(`/api/incidents/${id}`).then((r) => r.json()),
       fetch(`/api/incidents/${id}/explanation`).then((r) => r.json()).catch(() => null),
+      fetch(`/api/incidents/${id}/rca`).then((r) => r.json()).catch(() => null),
     ])
-      .then(([incData, explData]) => {
+      .then(([incData, explData, rcaData]) => {
         setIncident(incData);
         setExplanation(explData);
+        if (rcaData && rcaData.nodes) {
+          setRcaGraph(rcaData);
+        }
       })
       .catch(() => toast.error('Failed to load incident'))
-      .finally(() => setLoading(false));
+      .finally(() => {
+        setLoading(false);
+        setRcaLoading(false);
+      });
   }, [id]);
 
-  // грузим список моделей для DevInfra (тот же backend, что и DevInfra‑страница)
+  // загрузка списка моделей для DevInfra
   useEffect(() => {
     const loadDevinfraModels = async () => {
       setDevinfraLoadingModels(true);
@@ -97,19 +137,18 @@ export default function IncidentDetailPage() {
         body: JSON.stringify({
           incident_id: id,
           is_false_positive: isFalsePositive,
-          comment: `User feedback from WebUI`
-        })
+          comment: `User feedback from WebUI`,
+        }),
       });
 
       if (!res.ok) throw new Error();
-      
       toast.success('Thanks! AI will learn from this feedback.', { id: toastId });
     } catch {
       toast.error('Failed to submit feedback', { id: toastId });
     }
   };
 
-    const handleGenerateDevinfraPlan = async () => {
+  const handleGenerateDevinfraPlan = async () => {
     if (!incident) return;
     setDevinfraPlanLoading(true);
     setDevinfraLastResult(null);
@@ -159,7 +198,7 @@ export default function IncidentDetailPage() {
 
       setDevinfraLastResult(data);
 
-      // перезагрузим инцидент, чтобы увидеть обновлённый статус / remediationsuccess
+      // перезагружаем инцидент, чтобы обновить статус / remediationsuccess
       try {
         const incRes = await fetch(`/api/incidents/${incident.id}`);
         const incData = await incRes.json();
@@ -196,7 +235,10 @@ export default function IncidentDetailPage() {
         <div className="glass-card p-8 rounded-3xl text-white text-center">
           <XCircle className="w-16 h-16 mx-auto mb-4 text-red-400" />
           <p className="text-xl font-semibold mb-2">Incident not found</p>
-          <button onClick={() => router.back()} className="mt-4 glass-interactive px-6 py-2 rounded-xl">
+          <button
+            onClick={() => router.back()}
+            className="mt-4 glass-interactive px-6 py-2 rounded-xl"
+          >
             Go Back
           </button>
         </div>
@@ -231,7 +273,11 @@ export default function IncidentDetailPage() {
               <h1 className="text-3xl font-bold text-white mb-2">Incident Analysis</h1>
               <p className="text-white/70 font-mono text-sm">{incident.id}</p>
               <div className="flex items-center gap-4 mt-4">
-                <span className={`px-4 py-2 rounded-full text-sm font-bold border ${severityColors[incident.severity] || severityColors.low}`}>
+                <span
+                  className={`px-4 py-2 rounded-full text-sm font-bold border ${
+                    severityColors[incident.severity] || severityColors.low
+                  }`}
+                >
                   {incident.severity.toUpperCase()}
                 </span>
                 <span className="text-white/60 flex items-center gap-2">
@@ -258,7 +304,7 @@ export default function IncidentDetailPage() {
                   <p className="text-white/60 text-sm mb-1">Status</p>
                   <p className="text-white font-semibold capitalize">{incident.status}</p>
                 </div>
-                                <div>
+                <div>
                   <p className="text-white/60 text-sm mb-1">Remediation status</p>
                   <p className="text-white font-semibold flex items-center gap-2">
                     {incident.remediationsuccess === true && (
@@ -280,7 +326,9 @@ export default function IncidentDetailPage() {
                 </div>
                 <div>
                   <p className="text-white/60 text-sm mb-1">Confidence</p>
-                  <p className="text-white font-semibold">{(incident.confidence * 100).toFixed(0)}%</p>
+                  <p className="text-white font-semibold">
+                    {(incident.confidence * 100).toFixed(0)}%
+                  </p>
                 </div>
                 {incident.remediation_playbook && (
                   <div>
@@ -295,7 +343,7 @@ export default function IncidentDetailPage() {
                   <p className="text-white/60 text-sm mb-1">Description</p>
                   <p className="text-white">{incident.description}</p>
                 </div>
-                                {incident.lastchangebranch && (
+                {incident.lastchangebranch && (
                   <div>
                     <p className="text-white/60 text-sm mb-1">Last change branch</p>
                     <p className="text-white font-mono text-xs">
@@ -303,7 +351,6 @@ export default function IncidentDetailPage() {
                     </p>
                   </div>
                 )}
-
                 {incident.validationerrors && (
                   <div className="col-span-2">
                     <p className="text-white/60 text-sm mb-1">Validation errors</p>
@@ -314,6 +361,7 @@ export default function IncidentDetailPage() {
                 )}
               </div>
             </div>
+
             {/* AI Analysis */}
             <div className="glass-strong p-8 rounded-3xl">
               <div className="flex items-center text-white mb-6">
@@ -325,27 +373,45 @@ export default function IncidentDetailPage() {
                   <p className="text-white/90 whitespace-pre-wrap leading-relaxed">
                     {explanation.explanation}
                   </p>
-                  <p className="text-white/50 text-xs mt-6">Powered by {explanation.model}</p>
+                  <p className="text-white/50 text-xs mt-6">
+                    Powered by {explanation.model}
+                  </p>
                 </>
               ) : (
-                <p className="text-white/60">No AI explanation available for this incident.</p>
+                <p className="text-white/60">
+                  No AI explanation available for this incident.
+                </p>
               )}
             </div>
           </div>
 
           {/* Sidebar */}
           <div className="space-y-6">
-            {/* RCA Graph Placeholder */}
+            {/* RCA Graph */}
             <div className="glass-card p-6 rounded-3xl">
               <div className="flex items-center text-white mb-4">
                 <Share2 className="mr-2 text-purple-400" />
                 <h3 className="font-semibold">Root Cause Graph</h3>
               </div>
-              <div className="bg-white/5 rounded-xl p-8 text-center border border-white/10">
-                <Share2 className="w-12 h-12 text-white/40 mx-auto mb-3" />
-                <p className="text-white/60 text-sm">Graph visualization</p>
-                <p className="text-white/40 text-xs">Coming soon</p>
-              </div>
+
+              {rcaLoading ? (
+                <div className="bg-white/5 rounded-xl p-8 text-center border border-white/10">
+                  <div className="animate-spin w-8 h-8 border-2 border-white/30 border-t-white rounded-full mx-auto mb-3" />
+                  <p className="text-white/70 text-sm">Loading RCA graph…</p>
+                </div>
+              ) : rcaGraph ? (
+                <RCAGraph
+                  nodes={rcaGraph.nodes}
+                  relationships={rcaGraph.relationships}
+                  height="260px"
+                />
+              ) : (
+                <div className="bg-white/5 rounded-xl p-8 text-center border border-white/10">
+                  <p className="text-white/60 text-sm">
+                    No RCA graph available for this incident.
+                  </p>
+                </div>
+              )}
             </div>
 
             {/* DevInfra Automation */}
@@ -428,7 +494,11 @@ export default function IncidentDetailPage() {
                 <div className="mt-3">
                   <p className="text-white/60 text-xs mb-2">Proposed plan</p>
                   <pre className="text-[11px] font-mono text-emerald-300 bg-black/60 rounded-xl p-3 max-h-40 overflow-auto border border-emerald-500/30">
-                    {JSON.stringify(devinfraPlan.plan ?? devinfraPlan.raw ?? devinfraPlan, null, 2)}
+                    {JSON.stringify(
+                      devinfraPlan.plan ?? devinfraPlan.raw ?? devinfraPlan,
+                      null,
+                      2,
+                    )}
                   </pre>
                   <button
                     onClick={handleApplyDevinfraPlan}
@@ -465,7 +535,8 @@ export default function IncidentDetailPage() {
                   </p>
                   {devinfraLastResult.branch && (
                     <p className="text-white/60 text-[11px]">
-                      Branch: <span className="font-mono">{devinfraLastResult.branch}</span>
+                      Branch:{' '}
+                      <span className="font-mono">{devinfraLastResult.branch}</span>
                     </p>
                   )}
                 </div>

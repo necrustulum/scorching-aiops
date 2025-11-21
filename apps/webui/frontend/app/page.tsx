@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import MetricsForecastCard from '../components/MetricsForecastCard';
 import { Toaster, toast } from 'react-hot-toast';
 import {
   AlertTriangle,
@@ -109,7 +110,12 @@ const IncidentRow = ({ incident }: { incident: Incident }) => {
   const config = severityConfig[incident.severity] || severityConfig.low;
 
   return (
-    <Link href={`/incidents/${incident.id}`}>
+    <Link href={`/aiops/incidents/${incident.id}`}>
+      <div
+        className="glass-interactive rounded-[24px]"
+        style={{ padding: '1.5rem', marginBottom: '1rem' }}
+      >  
+      </div>
       <div className="glass-interactive rounded-[24px]" style={{ padding: '1.5rem', marginBottom: '1rem' }}>
         <div className="flex items-center justify-between">
           <div className="flex items-center space-x-6">
@@ -214,6 +220,11 @@ export default function DashboardPage() {
           trend={metrics?.trends?.autonomous_remediations ?? 18}
           color="purple"
         />
+      </section>
+
+      <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6" style={{ marginBottom: '3rem' }}>
+        {/* новая карточка прогноза Detect→Predict */}
+        <MetricsForecastCard />
       </section>
 
       {/* Active Incidents */}

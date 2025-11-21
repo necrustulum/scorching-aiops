@@ -1,22 +1,24 @@
-import { NextRequest, NextResponse } from "next/server";
+// apps/webui/frontend/app/api/metrics/timeseries/route.ts
+import { NextRequest, NextResponse } from 'next/server';
 
-const BACKEND_BASE =
-  process.env.BACKEND_BASE_URL ||
-  "http://webui-backend.platform-webui.svc:8000";
+const BACKEND_URL =
+  process.env.BACKEND_API_URL || process.env.BACKENDAPIURL || 'http://webui-backend.platform-webui.svc:8000';
+
+export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const url = new URL(req.url);
-  const target = `${BACKEND_BASE}/api/metrics/timeseries${url.search}`;
+  const search = req.nextUrl.searchParams.toString();
+  const url = `${BACKEND_URL}/api/metrics/timeseries${search ? `?${search}` : ''}`;
 
-  const res = await fetch(target, {
-    headers: { accept: "application/json" },
-  });
-  const text = await res.text();
-
-  return new NextResponse(text, {
-    status: res.status,
-    headers: {
-      "content-type": res.headers.get("content-type") || "application/json",
-    },
-  });
+  try {
+    const res = await fetch(url, { method: 'GET', cache: 'no-store' });
+    const text = await res.text();
+    return new NextResponse(text, {
+      status: res.status,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  } catch (e) {
+    console.error('Error calling backend /api/metrics/timeseries', e);
+    return NextResponse.json({ detail: 'Failed to load metrics timeseries' }, { status: 500 });
+  }
 }

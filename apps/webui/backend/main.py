@@ -62,6 +62,7 @@ async def startup_event():
     logger.info(
         f"Kafka producer started for remediation topic '{KAFKA_REMEDIATION_TOPIC}'"
     )
+    asyncio.create_task(autonomous_devinfra_loop())
 
 
 @app.on_event("shutdown")
@@ -894,7 +895,84 @@ async def get_incident_rca(incident_id: str, depth: int = 3):
         raise HTTPException(status_code=500, detail=str(e))
 
 DEVINFRAURL = os.getenv("DEVINFRAURL", "http://devinfra-agent.platform-devinfra.svc:8000")
+# Типы RCA, для которых разрешена полностью автономная DevInfra‑ремедиация
+AUTONOMOUS_RCA_TYPES = os.getenv(
+    "AUTONOMOUS_RCA_TYPES",
+    "latencycascade,networkdegradation",
+).split(",")
 
+# Минимальная уверенность для авто‑ремедиации
+AUTONOMOUS_MIN_CONFIDENCE = float(os.getenv("AUTONOMOUS_MIN_CONFIDENCE", "0.9"))
+
+# Период опроса Neo4j на новые инциденты (секунды)
+AUTONOMOUS_POLL_INTERVAL = int(os.getenv("AUTONOMOUS_POLL_INTERVAL", "60"))
+
+def find_autonomous_incidents(limit: int = 5) -> List[str]:
+    """
+    Ищем инциденты, подходящие под автономную ремедиацию DevInfra:
+    - status = 'new' или 'open'
+    - type в AUTONOMOUS_RCA_TYPES
+    - confidence >= AUTONOMOUS_MIN_CONFIDENCE
+    - remediationsuccess ещё не установлен
+    - автопроход по одному и тому же инциденту помечается флагом rca.autorem_checked
+    """
+    type_list = [t.strip() for t in AUTONOMOUS_RCA_TYPES if t.strip()]
+    if not type_list:
+        return []
+
+    cypher = """
+    MATCH (rca:RCAFinding)
+    WHERE rca.status IN ['new', 'open']
+      AND rca.type IN $types
+      AND coalesce(rca.confidence, 0.0) >= $min_conf
+      AND coalesce(rca.remediationsuccess, null) IS NULL
+      AND coalesce(rca.autorem_checked, false) = false
+    RETURN rca.id AS id
+    ORDER BY rca.timestamp DESC
+    LIMIT $limit
+    """
+
+    ids: List[str] = []
+    try:
+        with neo4jconn.getsession() as session:
+            res = session.run(
+                cypher,
+                types=type_list,
+                min_conf=AUTONOMOUS_MIN_CONFIDENCE,
+                limit=limit,
+            )
+            for rec in res:
+                if rec["id"]:
+                    ids.append(rec["id"])
+    except Exception as e:
+        logger.error(f"Error while searching autonomous incidents: {e}")
+
+    return ids
+
+def mark_autorem_checked(incident_id: str, success: bool | None) -> None:
+    """
+    Помечаем инцидент как обработанный авто‑циклом:
+    - autorem_checked = true
+    - autorem_last_result = 'success' | 'failed' | 'error'
+    """
+    result_str = "unknown"
+    if success is True:
+        result_str = "success"
+    elif success is False:
+        result_str = "failed"
+    elif success is None:
+        result_str = "error"
+
+    cypher = """
+    MATCH (rca:RCAFinding {id: $id})
+    SET rca.autorem_checked = true,
+        rca.autorem_last_result = $result
+    """
+    try:
+        with neo4jconn.getsession() as session:
+            session.run(cypher, id=incident_id, result=result_str)
+    except Exception as e:
+        logger.error(f"Failed to mark autorem_checked for {incident_id}: {e}")
 
 def build_incident_description_for_plan(rca: Dict[str, Any], service_name: str | None, incident_id: str) -> str:
     itype = rca.get("type", "unknown")
@@ -1136,6 +1214,68 @@ async def apply_devinfra_plan_for_incident(
         validation_errors=validation_errors or None,
         applied_objects=applied_objects,
     )
+
+async def autonomous_devinfra_loop():
+    """
+    Бесконечный цикл:
+    1) ищет подходящие инциденты;
+    2) для каждого запускает DevInfra apply (без dry_run);
+    3) помечает результат в Neo4j через remediationsuccess и autorem_* поля.
+    """
+    # Чтобы цикл не стартовал, если переменная отключает фичу
+    enabled = os.getenv("AUTONOMOUS_DEVINFRA_ENABLED", "true").lower() == "true"
+    if not enabled:
+        logger.info("Autonomous DevInfra loop is disabled by env")
+        return
+
+    logger.info(
+        f"Starting autonomous DevInfra loop: types={AUTONOMOUS_RCA_TYPES}, "
+        f"min_conf={AUTONOMOUS_MIN_CONFIDENCE}, interval={AUTONOMOUS_POLL_INTERVAL}s",
+    )
+
+    from datetime import datetime
+
+    while True:
+        try:
+            ids = find_autonomous_incidents(limit=5)
+            if ids:
+                logger.info(f"Found {len(ids)} incident(s) for autonomous DevInfra: {ids}")
+
+            for incident_id in ids:
+                try:
+                    body = IncidentDevInfraApplyRequest(
+                        model=None,
+                        dry_run=False,  # именно автономный деплой
+                    )
+                    result = await apply_devinfra_plan_for_incident(incident_id, body)
+                    # Если дошли до сюда без HTTPException — считаем, что цикл отработал
+                    success = result.remediationsuccess
+                    mark_autorem_checked(incident_id, success)
+                    logger.info(
+                        "Autonomous DevInfra remediation completed for %s: status=%s, success=%s",
+                        incident_id,
+                        result.status,
+                        result.remediationsuccess,
+                    )
+                except HTTPException as he:
+                    logger.error(
+                        "Autonomous DevInfra HTTPException for %s: %s",
+                        incident_id,
+                        he.detail,
+                    )
+                    mark_autorem_checked(incident_id, None)
+                except Exception as e:
+                    logger.error(
+                        "Autonomous DevInfra unexpected error for %s: %s",
+                        incident_id,
+                        e,
+                    )
+                    mark_autorem_checked(incident_id, None)
+
+        except Exception as outer:
+            logger.error(f"Autonomous DevInfra loop outer error: {outer}")
+
+        await asyncio.sleep(AUTONOMOUS_POLL_INTERVAL)
 
 def build_rca_subgraph_json(incident_id: str) -> Dict[str, Any]:
     """Small RCA subgraph around incident for LLM explanation."""
