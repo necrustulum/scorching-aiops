@@ -25,6 +25,8 @@ spec:
           env:
             - name: NODE_ENV
               value: "production"
+            - name: BACKEND_API_URL
+              value: http://webui-backend.platform-webui.svc:8000
           readinessProbe:
             httpGet:
               path: /
