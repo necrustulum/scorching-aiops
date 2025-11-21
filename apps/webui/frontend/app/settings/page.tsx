@@ -36,6 +36,7 @@ interface OllamaState {
   error: string | null;
 }
 
+// Карточка с внутренним контейнером, чтобы контент не касался скруглений
 const GlassCard = ({
   children,
   className = "",
@@ -47,14 +48,14 @@ const GlassCard = ({
     className={`
       glass-card
       rounded-[28px]
-      p-8 md:p-10
       border border-white/10
       shadow-[0_20px_70px_rgba(0,0,0,0.6)]
       bg-[rgba(12,12,14,0.96)]
+      overflow-hidden
       ${className}
     `}
   >
-    {children}
+    <div className="px-7 py-6 md:px-9 md:py-7 lg:px-10 lg:py-8">{children}</div>
   </div>
 );
 
@@ -176,7 +177,7 @@ export default function SettingsPage() {
                 `}
                 style={{ minHeight: 52 }}
               >
-                <span className="flex h-7 w-7 items-center justify-center rounded-full bg-white/10">
+                <span className="flex h-7 w-7 items-center justify-center rounded-full bg-white/10 shrink-0">
                   <item.icon className="h-4 w-4" />
                 </span>
                 <span className="truncate">{item.label}</span>
@@ -203,23 +204,23 @@ export default function SettingsPage() {
                     <div className="flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
                       <div className="flex items-center gap-5">
                         <div
-                          className={`flex h-12 w-12 items-center justify-center rounded-2xl ${
+                          className={`flex h-11 w-11 items-center justify-center rounded-2xl shrink-0 ${
                             isOllamaReady
                               ? "bg-emerald-500/25"
                               : "bg-slate-700/60"
                           }`}
                         >
                           {ollama.loading || ollama.installing ? (
-                            <Loader2 className="h-6 w-6 animate-spin text-emerald-300" />
+                            <Loader2 className="h-5 w-5 animate-spin text-emerald-300" />
                           ) : (
-                            <Server className="h-6 w-6 text-emerald-300" />
+                            <Server className="h-5 w-5 text-emerald-300" />
                           )}
                         </div>
-                        <div>
-                          <h2 className="mb-1 text-lg font-semibold text-white">
+                        <div className="space-y-1">
+                          <h2 className="text-base md:text-lg font-semibold text-white">
                             Ollama Service
                           </h2>
-                          <p className="text-sm text-slate-400">
+                          <p className="text-xs md:text-sm text-slate-400">
                             {ollama.loading
                               ? "Checking status..."
                               : ollama.error
@@ -236,7 +237,7 @@ export default function SettingsPage() {
                           onClick={handleInstallOllama}
                           disabled={ollama.installing}
                           className={`
-                            rounded-full px-6 py-2.5 text-sm font-semibold transition-all
+                            rounded-full px-5 md:px-6 py-2.5 text-xs md:text-sm font-semibold transition-all
                             ${
                               ollama.installing
                                 ? "bg-slate-700 text-slate-400 cursor-not-allowed"
@@ -250,7 +251,7 @@ export default function SettingsPage() {
                         </button>
                         <button
                           onClick={() => void fetchOllamaStatus()}
-                          className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-slate-200 transition-colors hover:bg-white/20"
+                          className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-slate-200 transition-colors hover:bg-white/20 shrink-0"
                           aria-label="Refresh status"
                         >
                           <RefreshCw className="h-4 w-4" />
@@ -317,7 +318,7 @@ export default function SettingsPage() {
                           value={pullModelInput}
                           onChange={(e) => setPullModelInput(e.target.value)}
                           placeholder="e.g. llama3:8b"
-                          className="w-full rounded-2xl border border-white/10 bg-black/50 px-5 py-3 text-sm text-white placeholder:text-slate-500 focus:border-indigo-400/70 focus:outline-none focus:ring-2 focus:ring-indigo-400/30"
+                          className="w-full rounded-2xl border border-white/10 bg-black/50 px-4 py-3 text-sm text-white placeholder:text-slate-500 focus:border-indigo-400/70 focus:outline-none focus:ring-2 focus:ring-indigo-400/30"
                         />
                         <button
                           onClick={handlePullModel}
@@ -342,20 +343,20 @@ export default function SettingsPage() {
 
                   <GlassCard>
                     <div className="flex h-full flex-col">
-                      <h3 className="mb-5 flex items-center gap-3 text-lg font-semibold text-white">
+                      <h3 className="mb-4 flex items-center gap-3 text-lg font-semibold text-white">
                         <Cpu className="h-5 w-5 text-pink-300" />
                         Installed Models
                       </h3>
                       <div className="space-y-3 overflow-y-auto pr-1">
                         {models.length === 0 ? (
-                          <div className="py-10 text-center text-sm text-slate-500">
+                          <div className="py-8 text-center text-sm text-slate-500">
                             No models installed.
                           </div>
                         ) : (
                           models.map((model) => (
                             <div
                               key={model.name}
-                              className="flex items-center justify-between gap-4 rounded-2xl border border-white/8 bg-white/5 px-5 py-3.5 transition-colors hover:bg-white/10"
+                              className="flex items-center justify-between gap-4 rounded-2xl border border-white/8 bg-white/5 px-4 py-3 transition-colors hover:bg-white/10"
                             >
                               <div className="min-w-0">
                                 <div className="truncate text-sm font-semibold text-white">
@@ -367,7 +368,7 @@ export default function SettingsPage() {
                               </div>
                               <button
                                 onClick={() => handleDeleteModel(model.name)}
-                                className="flex h-8 w-8 items-center justify-center rounded-xl text-slate-400 transition-colors hover:bg-red-500/20 hover:text-red-400"
+                                className="flex h-8 w-8 items-center justify-center rounded-xl text-slate-400 transition-colors hover:bg-red-500/20 hover:text-red-400 shrink-0"
                               >
                                 <Trash2 className="h-4 w-4" />
                               </button>
@@ -391,7 +392,7 @@ export default function SettingsPage() {
                 className="space-y-8"
               >
                 <GlassCard>
-                  <div className="space-y-8">
+                  <div className="space-y-7">
                     <h2 className="text-2xl font-semibold text-white">
                       API Configuration
                     </h2>
@@ -437,7 +438,7 @@ export default function SettingsPage() {
                               ? "http://ollama.platform-ollama.svc:11434"
                               : "https://api.openai.com/v1"
                           }
-                          className="w-full rounded-2xl border border-white/10 bg-black/50 px-5 py-3.5 text-sm text-white placeholder:text-slate-500 focus:border-indigo-400/70 focus:outline-none focus:ring-2 focus:ring-indigo-400/30"
+                          className="w-full rounded-2xl border border-white/10 bg-black/50 px-4 py-3 text-sm text-white placeholder:text-slate-500 focus:border-indigo-400/70 focus:outline-none focus:ring-2 focus:ring-indigo-400/30"
                         />
                       </div>
 
@@ -452,9 +453,9 @@ export default function SettingsPage() {
                               value={apiKey}
                               onChange={(e) => setApiKey(e.target.value)}
                               placeholder="sk-..."
-                              className="w-full rounded-2xl border border-white/10 bg-black/50 px-5 py-3.5 pl-11 text-sm text-white placeholder:text-slate-500 focus:border-indigo-400/70 focus:outline-none focus:ring-2 focus:ring-indigo-400/30"
+                              className="w-full rounded-2xl border border-white/10 bg-black/50 px-4 py-3 pl-10 text-sm text-white placeholder:text-slate-500 focus:border-indigo-400/70 focus:outline-none focus:ring-2 focus:ring-indigo-400/30"
                             />
-                            <Key className="absolute left-4 top-[13px] h-4 w-4 text-slate-500" />
+                            <Key className="absolute left-4 top-[11px] h-4 w-4 text-slate-500" />
                           </div>
                           <p className="mt-2 text-[11px] text-slate-500">
                             Keys are stored securely in Kubernetes Secrets.
@@ -463,7 +464,7 @@ export default function SettingsPage() {
                       )}
                     </div>
 
-                    <div className="flex justify-end pt-2">
+                    <div className="flex justify-end pt-1">
                       <button className="rounded-full bg-indigo-500 px-7 py-3 text-sm font-semibold text-white shadow-lg shadow-indigo-900/40 transition-colors hover:bg-indigo-400">
                         Save Configuration
                       </button>
