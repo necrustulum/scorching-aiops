@@ -3,30 +3,95 @@ kind: Playbook
 metadata:
   name: restart-deployment
 spec:
+  description: "Restart Kubernetes deployment when pods crash too often"
+  severity: "medium"
+  auto_approve: true
   triggers:
     - metric: kube_pod_container_restarts_total
       operator: ">"
       value: 3
+      window: "5m"
+      selector: "deployment={{.Deployment}},namespace={{.Namespace}}"
   actions:
     - type: kubectl
       command: "rollout restart deployment/{{.Deployment}} -n {{.Namespace}}"
+  parameters:
+    - name: Deployment
+      description: "Kubernetes Deployment name to restart"
+      required: true
+    - name: Namespace
+      description: "Kubernetes namespace"
+      default: "default"
   success_criteria:
     - metric: kube_pod_status_ready
       operator: "=="
       value: 1
+      window: "2m"
+      selector: "deployment={{.Deployment}},namespace={{.Namespace}}"
+
 ---
 apiVersion: aiops.refact.ai/v1
 kind: Playbook
 metadata:
   name: scale-on-high-cpu
 spec:
+  description: "Scale deployment up when average CPU usage is too high"
+  severity: "medium"
+  auto_approve: true
   triggers:
     - metric: cpu_usage_percent
       operator: ">"
       value: 80
+      window: "3m"
+      selector: "deployment={{.Deployment}},namespace={{.Namespace}}"
   actions:
     - type: kubectl
       command: "scale deployment/{{.Deployment}} --replicas={{.Replicas}} -n {{.Namespace}}"
   parameters:
+    - name: Deployment
+      description: "Kubernetes Deployment name to scale"
+      required: true
+    - name: Namespace
+      description: "Kubernetes namespace"
+      default: "default"
     - name: Replicas
+      description: "Target replicas for scale up"
       default: "5"
+  success_criteria:
+    - metric: cpu_usage_percent
+      operator: "<"
+      value: 70
+      window: "5m"
+      selector: "deployment={{.Deployment}},namespace={{.Namespace}}"
+
+---
+apiVersion: aiops.refact.ai/v1
+kind: Playbook
+metadata:
+  name: rollback-failed-rollout
+spec:
+  description: "Rollback failed canary or blue/green rollout via Argo Rollouts"
+  severity: "high"
+  auto_approve: false
+  triggers:
+    - metric: deployment_error_rate
+      operator: ">"
+      value: 0.1
+      window: "2m"
+      selector: "rollout={{.Rollout}},namespace={{.Namespace}}"
+  actions:
+    - type: kubectl
+      command: "argo rollouts undo rollout/{{.Rollout}} -n {{.Namespace}}"
+  parameters:
+    - name: Rollout
+      description: "Argo Rollout resource name"
+      required: true
+    - name: Namespace
+      description: "Kubernetes namespace"
+      default: "platform-demo"
+  success_criteria:
+    - metric: deployment_error_rate
+      operator: "<="
+      value: 0.01
+      window: "5m"
+      selector: "rollout={{.Rollout}},namespace={{.Namespace}}"

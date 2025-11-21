@@ -70,6 +70,16 @@ type IncidentEvent struct {
 	Timestamp   time.Time `json:"timestamp"`
 }
 
+// Сообщение с командой ремедиации из WebUI (Kafka topic remediation-commands)
+type RemediationCommand struct {
+	CommandID  string                 `json:"command_id"`
+	IncidentID string                 `json:"incident_id"`
+	Playbook   string                 `json:"playbook"`
+	Parameters map[string]interface{} `json:"parameters"`
+	CreatedAt  int64                  `json:"created_at"`
+	Source     string                 `json:"source"`
+}
+
 // --- Контроллер ---
 
 type RemediationController struct {
@@ -168,8 +178,7 @@ func NewRemediationController(neo4jURI, neo4jUser, neo4jPassword string) (*Remed
 }
 
 func loadPlaybooks() map[string]Playbook {
-	// 1. Инициализируем карту с вшитыми дефолтными значениями (Fallback)
-	// Это гарантирует работу системы, даже если внешний ConfigMap отсутствует
+	// 1. Дефолтные плейбуки (Fallback)
 	playbooks := map[string]Playbook{
 		"restart-pod": {
 			Name:        "restart-pod",
@@ -280,8 +289,7 @@ func loadPlaybooks() map[string]Playbook {
 		},
 	}
 
-	// 2. Пытаемся загрузить конфигурацию из внешнего файла (Best Practice)
-	// Это позволяет менять логику без пересборки Docker-образа
+	// 2. Загрузка внешнего YAML (если есть)
 	path := getEnv("PLAYBOOKS_PATH", "/etc/aiops/playbooks/response_plans.yaml")
 	data, err := os.ReadFile(path)
 	if err == nil {
@@ -289,7 +297,6 @@ func loadPlaybooks() map[string]Playbook {
 			Plans []Playbook `yaml:"plans"`
 		}
 		if err := yaml.Unmarshal(data, &config); err == nil {
-			// Мержим внешние планы с дефолтными (внешние имеют приоритет)
 			for _, plan := range config.Plans {
 				playbooks[plan.Name] = plan
 			}
@@ -330,7 +337,7 @@ func (c *RemediationController) audit(ctx context.Context, incidentID, actor, ac
 	}()
 }
 
-// --- Kafka Consumer Loop ---
+// --- Kafka Consumer Loop (incidents) ---
 
 func (c *RemediationController) StartKafkaConsumer(brokers []string) {
 	config := sarama.NewConfig()
@@ -375,16 +382,15 @@ func (c *RemediationController) StartKafkaConsumer(brokers []string) {
 }
 
 func (c *RemediationController) handleIncidentEvent(incident IncidentEvent) {
-	// Determine Playbook based on Incident Type/Reason
-	// Need to convert struct to map for reuse of existing logic
+	// Конвертируем в rcaProps для reuse логики
 	rcaProps := map[string]interface{}{
 		"id":         incident.ID,
 		"type":       incident.Type,
 		"severity":   incident.Severity,
-		"confidence": 0.95, // Assumed high confidence from Correlator
+		"confidence": 0.95,
 		"pod_name":   incident.PodName,
 		"affected_services": []interface{}{
-			map[string]interface{}{"name": incident.PodName}, // Simplify: PodName usually maps to Service/Deployment
+			map[string]interface{}{"name": incident.PodName},
 		},
 	}
 
@@ -401,6 +407,104 @@ func (c *RemediationController) handleIncidentEvent(incident IncidentEvent) {
 		log.Printf("Failed to remediate incident %s: %v", incident.ID, err)
 	} else {
 		log.Printf("Successfully triggered remediation for incident %s", incident.ID)
+	}
+}
+
+// --- Kafka Consumer Loop (remediation-commands) ---
+
+func (c *RemediationController) StartRemediationCommandConsumer(brokers []string) {
+	config := sarama.NewConfig()
+	config.Consumer.Return.Errors = true
+
+	var consumer sarama.Consumer
+	var err error
+	for i := 0; i < 10; i++ {
+		consumer, err = sarama.NewConsumer(brokers, config)
+		if err == nil {
+			break
+		}
+		log.Printf("Failed to connect to Kafka for commands (attempt %d/10): %v", i+1, err)
+		time.Sleep(5 * time.Second)
+	}
+	if err != nil {
+		log.Fatalf("Could not connect to Kafka for commands after retries: %v", err)
+	}
+	defer consumer.Close()
+
+	topic := getEnv("KAFKA_REMEDIATION_TOPIC", "remediation-commands")
+	pc, err := consumer.ConsumePartition(topic, 0, sarama.OffsetNewest)
+	if err != nil {
+		log.Printf("Failed to consume remediation-commands from topic %s: %v", topic, err)
+		return
+	}
+	defer pc.Close()
+
+	log.Printf("Started consuming remediation commands from Kafka topic %s...", topic)
+
+	for msg := range pc.Messages() {
+		var cmd RemediationCommand
+		if err := json.Unmarshal(msg.Value, &cmd); err != nil {
+			log.Printf("Failed to unmarshal RemediationCommand: %v", err)
+			continue
+		}
+		go c.handleRemediationCommand(cmd)
+	}
+}
+
+func (c *RemediationController) handleRemediationCommand(cmd RemediationCommand) {
+	ctx := context.Background()
+	log.Printf("Received remediation command %s for incident %s (playbook=%s)", cmd.CommandID, cmd.IncidentID, cmd.Playbook)
+
+	// Достаём RCAFinding из Neo4j
+	result, err := neo4j.ExecuteQuery(
+		ctx,
+		c.neo4jDriver,
+		`
+MATCH (rca:RCAFinding {id: $id})
+RETURN rca
+LIMIT 1
+`,
+		map[string]any{"id": cmd.IncidentID},
+		neo4j.EagerResultTransformer,
+		neo4j.ExecuteQueryWithDatabase("neo4j"),
+	)
+	if err != nil {
+		log.Printf("failed to fetch RCAFinding %s for remediation command: %v", cmd.IncidentID, err)
+		return
+	}
+	if len(result.Records) == 0 {
+		log.Printf("incident %s not found in Neo4j, skipping remediation command %s", cmd.IncidentID, cmd.CommandID)
+		return
+	}
+
+	rcaNode, _ := result.Records[0].Get("rca")
+	rcaProps := rcaNode.(neo4j.Node).Props
+
+	// Пробрасываем параметры из команды, чтобы extractParameters их увидел
+	if len(cmd.Parameters) > 0 {
+		rcaProps["manual_parameters"] = cmd.Parameters
+	}
+
+	playbookName := cmd.Playbook
+	if playbookName == "" {
+		playbookName = c.determinePlaybook(rcaProps)
+	}
+	if playbookName == "" {
+		log.Printf("No playbook determined for incident %s in remediation command %s", cmd.IncidentID, cmd.CommandID)
+		return
+	}
+
+	if _, exists := c.playbooks[playbookName]; !exists {
+		log.Printf("Unknown playbook %s in remediation command %s", playbookName, cmd.CommandID)
+		return
+	}
+
+	log.Printf("Executing remediation command %s for incident %s with playbook %s", cmd.CommandID, cmd.IncidentID, playbookName)
+
+	if err := c.ExecuteRemediation(ctx, cmd.IncidentID, playbookName, rcaProps); err != nil {
+		log.Printf("Remediation from command %s failed: %v", cmd.CommandID, err)
+	} else {
+		log.Printf("Remediation from command %s completed successfully", cmd.CommandID)
 	}
 }
 
@@ -455,8 +559,37 @@ func (c *RemediationController) determinePlaybook(rca map[string]interface{}) st
 		return ""
 	}
 
-	// Strategy 1: Check stats from DB for successful past remediations
 	ctx := context.Background()
+
+	// Strategy 0: веса :REMEDIATED_BY (feedback loop)
+	// Ищем плейбук с максимальным суммарным весом по инцидентам этого типа.
+	weightedQuery := `
+MATCH (r:RCAFinding {type: $type})-[rel:REMEDIATED_BY]->(pb:Playbook)
+RETURN pb.name AS playbook,
+       sum(coalesce(rel.weight, 0)) AS weight,
+       count(*) AS total
+ORDER BY weight DESC, total DESC
+LIMIT 1
+`
+	wResult, err := neo4j.ExecuteQuery(
+		ctx,
+		c.neo4jDriver,
+		weightedQuery,
+		map[string]any{"type": rcaType},
+		neo4j.EagerResultTransformer,
+		neo4j.ExecuteQueryWithDatabase("neo4j"),
+	)
+	if err == nil && len(wResult.Records) > 0 {
+		if pbNameAny, ok := wResult.Records[0].Get("playbook"); ok {
+			if pbName, ok2 := pbNameAny.(string); ok2 && pbName != "" {
+				if _, exists := c.playbooks[pbName]; exists {
+					return pbName
+				}
+			}
+		}
+	}
+
+	// Strategy 1: статистика успешных ремедиаций (fallback)
 	statsQuery := `
 MATCH (r:RCAFinding {type: $type})
 WHERE r.remediation_playbook IS NOT NULL
@@ -485,7 +618,7 @@ LIMIT 1
 		}
 	}
 
-	// Strategy 2: Static Mapping
+	// Strategy 2: статический mapping (default)
 	mapping := map[string]string{
 		"latency_cascade":              "scale-up",
 		"oom_restart_latency":          "restart-pod",
@@ -493,7 +626,7 @@ LIMIT 1
 		"network_retransmission":       "rollback-deployment",
 		"network_degradation":          "rollback-deployment",
 		"ml_anomaly":                   "canary-rollout",
-		"critical_process_termination": "restart-pod", // Added from Heuristics
+		"critical_process_termination": "restart-pod",
 	}
 	if pb, ok := mapping[rcaType]; ok {
 		return pb
@@ -515,11 +648,15 @@ func (c *RemediationController) ExecuteRemediation(
 	c.audit(ctx, incidentID, "system", "remediation_start", playbookName, "started",
 		fmt.Sprintf("Playbook=%s type=%v", playbookName, rca["type"]))
 
+	// 1. Создаём/обновляем связь REMEDIATED_BY с начальным весом
 	_, err := neo4j.ExecuteQuery(
 		ctx,
 		c.neo4jDriver,
 		`
 MATCH (rca:RCAFinding {id: $id})
+MERGE (pb:Playbook {name: $playbook})
+MERGE (rca)-[rel:REMEDIATED_BY]->(pb)
+ON CREATE SET rel.weight = 0
 SET rca.status = 'remediating',
     rca.remediation_playbook = $playbook,
     rca.remediation_started = datetime()
@@ -531,9 +668,8 @@ SET rca.status = 'remediating',
 		neo4j.EagerResultTransformer,
 		neo4j.ExecuteQueryWithDatabase("neo4j"),
 	)
-	// Non-blocking error log if incident doesn't exist in Neo4j yet (race condition with Kafka)
 	if err != nil {
-		log.Printf("Warning: Failed to update incident status in Neo4j (might be eventual consistency): %v", err)
+		log.Printf("Warning: Failed to update incident/link status in Neo4j: %v", err)
 	}
 
 	parameters := c.extractParameters(rca, playbook)
@@ -543,18 +679,21 @@ SET rca.status = 'remediating',
 		if err := c.ExecuteAction(ctx, action, parameters); err != nil {
 			log.Printf("Remediation action failed for incident %s: %v", incidentID, err)
 
+			// 2. Понижаем вес связи REMEDIATED_BY при неуспехе
 			_, _ = neo4j.ExecuteQuery(
 				ctx,
 				c.neo4jDriver,
 				`
-MATCH (rca:RCAFinding {id: $id})
-SET rca.status = 'failed',
+MATCH (rca:RCAFinding {id: $id})-[rel:REMEDIATED_BY]->(pb:Playbook {name: $playbook})
+SET rel.weight = coalesce(rel.weight, 0) - 1,
+    rca.status = 'failed',
     rca.remediation_success = false,
     rca.remediation_error = $error
 `,
 				map[string]any{
-					"id":    incidentID,
-					"error": err.Error(),
+					"id":       incidentID,
+					"playbook": playbookName,
+					"error":    err.Error(),
 				},
 				neo4j.EagerResultTransformer,
 				neo4j.ExecuteQueryWithDatabase("neo4j"),
@@ -565,19 +704,22 @@ SET rca.status = 'failed',
 		}
 	}
 
+	// 3. Повышаем вес связи REMEDIATED_BY при успешной ремедиации
 	_, err = neo4j.ExecuteQuery(
 		ctx,
 		c.neo4jDriver,
 		`
-MATCH (rca:RCAFinding {id: $id})
-SET rca.status = 'resolved',
+MATCH (rca:RCAFinding {id: $id})-[rel:REMEDIATED_BY]->(pb:Playbook {name: $playbook})
+SET rel.weight = coalesce(rel.weight, 0) + 1,
+    rca.status = 'resolved',
     rca.remediation_success = true,
     rca.remediation_completed = datetime(),
     rca.remediation_duration =
         duration.between(rca.remediation_started, datetime()).minutes
 `,
 		map[string]any{
-			"id": incidentID,
+			"id":       incidentID,
+			"playbook": playbookName,
 		},
 		neo4j.EagerResultTransformer,
 		neo4j.ExecuteQueryWithDatabase("neo4j"),
@@ -595,39 +737,45 @@ SET rca.status = 'resolved',
 func (c *RemediationController) extractParameters(rca map[string]interface{}, playbook Playbook) map[string]interface{} {
 	parameters := make(map[string]interface{})
 
-	// Try to infer Deployment name from "affected_services" or "pod_name"
+	// Inference из affected_services / pod_name
 	if affectedServices, ok := rca["affected_services"].([]interface{}); ok && len(affectedServices) > 0 {
 		if service, ok := affectedServices[0].(map[string]interface{}); ok {
 			if name, okName := service["name"].(string); okName && name != "" {
 				parameters["deployment"] = name
-				parameters["rollout"] = name // для Argo Rollouts
+				parameters["rollout"] = name
 			}
 			parameters["namespace"] = "default"
 		}
 	}
 
-	// Fallback: If PodName is present, assume it starts with Deployment name (simple heuristic)
 	if podName, ok := rca["pod_name"].(string); ok && podName != "" {
 		parameters["pod_name"] = podName
 		parts := strings.Split(podName, "-")
 		if len(parts) > 1 {
-			// e.g. my-app-6b4... -> my-app
 			parameters["deployment"] = strings.Join(parts[:len(parts)-2], "-")
 			parameters["rollout"] = parameters["deployment"]
 		}
 		parameters["namespace"] = "default"
 	}
 
-	// Для canary-rollout берём image из рекомендаций (или дефолтный)
+	// image для canary-rollout по умолчанию
 	if _, ok := parameters["image"]; !ok {
 		parameters["image"] = "ghcr.io/your-org/demo-api:stable"
 	}
 
+	// Дефолты из схемы плейбука
 	for paramName, param := range playbook.Parameters {
 		if param.Default != nil {
 			if _, exists := parameters[paramName]; !exists {
 				parameters[paramName] = param.Default
 			}
+		}
+	}
+
+	// Переопределение параметров из команды (manual_parameters)
+	if manual, ok := rca["manual_parameters"].(map[string]interface{}); ok {
+		for k, v := range manual {
+			parameters[k] = v
 		}
 	}
 
@@ -661,21 +809,18 @@ func (c *RemediationController) executeKubernetesAction(
 ) error {
 	cmd := action.Command
 
-	// Simple template replacement
 	cmdParsed := cmd
 	for k, v := range parameters {
 		key := fmt.Sprintf("{%s}", k)
 		val := fmt.Sprintf("%v", v)
 		cmdParsed = strings.ReplaceAll(cmdParsed, key, val)
 	}
-	// Check if parameters are still missing (basic check)
 	if strings.Contains(cmdParsed, "{") {
 		log.Printf("Warning: Command template '%s' has unresolved parameters. Parsed: '%s'", cmd, cmdParsed)
 	}
 
 	incidentID, _ := parameters["incident_id"].(string)
 
-	// Identify action based on template structure (robustness improvement)
 	if strings.Contains(cmd, "delete pod") {
 		namespace, _ := parameters["namespace"].(string)
 		podName, _ := parameters["pod_name"].(string)
@@ -828,7 +973,6 @@ func (c *RemediationController) executeArgoRollout(ctx context.Context, paramete
 		return fmt.Errorf("failed to get rollout %s/%s: %w", namespace, rolloutName, err)
 	}
 
-	// Обновляем image в spec.template.spec.containers[0]
 	spec, ok := rollout.Object["spec"].(map[string]interface{})
 	if !ok {
 		return fmt.Errorf("rollout spec not found")
@@ -884,10 +1028,8 @@ Root cause: %s
 
 	var apiURL string
 	if platform == "gitflic" {
-		// GitFlic API (похож на GitLab)
 		apiURL = fmt.Sprintf("%s/api/v1/projects/%s/issues", baseURL, projectID)
 	} else {
-		// GitVerse API (аналог GitLab)
 		apiURL = fmt.Sprintf("%s/api/v4/projects/%s/issues", baseURL, projectID)
 	}
 
@@ -1058,9 +1200,12 @@ func main() {
 	}
 	defer controller.neo4jDriver.Close(context.Background())
 
-	// Start Kafka Consumer in a goroutine
+	brokers := strings.Split(kafkaBrokersStr, ",")
+
+	// Start Kafka Consumers (incidents + remediation-commands)
 	if enableKafka {
-		go controller.StartKafkaConsumer(strings.Split(kafkaBrokersStr, ","))
+		go controller.StartKafkaConsumer(brokers)
+		go controller.StartRemediationCommandConsumer(brokers)
 	}
 
 	// Start Polling Loop (Backup mechanism)

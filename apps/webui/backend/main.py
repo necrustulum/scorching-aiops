@@ -13,6 +13,9 @@ from pydantic import BaseModel
 import asyncio
 import requests
 import httpx  # <-- Добавлен импорт для DevInfra proxy
+import uuid
+
+from aiokafka import AIOKafkaProducer  # <-- Kafka producer
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -30,6 +33,46 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# --- Kafka configuration for remediation commands ---
+
+KAFKA_BOOTSTRAP_SERVERS = os.getenv(
+    "KAFKA_BOOTSTRAP_SERVERS",
+    "kafka-kafka-bootstrap.kafka:9092",
+)
+KAFKA_REMEDIATION_TOPIC = os.getenv(
+    "KAFKA_REMEDIATION_TOPIC",
+    "remediation-commands",
+)
+
+kafka_producer: Optional[AIOKafkaProducer] = None
+
+
+@app.on_event("startup")
+async def startup_event():
+    """
+    Инициализация Kafka-продюсера при старте FastAPI.
+    """
+    global kafka_producer
+    kafka_producer = AIOKafkaProducer(
+        bootstrap_servers=KAFKA_BOOTSTRAP_SERVERS,
+        value_serializer=lambda v: json.dumps(v).encode("utf-8"),
+    )
+    await kafka_producer.start()
+    logger.info(
+        f"Kafka producer started for remediation topic '{KAFKA_REMEDIATION_TOPIC}'"
+    )
+
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    """
+    Корректное завершение Kafka-продюсера при остановке FastAPI.
+    """
+    global kafka_producer
+    if kafka_producer is not None:
+        await kafka_producer.stop()
+        logger.info("Kafka producer stopped")
 
 
 # --- Pydantic Models ---
@@ -145,6 +188,7 @@ DEVINFRA_URL = os.getenv(
     "http://devinfra-agent.platform-devinfra.svc:8000",
 )
 
+
 def get_k8s_apis():
     """
     Инициализировать in-cluster Kubernetes API клиенты.
@@ -159,6 +203,7 @@ def get_k8s_apis():
     apps = k8s_client.AppsV1Api()
     batch = k8s_client.BatchV1Api()
     return core, apps, batch
+
 
 OLLAMA_NAMESPACE = "platform-ollama"
 OLLAMA_APP_LABEL = "ollama"
@@ -308,6 +353,7 @@ async def install_ollama():
         "model_tag": OLLAMA_MODEL_TAG,
     }
 
+
 @app.get("/api/admin/ollama/status")
 async def ollama_status():
     """
@@ -384,6 +430,7 @@ async def ollama_status():
             raise
 
     return status
+
 
 def ch_query(sql: str) -> List[Dict[str, Any]]:
     """Simple HTTP client for ClickHouse with FORMAT JSON."""
@@ -556,6 +603,7 @@ async def devinfra_plan(request: dict):
         logger.error(f"DevInfra plan error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+
 @app.post("/api/devinfra/apply")
 async def devinfra_apply(request: dict):
     """
@@ -631,6 +679,7 @@ async def devinfra_apply(request: dict):
     except Exception as e:
         logger.error(f"DevInfra apply error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
 
 # --- Incidents Endpoints ---
 
@@ -1036,14 +1085,193 @@ async def list_tickets_for_incident(incident_id: str):
             )
     return tickets
 
+class AuditLogEntry(BaseModel):
+    timestamp: str
+    incident_id: str
+    actor: str
+    action: str
+    target: str
+    status: str
+    details: str
+
+@app.get("/api/audit-logs", response_model=List[AuditLogEntry])
+async def get_audit_logs(limit: int = 100):
+    """
+    Возвращает "Черный ящик" действий агента из ClickHouse.
+    Показывает, что агент пытался сделать, даже если это не удалось.
+    """
+    # В ClickHouse время хранится как DateTime64, форматируем при выборке
+    sql = f"""
+        SELECT 
+            formatDateTime(timestamp, '%Y-%m-%d %H:%M:%S') as ts_str,
+            incident_id,
+            actor,
+            action,
+            target,
+            status,
+            details
+        FROM otel.audit_logs
+        ORDER BY timestamp DESC
+        LIMIT {limit}
+        FORMAT JSON
+    """
+    try:
+        rows = ch_query(sql) # Использует уже существующую функцию ch_query
+        
+        return [
+            AuditLogEntry(
+                timestamp=r["ts_str"],
+                incident_id=r["incident_id"],
+                actor=r["actor"],
+                action=r["action"],
+                target=r["target"],
+                status=r["status"],
+                details=r["details"]
+            ) for r in rows
+        ]
+    except Exception as e:
+        logger.error(f"Audit log fetch error: {e}")
+        # Возвращаем пустой список или мок, если кликхаус недоступен, чтобы не ломать UI
+        return []
+
+# apps/webui/backend/main.py
+
+# ... здесь уже есть:
+# RemediationRequest, Ticket, ensure_ticket_for_incident,
+# kafka_producer, KAFKA_REMEDIATION_TOPIC, neo4j_conn и т.п.
+
+# Плейбуки, требующие ручного подтверждения (опасные действия)
+HIGH_RISK_PLAYBOOKS = {
+    "rollback-deployment",
+    "rollback-failed-rollout",
+    "canary-rollout",
+}
+
+@app.post("/api/approvals/{ticket_id}/approve")
+async def approve_remediation(ticket_id: str):
+    """
+    Human-in-the-loop: апрув high‑risk ремедиации.
+    1) Находим Ticket и связанный инцидент.
+    2) Переводим RCAFinding в статус 'remediating'.
+    3) Шлём реальную команду в Kafka.
+    """
+    global kafka_producer
+
+    if kafka_producer is None:
+        raise HTTPException(status_code=500, detail="Remediation queue is not available")
+
+    with neo4j_conn.get_session() as session:
+        rec = session.run(
+            """
+MATCH (t:Ticket {ticket_id: $ticket_id})-[:FOR_INCIDENT]->(i:RCAFinding)
+RETURN t, i
+""",
+            {"ticket_id": ticket_id},
+        ).single()
+
+        if not rec:
+            raise HTTPException(status_code=404, detail="Ticket not found")
+
+        t = rec["t"]
+        i = rec["i"]
+        incident_id = i["id"]
+        playbook = i.get("remediation_playbook")
+        parameters = i.get("remediation_parameters") or {}
+
+        if not playbook:
+            raise HTTPException(
+                status_code=400,
+                detail="Incident has no remediation_playbook set",
+            )
+
+        # Обновляем статусы
+        session.run(
+            """
+MATCH (t:Ticket {ticket_id: $ticket_id})-[:FOR_INCIDENT]->(i:RCAFinding)
+SET t.status = 'in_progress',
+    i.status = 'remediating',
+    i.remediation_started = datetime()
+""",
+            {"ticket_id": ticket_id},
+        )
+
+    # Отправляем команду в Kafka
+    command_id = str(uuid.uuid4())
+    event = {
+        "command_id": command_id,
+        "incident_id": incident_id,
+        "playbook": playbook,
+        "parameters": parameters,
+        "created_at": int(datetime.utcnow().timestamp() * 1000),
+        "source": "approval",
+        "ticket_id": ticket_id,
+    }
+    await kafka_producer.send_and_wait(KAFKA_REMEDIATION_TOPIC, event)
+
+    return {
+        "status": "remediation_enqueued",
+        "incident_id": incident_id,
+        "playbook": playbook,
+        "ticket_id": ticket_id,
+        "command_id": command_id,
+    }
+
+
+@app.post("/api/approvals/{ticket_id}/reject")
+async def reject_remediation(ticket_id: str):
+    """
+    Human-in-the-loop: отклонить high‑risk ремедиацию.
+    """
+    with neo4j_conn.get_session() as session:
+        rec = session.run(
+            """
+MATCH (t:Ticket {ticket_id: $ticket_id})-[:FOR_INCIDENT]->(i:RCAFinding)
+RETURN t, i
+""",
+            {"ticket_id": ticket_id},
+        ).single()
+
+        if not rec:
+            raise HTTPException(status_code=404, detail="Ticket not found")
+
+        i = rec["i"]
+        incident_id = i["id"]
+
+        session.run(
+            """
+MATCH (t:Ticket {ticket_id: $ticket_id})-[:FOR_INCIDENT]->(i:RCAFinding)
+SET t.status = 'rejected',
+    i.status = 'rejected'
+""",
+            {"ticket_id": ticket_id},
+        )
+
+    return {
+        "status": "rejected",
+        "incident_id": incident_id,
+        "ticket_id": ticket_id,
+    }
 
 @app.post("/api/remediate/{incident_id}")
 async def trigger_remediation(
     incident_id: str,
     request: RemediationRequest,
-    background_tasks: BackgroundTasks,
 ):
-    """Trigger remediation playbook for incident."""
+    """
+    Trigger remediation playbook for incident.
+
+    Логика:
+    - для low‑risk плейбуков сразу шлём команду в Kafka (auto‑approve);
+    - для high‑risk сначала ставим статус pending_approval и создаём Ticket,
+      а реальную команду отправляем только после POST /api/approvals/{ticket_id}/approve.
+    """
+    global kafka_producer
+
+    playbook = request.playbook
+    if not playbook:
+        raise HTTPException(status_code=400, detail="playbook is required")
+
+    # 1. Проверяем, что инцидент существует
     try:
         with neo4j_conn.get_session() as session:
             result = session.run(
@@ -1052,98 +1280,107 @@ async def trigger_remediation(
             )
             if not result.single():
                 raise HTTPException(status_code=404, detail="Incident not found")
+    except HTTPException:
+        raise
+
+    is_high_risk = playbook in HIGH_RISK_PLAYBOOKS
+
+    try:
+        with neo4j_conn.get_session() as session:
+            if is_high_risk:
+                # 2a. High‑risk: ждём апрув
+                session.run(
+                    """
+MATCH (rca:RCAFinding {id: $id})
+SET rca.status = 'pending_approval',
+    rca.remediation_playbook = $playbook,
+    rca.remediation_parameters = $parameters,
+    rca.remediation_requested = datetime()
+""",
+                    {
+                        "id": incident_id,
+                        "playbook": playbook,
+                        "parameters": request.parameters or {},
+                    },
+                )
+                # Ticket со статусом open
+                ticket = ensure_ticket_for_incident(
+                    incident_id,
+                    status="open",
+                    owner=None,
+                )
+
+                return {
+                    "status": "pending_approval",
+                    "incident_id": incident_id,
+                    "playbook": playbook,
+                    "ticket_id": ticket.ticket_id,
+                    "message": "Remediation requires manual approval before execution.",
+                }
+
+            # 2b. Low‑risk: сразу в работу (как в Блоке 1)
+            if kafka_producer is None:
+                logger.error("Kafka producer is not initialized")
+                raise HTTPException(
+                    status_code=500, detail="Remediation queue is not available"
+                )
 
             session.run(
                 """
-            MATCH (rca:RCAFinding {id: $id})
-            SET rca.status = 'remediating',
-                rca.remediation_playbook = $playbook,
-                rca.remediation_started = datetime(),
-                rca.remediation_parameters = $parameters
-            """,
+MATCH (rca:RCAFinding {id: $id})
+SET rca.status = 'remediating',
+    rca.remediation_playbook = $playbook,
+    rca.remediation_started = datetime(),
+    rca.remediation_parameters = $parameters
+""",
                 {
                     "id": incident_id,
-                    "playbook": request.playbook,
+                    "playbook": playbook,
                     "parameters": request.parameters or {},
                 },
             )
 
-        ensure_ticket_for_incident(incident_id, status="in_progress", owner=None)
+            ensure_ticket_for_incident(
+                incident_id,
+                status="in_progress",
+                owner=None,
+            )
 
-        background_tasks.add_task(
-            execute_remediation,
-            incident_id,
-            request.playbook,
-            request.parameters or {},
-        )
+            command_id = str(uuid.uuid4())
+            event = {
+                "command_id": command_id,
+                "incident_id": incident_id,
+                "playbook": playbook,
+                "parameters": request.parameters or {},
+                "created_at": int(datetime.utcnow().timestamp() * 1000),
+                "source": "webui",
+            }
 
-        return {
-            "status": "remediation_triggered",
-            "incident_id": incident_id,
-            "playbook": request.playbook,
-            "message": f"Remediation playbook '{request.playbook}' has been triggered",
-        }
+            await kafka_producer.send_and_wait(KAFKA_REMEDIATION_TOPIC, event)
+            logger.info(
+                f"Enqueued remediation command {command_id} "
+                f"for incident {incident_id} with playbook {playbook}"
+            )
 
+            return {
+                "status": "remediation_enqueued",
+                "incident_id": incident_id,
+                "playbook": playbook,
+                "command_id": command_id,
+                "message": (
+                    f"Remediation playbook '{playbook}' "
+                    f"has been enqueued to Kafka topic "
+                    f"'{KAFKA_REMEDIATION_TOPIC}'"
+                ),
+            }
+
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error triggering remediation: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-
-async def execute_remediation(
-    incident_id: str, playbook: str, parameters: Dict[str, Any]
-):
-    """Execute remediation in background."""
-    try:
-        logger.info(
-            f"Starting remediation for incident {incident_id} with playbook {playbook}"
-        )
-
-        await asyncio.sleep(10)
-
-        success = True
-        if "rollback" in playbook:
-            success = True
-
-        with neo4j_conn.get_session() as session:
-            session.run(
-                """
-            MATCH (rca:RCAFinding {id: $id})
-            SET rca.status = 'resolved',
-                rca.remediation_success = $success,
-                rca.remediation_completed = datetime(),
-                rca.remediation_duration = duration.between(rca.remediation_started, datetime()).minutes
-            """,
-                {
-                    "id": incident_id,
-                    "success": success,
-                },
-            )
-
-        ensure_ticket_for_incident(
-            incident_id, status="resolved" if success else "failed"
-        )
-
-        logger.info(
-            f"Successfully remediated incident {incident_id} with playbook {playbook}"
-        )
-
-    except Exception as e:
-        logger.error(f"Remediation failed for {incident_id}: {e}")
-        with neo4j_conn.get_session() as session:
-            session.run(
-                """
-            MATCH (rca:RCAFinding {id: $id})
-            SET rca.status = 'failed',
-                rca.remediation_success = false,
-                rca.remediation_error = $error
-            """,
-                {
-                    "id": incident_id,
-                    "error": str(e),
-                },
-            )
-        ensure_ticket_for_incident(incident_id, status="failed")
-
+# --- Metrics Endpoints ---
 
 @app.get("/api/metrics", response_model=PlatformMetrics)
 async def get_platform_metrics(tenant: Optional[str] = Query(None)):

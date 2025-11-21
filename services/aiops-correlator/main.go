@@ -268,6 +268,7 @@ func (s *CorrelationService) IngestOTelSpan(span map[string]interface{}) error {
 
 	payloadJSON, _ := json.Marshal(span)
 
+	// Старая логика: узлы Service и OTelSpan
 	_, err := neo4j.ExecuteQuery(
 		ctx,
 		s.driver,
@@ -282,7 +283,7 @@ SET span.timestamp = datetime($timestamp),
 MERGE (s)-[:HAS_SPAN]->(span)
 WITH s, span
 CALL {
-  WITH span
+  WITH s, span
   WHERE $pod_name <> ''
   MERGE (p:Pod {name: $pod_name})
   MERGE (s)-[:HAS_POD]->(p)
@@ -301,7 +302,62 @@ CALL {
 		neo4j.EagerResultTransformer,
 		neo4j.ExecuteQueryWithDatabase("neo4j"),
 	)
-	return err
+	if err != nil {
+		return err
+	}
+
+	// Новая часть: связи Service -> Service по peer.service / net.peer.name / http.host
+	s.ingestServiceCallEdge(ctx, serviceName, attrs)
+
+	return nil
+}
+
+func (s *CorrelationService) ingestServiceCallEdge(
+	ctx context.Context,
+	sourceService string,
+	attrs map[string]interface{},
+) {
+	if sourceService == "" || attrs == nil {
+		return
+	}
+
+	peerService := firstString(
+		attrs["peer.service"],
+		attrs["net.peer.name"],
+		attrs["http.host"],
+	)
+
+	// Нет информации о целевом сервисе или это тот же самый сервис — рёбра не строим.
+	if peerService == "" || peerService == sourceService {
+		return
+	}
+
+	// Идемпотентно создаём узлы сервисов и ребро CALLS между ними.
+	_, err := neo4j.ExecuteQuery(
+		ctx,
+		s.driver,
+		`
+MERGE (src:Service {name: $src})
+MERGE (dst:Service {name: $dst})
+MERGE (src)-[r:CALLS]->(dst)
+ON CREATE SET
+  r.firstSeen = datetime(),
+  r.lastSeen  = datetime(),
+  r.callCount = 1
+ON MATCH SET
+  r.lastSeen  = datetime(),
+  r.callCount = coalesce(r.callCount, 0) + 1
+`,
+		map[string]any{
+			"src": sourceService,
+			"dst": peerService,
+		},
+		neo4j.EagerResultTransformer,
+		neo4j.ExecuteQueryWithDatabase("neo4j"),
+	)
+	if err != nil {
+		log.Printf("failed to upsert CALLS edge %q -> %q: %v", sourceService, peerService, err)
+	}
 }
 
 func (s *CorrelationService) RunCorrelation() {
@@ -351,41 +407,55 @@ func (s *CorrelationService) RunRCAHeuristics() {
 }
 
 func (s *CorrelationService) checkLatencyCascade(ctx context.Context) {
-	dbThreshold := s.heuristics.Threshold("latency_cascade", "db_p99_latency", 1000.0)
-	apiThreshold := s.heuristics.Threshold("latency_cascade", "api_p99_latency", 2000.0)
-	feErrorThreshold := s.heuristics.Threshold("latency_cascade", "frontend_error_rate", 0.05)
-	severity := s.heuristics.StrValue("latency_cascade", "severity", "critical")
-	confidence := s.heuristics.Threshold("latency_cascade", "confidence", 0.85)
+	// Адаптивный порог: Avg(1h) + 3*StdDev(1h)
+	// Ищем сервисы, где текущая задержка (p99 за 5 мин) аномально высока
 
-	query := fmt.Sprintf(`
-MATCH (db:Service {name: 'postgresql'})
-MATCH (api:Service)-[:DEPENDS_ON]->(db)
-MATCH (frontend:Service)-[:DEPENDS_ON]->(api)
-WHERE db.p99_latency > %f
-  AND api.p99_latency > %f
-  AND frontend.error_rate > %f
-WITH db, api, frontend
-WHERE NOT EXISTS {
-  MATCH (rca:RCAFinding {type: 'latency_cascade'})
-  WHERE rca.root_cause_service = db.name
-    AND datetime() - rca.timestamp < duration('PT5M')
-}
-CREATE (rca:RCAFinding {
-  id: 'latency_cascade_' + toString(timestamp()),
-  type: 'latency_cascade',
-  description: 'DB latency cascade через API к frontend',
-  severity: '%s',
-  confidence: %f,
-  timestamp: datetime(),
-  status: 'new',
-  root_cause_service: db.name,
-  affected_services: [api.name, frontend.name]
-})
-MERGE (rca)-[:ROOT_CAUSE]->(db)
-MERGE (rca)-[:AFFECTS]->(api)
-MERGE (rca)-[:AFFECTS]->(frontend)
-RETURN rca.id AS id, db.name AS db_name
-`, dbThreshold, apiThreshold, feErrorThreshold, severity, confidence)
+	query := `
+    MATCH (svc:Service)
+    // 1. Считаем профиль за последний час (исключая последние 5 минут, чтобы не загрязнять базу текущим спайком)
+    CALL {
+        WITH svc
+        MATCH (svc)-[:HAS_SPAN]->(span:OTelSpan)
+        WHERE span.timestamp >= datetime() - duration('PT1H')
+          AND span.timestamp < datetime() - duration('PT5M')
+        RETURN avg(span.duration_ms) as avg_lat, stdev(span.duration_ms) as dev_lat
+    }
+    
+    // 2. Сравниваем с текущими спанами (последние 5 минут)
+    WITH svc, avg_lat, dev_lat, (avg_lat + 3 * dev_lat) as threshold
+    MATCH (svc)-[:HAS_SPAN]->(current:OTelSpan)
+    WHERE current.timestamp >= datetime() - duration('PT5M')
+      AND current.duration_ms > threshold
+      AND threshold > 0 // Защита от деления на ноль или отсутствия истории
+    
+    // 3. Агрегируем нарушения
+    WITH svc, threshold, avg(current.duration_ms) as current_avg, count(current) as violation_count
+    WHERE violation_count > 5 // Фильтр шума: нужно минимум 5 медленных запросов
+    
+    // 4. Находим источник вызова (кто страдает от тормозов?)
+    MATCH (source:Service)-[:CALLS]->(svc)
+    
+    // 5. Создаем инцидент
+    MERGE (rca:RCAFinding {
+        id: 'adaptive_latency_' + svc.name + '_' + toString(toInteger(timestamp())),
+        type: 'latency_cascade'
+    })
+    ON CREATE SET 
+        rca.description = 'Adaptive Anomaly: ' + svc.name + ' latency ' + toString(round(current_avg)) + 'ms > baseline ' + toString(round(threshold)) + 'ms (3-sigma)',
+        rca.severity = 'high',
+        rca.confidence = 0.95,
+        rca.timestamp = datetime(),
+        rca.status = 'new',
+        rca.root_cause_service = svc.name,
+        rca.current_val = current_avg,
+        rca.threshold_val = threshold,
+        rca.detection_method = 'adaptive_3_sigma'
+        
+    MERGE (rca)-[:ROOT_CAUSE]->(svc)
+    MERGE (rca)-[:AFFECTS]->(source)
+    
+    RETURN rca.id as id, svc.name as svc_name
+    `
 
 	result, err := neo4j.ExecuteQuery(
 		ctx,
@@ -395,25 +465,26 @@ RETURN rca.id AS id, db.name AS db_name
 		neo4j.EagerResultTransformer,
 		neo4j.ExecuteQueryWithDatabase("neo4j"),
 	)
+
 	if err != nil {
-		log.Printf("checkLatencyCascade error: %v", err)
+		log.Printf("checkLatencyCascade (Adaptive) error: %v", err)
 		return
 	}
-	for _, rec := range result.Records {
-		if id, ok := rec.Get("id"); ok {
-			dbName, _ := rec.Get("db_name")
-			log.Printf("🚨 DETECTED: RCAFinding (latency_cascade): %v", id)
 
-			s.publishIncidentToKafka(Incident{
-				ID:          toString(id),
-				Type:        "latency_cascade",
-				Reason:      "High Latency",
-				PodName:     toString(dbName),
-				Severity:    severity,
-				Description: "DB latency cascade",
-				Timestamp:   time.Now(),
-			})
-		}
+	for _, rec := range result.Records {
+		id, _ := rec.Get("id")
+		svcName, _ := rec.Get("svc_name")
+		log.Printf("🚨 ADAPTIVE ALERT: Service %s violated 3-sigma threshold. Incident: %s", svcName, id)
+
+		s.publishIncidentToKafka(Incident{
+			ID:          toString(id),
+			Type:        "latency_cascade",
+			Reason:      "Adaptive Threshold Violation",
+			PodName:     toString(svcName),
+			Severity:    "high",
+			Description: fmt.Sprintf("Latency deviation > 3-sigma for %s", svcName),
+			Timestamp:   time.Now(),
+		})
 	}
 }
 

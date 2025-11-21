@@ -1,0 +1,36 @@
+# k8s/rollouts/demo-app-rollout.yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: demo-app
+  namespace: platform-demo
+labels:
+  app: demo-app
+spec:
+  replicas: 5
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app: demo-app
+  strategy:
+    canary:
+      canaryService: demo-app-canary
+      stableService: demo-app-stable
+      steps:
+        - setWeight: 20
+        - pause:
+            duration: 60  # ждём метрик
+        - setWeight: 50
+        - pause:
+            duration: 60
+        - setWeight: 100
+  template:
+    metadata:
+      labels:
+        app: demo-app
+    spec:
+      containers:
+        - name: demo-app
+          image: your-registry/demo-app:1.0.0
+          ports:
+            - containerPort: 3000
