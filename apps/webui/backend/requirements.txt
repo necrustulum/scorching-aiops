@@ -3,6 +3,7 @@
 fastapi==0.115.0
 uvicorn[standard]==0.30.1      # продакшен‑run через uvicorn, uvloop и пр. [web:582][web:594]
 pydantic==2.9.0                # FastAPI 0.110 работает с Pydantic v2 [web:579][web:587]
+aiokafka==0.12.0
 
 neo4j==5.23.0                  # официальный Python‑драйвер Neo4j 5.x [web:589][web:592]
 requests==2.32.3               # синхронные HTTP‑вызовы (ClickHouse, Refact) [web:583]
