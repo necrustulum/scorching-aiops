@@ -257,7 +257,8 @@ async def get_approvals(limit: int = 50):
 @app.post("/api/devinfra/plan")
 async def devinfra_plan(request: dict):
     """
-    Проксирование запроса на DevInfra Agent для генерации плана.
+    Проксирование запроса на DevInfra Agent + преобразование в формат,
+    удобный для UI (plan: строка, raw: оригинальный JSON).
     """
     try:
         async with httpx.AsyncClient(timeout=60.0) as client:
@@ -265,24 +266,131 @@ async def devinfra_plan(request: dict):
                 f"{DEVINFRA_URL}/api/devinfra/plan",
                 json=request,
             )
-            if resp.status_code != 200:
-                logger.error(f"DevInfra error: {resp.status_code} - {resp.text}")
-                raise HTTPException(
-                    status_code=500,
-                    detail=f"DevInfra Agent error: {resp.text}",
-                )
 
-            return resp.json()
-    except httpx.RequestError as e:
-        logger.error(f"DevInfra plan network error: {e}")
-        raise HTTPException(
-            status_code=502,
-            detail=f"Failed to connect to DevInfra Agent: {str(e)}",
-        )
+        text = resp.text
+        if resp.status_code != 200:
+            logger.error(f"DevInfra error: {resp.status_code} - {text}")
+            raise HTTPException(
+                status_code=resp.status_code,
+                detail=text or "DevInfra Agent error while generating plan",
+            )
+
+        try:
+            raw = resp.json()
+        except Exception as e:
+            logger.error(f"DevInfra plan JSON parse error: {e}, body={text}")
+            raise HTTPException(
+                status_code=500,
+                detail="Invalid JSON from DevInfra Agent",
+            )
+
+        # Ожидаем структуру {"steps":[{name,description,type}], "branch": "..."}
+        steps = raw.get("steps", [])
+        branch = raw.get("branch", "")
+
+        if steps:
+            lines = []
+            if branch:
+                lines.append(f"Target branch: {branch}")
+                lines.append("")
+            for i, s in enumerate(steps, start=1):
+                name = s.get("name", f"Step {i}")
+                desc = s.get("description", "")
+                stype = s.get("type", "infra")
+                lines.append(f"{i}. [{stype}] {name}")
+                if desc:
+                    lines.append(f"   {desc}")
+            plan_text = "\n".join(lines)
+        else:
+            plan_text = "No steps returned by planner."
+
+        # Формат, который ожидает фронт
+        return {
+            "plan": plan_text,
+            "raw": raw,
+        }
+
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"DevInfra plan error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+@app.post("/api/devinfra/apply")
+async def devinfra_apply(request: dict):
+    """
+    Проксирование apply-запроса в DevInfra Agent.
+
+    Ожидает тело формата:
+      { "description": "...", "dry_run": true/false }
+
+    Возвращает:
+      {
+        "summary": "...",
+        "raw": { ... оригинальный ответ DevInfra ... }
+      }
+    что совпадает с ожиданиями DevInfraChatPage (applyResult.summary/raw).
+    """
+    try:
+        # Проксируем как есть (у DevInfra RequestSpec есть default для target_branch)
+        async with httpx.AsyncClient(timeout=300.0) as client:
+            resp = await client.post(
+                f"{DEVINFRA_URL}/api/devinfra/apply",
+                json=request,
+            )
+
+        text = resp.text
+        if resp.status_code != 200:
+            logger.error(f"DevInfra apply error: {resp.status_code} - {text}")
+            raise HTTPException(
+                status_code=resp.status_code,
+                detail=text or "DevInfra Agent error while applying plan",
+            )
+
+        try:
+            raw = resp.json()
+        except Exception as e:
+            logger.error(f"DevInfra apply JSON parse error: {e}, body={text}")
+            raise HTTPException(
+                status_code=500,
+                detail="Invalid JSON from DevInfra Agent (apply)",
+            )
+
+        # Ожидаем структуру ApplyResult из devinfra-agent:
+        # { "branch": "...", "pr_created": bool, "validation_errors": {...} }
+        branch = raw.get("branch", "")
+        pr_created = bool(raw.get("pr_created"))
+        validation_errors = raw.get("validation_errors") or {}
+        dry_run = bool(request.get("dry_run", True))
+
+        if dry_run:
+            summary = (
+                f"Dry-run only. Changes planned for branch '{branch or '<unknown>'}', "
+                f"PR не создавался. Validation_errors: "
+                f"{'none' if not validation_errors else 'present'}."
+            )
+        else:
+            if pr_created:
+                summary = (
+                    f"Apply completed. PR создан для ветки '{branch or '<unknown>'}'. "
+                    f"Validation_errors: {'none' if not validation_errors else 'present'}."
+                )
+            else:
+                summary = (
+                    f"Apply выполнен без создания PR на ветке '{branch or '<unknown>'}'. "
+                    f"Проверь DevInfra‑логи и Argo CD."
+                )
+
+        return {
+            "summary": summary,
+            "raw": raw,
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"DevInfra apply error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 # --- Incidents Endpoints ---
 
