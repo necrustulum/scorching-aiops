@@ -1098,6 +1098,42 @@ async def get_audit_logs(limit: int = 100):
         # Возвращаем пустой список или мок, если кликхаус недоступен, чтобы не ломать UI
         return []
 
+class ProviderConfig(BaseModel):
+    active: str = "ollama"
+    base_url: Optional[str] = None
+    api_key: Optional[str] = None
+
+
+# Базовый список провайдеров (URL можно переопределить через API / Settings)
+BASE_PROVIDERS: List[Dict[str, Any]] = [
+    {
+        "name": "ollama",
+        "base_url": OLLAMA_INTERNAL_URL,
+        "has_api_key": False,
+    },
+    {
+        "name": "openai",
+        "base_url": "https://api.openai.com/v1",
+        "has_api_key": True,
+    },
+    {
+        "name": "anthropic",
+        "base_url": "https://api.anthropic.com/v1",
+        "has_api_key": True,
+    },
+    {
+        "name": "local",
+        "base_url": "http://host.docker.internal:11434",
+        "has_api_key": False,
+    },
+]
+
+# Текущее состояние (active + список провайдеров); в демо‑режиме храним в памяти
+providers_state: Dict[str, Any] = {
+    "active": "ollama",
+    "providers": BASE_PROVIDERS.copy(),
+}
+
 # apps/webui/backend/main.py
 
 # ... здесь уже есть:
@@ -1632,37 +1668,70 @@ async def get_playbooks():
 
 
 @app.get("/api/providers")
-async def get_ai_providers():
-    """Get available AI providers for analysis."""
+async def get_providers():
+    """
+    Возвращает список LLM‑провайдеров для UI:
+    - active: текущий выбранный провайдер (ollama/openai/...)
+    - providers[].name / base_url / has_api_key / models[]
+    Для Ollama поле models заполняется по реальным данным /api/tags.
+    """
+    result_providers: List[Dict[str, Any]] = []
+
+    for p in providers_state["providers"]:
+        models: List[str] = []
+
+        if p["name"] == "ollama":
+            # Достаём реальный список установленных моделей из Ollama /api/tags
+            try:
+                async with httpx.AsyncClient(timeout=3.0) as client:
+                    resp = await client.get(f"{OLLAMA_INTERNAL_URL}/api/tags")
+                if resp.status_code == 200:
+                    data = resp.json()
+                    for m in data.get("models", []):
+                        name = m.get("name") or m.get("model")
+                        if isinstance(name, str) and name:
+                            models.append(name)
+            except Exception as e:
+                logger.warning(f"Failed to query Ollama /api/tags: {e}")
+                models = []
+
+        result_providers.append(
+            {
+                "name": p["name"],
+                "base_url": p.get("base_url"),
+                "has_api_key": p.get("has_api_key", False),
+                # только для ollama заполняем реальными моделями; у остальных []
+                "models": models if p["name"] == "ollama" else [],
+            }
+        )
+
     return {
-        "providers": [
-            {
-                "name": "ollama",
-                "models": ["llama3.1:8b", "codellama:7b", "qwen2.5-coder:1.5b"],
-                "type": "local",
-                "capabilities": ["rca_analysis", "remediation_suggestion"],
-            },
-            {
-                "name": "openai",
-                "models": ["gpt-4", "gpt-3.5-turbo"],
-                "type": "external",
-                "capabilities": [
-                    "rca_analysis",
-                    "remediation_suggestion",
-                    "root_cause_explanation",
-                ],
-            },
-            {
-                "name": "anthropic",
-                "models": ["claude-3-5-sonnet-latest", "claude-3-opus-latest"],
-                "type": "external",
-                "capabilities": [
-                    "rca_analysis",
-                    "remediation_suggestion",
-                    "root_cause_explanation",
-                ],
-            },
-        ]
+        "active": providers_state["active"],
+        "providers": result_providers,
+    }
+
+
+@app.post("/api/providers")
+async def save_providers(cfg: ProviderConfig):
+    """
+    Сохраняет выбранного провайдера и его base_url/API‑ключ.
+    Используется Settings → API Keys.
+    """
+    # Обновляем active
+    providers_state["active"] = cfg.active
+
+    # Обновляем base_url / флаг наличия ключа у активного провайдера
+    for p in providers_state["providers"]:
+        if p["name"] == cfg.active:
+            if cfg.base_url:
+                p["base_url"] = cfg.base_url
+            if cfg.api_key:
+                # В демо‑режиме сам ключ нигде не храним, только факт наличия
+                p["has_api_key"] = True
+
+    return {
+        "status": "updated",
+        "active": providers_state["active"],
     }
 
 
