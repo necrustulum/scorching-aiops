@@ -35,7 +35,7 @@ def init_k8s_client() -> k8s_client.ApiClient:
     """
     Инициализация Kubernetes клиента:
     - пробуем in-cluster;
-    - если нет, используем local kubeconfig. [web:188]
+    - если нет, используем local kubeconfig.
     """
     try:
         k8s_config.load_incluster_config()
@@ -51,7 +51,7 @@ K8S_API_CLIENT = init_k8s_client()
 
 def clean_yaml_text(text: str) -> str:
     """
-    Убираем обёртки `````` и лишний текст вокруг YAML. [web:191]
+    Убираем markdown-ограждения `````` и лишний текст вокруг YAML.
     """
     s = text.strip()
     if "```
@@ -60,14 +60,16 @@ def clean_yaml_text(text: str) -> str:
         for part in parts:
             if "apiVersion" in part and "kind" in part:
                 return part.strip()
-        return parts[1].strip()
+        # запасной вариант: берём середину, если есть
+        if len(parts) >= 3:
+            return parts[1].strip()
     return s
 
 
 def apply_k8s_yaml(yaml_text: str, default_namespace: Optional[str] = None) -> List[str]:
     """
-    Применяет multi-doc YAML в кластер (аналог kubectl apply -f). [web:185][web:186]
-    Использует kubernetes.utils.create_from_yaml, поэтому пишем во временный файл. [web:185]
+    Применяет multi-doc YAML в кластер (аналог kubectl apply -f).
+    Использует kubernetes.utils.create_from_yaml, поэтому пишет YAML во временный файл.
     """
     yaml_clean = clean_yaml_text(yaml_text)
     created: List[str] = []
@@ -133,7 +135,7 @@ class ApplyResult(BaseModel):
 def extract_json(content: str) -> str:
     """
     Извлекает JSON-объект из произвольного текста:
-    берём подстроку от первой '{' до последней '}'. [file:158]
+    берём подстроку от первой '{' до последней '}'.
     """
     text = content.strip()
     start = text.find("{")
@@ -434,7 +436,7 @@ async def apply_plan(req: RequestSpec) -> ApplyResult:
     resp_rev = await call_refact(system_prompt_reviewer, user_prompt_reviewer, model=req.model)
     logger.info("DevInfra review result: %s", resp_rev)
 
-    # DRY RUN: ведём себя как раньше — только план/валидация, без применения
+    # DRY RUN: только план/валидация, без применения
     if req.dry_run:
         return ApplyResult(
             branch=plan.branch,
@@ -445,7 +447,6 @@ async def apply_plan(req: RequestSpec) -> ApplyResult:
 
     # --- Реальное применение в Kubernetes ---
 
-    # Просим LLM сгенерировать multi-doc Kubernetes YAML по тому же запросу/плану. [web:186]
     system_prompt_yaml = (
         "You are a Kubernetes YAML generator. "
         "Given a high-level request and a JSON plan, generate VALID Kubernetes manifests "
@@ -470,8 +471,6 @@ async def apply_plan(req: RequestSpec) -> ApplyResult:
     except Exception as e:
         logger.error(f"Failed to apply Kubernetes YAML: {e}")
         raise HTTPException(status_code=500, detail=f"Kubernetes apply failed: {e}")
-
-    # (опционально можно оставить шаг deploy_via_gitops, если нужен GitOps‑след)
 
     return ApplyResult(
         branch=plan.branch,
