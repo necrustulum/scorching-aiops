@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import axios from "axios";
 
-type Provider = "openai" | "anthropic" | "ollama" | "local";
+type Provider = "ollama" | "openai" | "anthropic" | "local";
 
 interface OllamaPodInfo {
   name: string;
@@ -34,6 +34,24 @@ interface OllamaState {
   loading: boolean;
   installing: boolean;
   error: string | null;
+}
+
+interface OllamaModel {
+  name: string;
+  size?: string;
+  modified_at?: string;
+}
+
+// ожидаемый формат /api/providers из backend
+interface ProviderInfo {
+  name: Provider;
+  base_url?: string;
+  has_api_key?: boolean;
+}
+
+interface ProvidersResponse {
+  active: Provider;
+  providers: ProviderInfo[];
 }
 
 // Карточка в стиле Approvals
@@ -58,29 +76,29 @@ export default function SettingsPage() {
   const [activeTab, setActiveTab] = useState<"models" | "api" | "system">(
     "models",
   );
-  const [provider, setProvider] = useState<Provider>("ollama");
-  const [apiKey, setApiKey] = useState("");
 
-  const [models, setModels] = useState<
-    { name: string; size: string; modified_at: string }[]
-  >([]);
-  const [pullModelInput, setPullModelInput] = useState("");
-
+  // Ollama
   const [ollama, setOllama] = useState<OllamaState>({
     status: null,
     loading: true,
     installing: false,
     error: null,
   });
+  const [models, setModels] = useState<OllamaModel[]>([]);
+  const [pullModelInput, setPullModelInput] = useState("");
+  const [pulling, setPulling] = useState(false);
 
-  useEffect(() => {
-    setModels([
-      { name: "llama3:8b", size: "4.7GB", modified_at: "2025-11-20" },
-      { name: "mistral:7b", size: "4.1GB", modified_at: "2025-11-18" },
-      { name: "qwen:14b", size: "8.2GB", modified_at: "2025-11-15" },
-    ]);
-  }, []);
+  // Providers
+  const [providers, setProviders] = useState<ProviderInfo[]>([]);
+  const [activeProvider, setActiveProvider] = useState<Provider>("ollama");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [apiKey, setApiKey] = useState("");
+  const [savingProvider, setSavingProvider] = useState(false);
+  const [providersError, setProvidersError] = useState<string | null>(null);
 
+  const isOllamaReady = !!ollama.status?.model_ready;
+
+  // --- Ollama status ---
   const fetchOllamaStatus = async () => {
     setOllama((prev) => ({ ...prev, loading: true, error: null }));
     try {
@@ -118,28 +136,146 @@ export default function SettingsPage() {
     }
   };
 
+  // --- Ollama models ---
+  const fetchModels = async () => {
+    try {
+      const res = await fetch("/api/ollama/models", { cache: "no-store" });
+      if (!res.ok) {
+        console.error("Failed to load models", await res.text());
+        return;
+      }
+      const data = await res.json();
+      // /api/tags: { models: [{ name, size, modified_at, ... }, ...] }
+      const mapped: OllamaModel[] = (data.models || []).map((m: any) => ({
+        name: m.name ?? m.model ?? "",
+        size: m.size ?? "",
+        modified_at: m.modified_at
+          ? new Date(m.modified_at).toISOString().split("T")[0]
+          : "",
+      }));
+      setModels(mapped);
+    } catch (e) {
+      console.error("Error fetching models:", e);
+    }
+  };
+
+  useEffect(() => {
+    void fetchModels();
+  }, []);
+
   const handlePullModel = async () => {
     if (!pullModelInput) return;
-    setModels((prev) => [
-      ...prev,
-      {
-        name: pullModelInput,
-        size: "Unknown",
-        modified_at: new Date().toISOString().split("T")[0],
-      },
-    ]);
-    setPullModelInput("");
+    setPulling(true);
+    try {
+      const res = await fetch("/api/ollama/models", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: pullModelInput }),
+      });
+      if (!res.ok) {
+        console.error("Pull failed:", await res.text());
+      }
+      await fetchModels();
+      await fetchOllamaStatus();
+      setPullModelInput("");
+    } catch (e) {
+      console.error("Error pulling model:", e);
+    } finally {
+      setPulling(false);
+    }
   };
 
-  const handleDeleteModel = (name: string) => {
-    setModels((prev) => prev.filter((m) => m.name !== name));
+  const handleDeleteModel = async (name: string) => {
+    try {
+      const res = await fetch(
+        `/api/ollama/models?model=${encodeURIComponent(name)}`,
+        { method: "DELETE" },
+      );
+      if (!res.ok) {
+        console.error("Delete failed:", await res.text());
+      }
+      await fetchModels();
+      await fetchOllamaStatus();
+    } catch (e) {
+      console.error("Error deleting model:", e);
+    }
   };
 
-  const isOllamaReady = !!ollama.status?.model_ready;
+  // --- Providers config ---
+  const fetchProviders = async () => {
+    setProvidersError(null);
+    try {
+      const res = await fetch("/api/providers", { cache: "no-store" });
+      if (!res.ok) {
+        const text = await res.text();
+        setProvidersError(text || "Failed to load providers");
+        return;
+      }
+      const data: ProvidersResponse = await res.json();
+      setProviders(data.providers || []);
+      setActiveProvider(data.active || "ollama");
+
+      const current =
+        data.providers.find((p) => p.name === data.active) ??
+        data.providers[0];
+      if (current) {
+        setBaseUrl(current.base_url || "");
+      }
+    } catch (e: any) {
+      console.error("Error loading providers:", e);
+      setProvidersError(e?.message || "Failed to load providers");
+    }
+  };
+
+  useEffect(() => {
+    void fetchProviders();
+  }, []);
+
+  const handleProviderChange = (p: Provider) => {
+    setActiveProvider(p);
+    const info = providers.find((x) => x.name === p);
+    setBaseUrl(
+      info?.base_url ||
+        (p === "ollama"
+          ? "http://ollama.platform-ollama.svc:11434"
+          : p === "openai"
+          ? "https://api.openai.com/v1"
+          : ""),
+    );
+    setApiKey("");
+  };
+
+  const handleSaveProviders = async () => {
+    setSavingProvider(true);
+    setProvidersError(null);
+    try {
+      const payload = {
+        active: activeProvider,
+        base_url: baseUrl || null,
+        api_key: apiKey || null,
+      };
+      const res = await fetch("/api/providers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        setProvidersError(text || "Failed to save configuration");
+      } else {
+        await fetchProviders();
+      }
+    } catch (e: any) {
+      console.error("Error saving providers:", e);
+      setProvidersError(e?.message || "Failed to save configuration");
+    } finally {
+      setSavingProvider(false);
+    }
+  };
 
   return (
     <div className="w-full max-w-[1550px] mx-auto px-4 py-8">
-      {/* Header — как в Approvals */}
+      {/* Header */}
       <GlassCard style={{ marginBottom: "3rem" }}>
         <div className="max-w-[1200px] mx-auto">
           <h1 className="text-4xl md:text-5xl font-bold text-white tracking-tight mb-2">
@@ -299,9 +435,8 @@ export default function SettingsPage() {
                   </div>
                 </GlassCard>
 
-                {/* Pull + installed models */}
+                {/* Pull + Installed */}
                 <div className="grid grid-cols-1 xl:grid-cols-2 gap-8">
-                  {/* Pull New Model */}
                   <GlassCard>
                     <div className="max-w-[550px] mx-auto space-y-5">
                       <h3 className="flex items-center gap-3 text-lg font-semibold text-white">
@@ -317,14 +452,14 @@ export default function SettingsPage() {
                       />
                       <button
                         onClick={handlePullModel}
-                        disabled={!pullModelInput}
+                        disabled={!pullModelInput || pulling}
                         className={`w-full rounded-2xl py-3 text-sm font-semibold transition-all ${
-                          !pullModelInput
+                          !pullModelInput || pulling
                             ? "bg-white/5 text-slate-500 cursor-not-allowed"
                             : "bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-900/40"
                         }`}
                       >
-                        Pull Model
+                        {pulling ? "Pulling..." : "Pull Model"}
                       </button>
                       <p className="text-[11px] text-slate-500 text-center pt-1">
                         Supports all models from Ollama Library.
@@ -332,7 +467,6 @@ export default function SettingsPage() {
                     </div>
                   </GlassCard>
 
-                  {/* Installed Models */}
                   <GlassCard>
                     <div className="max-w-[550px] mx-auto flex flex-col gap-5">
                       <h3 className="flex items-center gap-3 text-lg font-semibold text-white">
@@ -355,7 +489,10 @@ export default function SettingsPage() {
                                   {model.name}
                                 </div>
                                 <div className="truncate text-xs text-slate-400">
-                                  {model.size} • {model.modified_at}
+                                  {model.size || "size unknown"}{" "}
+                                  {model.modified_at
+                                    ? `• ${model.modified_at}`
+                                    : ""}
                                 </div>
                               </div>
                               <button
@@ -388,6 +525,12 @@ export default function SettingsPage() {
                       API Configuration
                     </h2>
 
+                    {providersError && (
+                      <div className="text-sm text-red-400">
+                        {providersError}
+                      </div>
+                    )}
+
                     <div className="space-y-4">
                       <div className="text-sm font-medium text-slate-300">
                         LLM Provider
@@ -397,9 +540,9 @@ export default function SettingsPage() {
                           (p) => (
                             <button
                               key={p}
-                              onClick={() => setProvider(p)}
+                              onClick={() => handleProviderChange(p)}
                               className={`rounded-2xl border px-4 py-3 text-xs font-semibold capitalize transition-all ${
-                                provider === p
+                                activeProvider === p
                                   ? "border-indigo-400 bg-indigo-600/70 text-white shadow-md shadow-indigo-900/40"
                                   : "border-transparent bg-white/8 text-slate-300 hover:bg-white/14"
                               }`}
@@ -418,8 +561,10 @@ export default function SettingsPage() {
                         </div>
                         <input
                           type="text"
+                          value={baseUrl}
+                          onChange={(e) => setBaseUrl(e.target.value)}
                           placeholder={
-                            provider === "ollama"
+                            activeProvider === "ollama"
                               ? "http://ollama.platform-ollama.svc:11434"
                               : "https://api.openai.com/v1"
                           }
@@ -427,7 +572,7 @@ export default function SettingsPage() {
                         />
                       </div>
 
-                      {provider !== "ollama" && provider !== "local" && (
+                      {activeProvider !== "ollama" && activeProvider !== "local" && (
                         <div>
                           <div className="mb-2 text-sm font-medium text-slate-300">
                             API Key
@@ -450,8 +595,16 @@ export default function SettingsPage() {
                     </div>
 
                     <div className="flex justify-end pt-2">
-                      <button className="px-7 py-3 rounded-2xl bg-indigo-500 hover:bg-indigo-400 text-white text-sm font-semibold shadow-lg shadow-indigo-900/40 transition-colors">
-                        Save Configuration
+                      <button
+                        onClick={handleSaveProviders}
+                        disabled={savingProvider}
+                        className={`px-7 py-3 rounded-2xl text-sm font-semibold text-white shadow-lg shadow-indigo-900/40 transition-colors ${
+                          savingProvider
+                            ? "bg-indigo-600/60 cursor-not-allowed"
+                            : "bg-indigo-500 hover:bg-indigo-400"
+                        }`}
+                      >
+                        {savingProvider ? "Saving..." : "Save Configuration"}
                       </button>
                     </div>
                   </div>
@@ -479,9 +632,11 @@ export default function SettingsPage() {
                       </div>
                       <div className="flex items-center justify-between border-b border-white/8 pb-2">
                         <span className="text-slate-400">Build Date</span>
-                        <span className="font-mono text-slate-100">2025-11-21</span>
+                        <span className="font-mono text-slate-100">
+                          2025-11-21
+                        </span>
                       </div>
-                      <div className="flex items-center justify-between border-b border-white/8 pb-2">
+                      <div className="flex items-center justify_between border-b border-white/8 pb-2">
                         <span className="text-slate-400">Environment</span>
                         <span className="font-mono text-emerald-400">
                           Demo / Lab
