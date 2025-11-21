@@ -1,5 +1,6 @@
 # apps/webui/backend/main.py
 from fastapi import FastAPI, HTTPException, Depends, BackgroundTasks, Query
+from kubernetes import client as k8s_client, config as k8s_config  # k8s API
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from neo4j import GraphDatabase
@@ -144,6 +145,245 @@ DEVINFRA_URL = os.getenv(
     "http://devinfra-agent.platform-devinfra.svc:8000",
 )
 
+def get_k8s_apis():
+    """
+    Инициализировать in-cluster Kubernetes API клиенты.
+    """
+    try:
+        k8s_config.load_incluster_config()
+    except Exception as e:
+        logger.error(f"Failed to load in-cluster k8s config: {e}")
+        raise HTTPException(status_code=500, detail="Kubernetes config error")
+
+    core = k8s_client.CoreV1Api()
+    apps = k8s_client.AppsV1Api()
+    batch = k8s_client.BatchV1Api()
+    return core, apps, batch
+
+OLLAMA_NAMESPACE = "platform-ollama"
+OLLAMA_APP_LABEL = "ollama"
+OLLAMA_MODEL_TAG = os.getenv("OLLAMA_MODEL_TAG", "qwen2.5-coder:1.5b")
+
+
+@app.post("/api/admin/ollama/install")
+async def install_ollama():
+    """
+    Авто-разворачивание Ollama (Namespace + Deployment + Service + Job для pull модели).
+    Вызывается из WebUI Settings по кнопке "Install Ollama".
+    """
+    core, apps, batch = get_k8s_apis()
+
+    # 1) Namespace
+    try:
+        core.read_namespace(OLLAMA_NAMESPACE)
+        ns_exists = True
+    except k8s_client.exceptions.ApiException as e:
+        if e.status == 404:
+            ns_body = k8s_client.V1Namespace(
+                metadata=k8s_client.V1ObjectMeta(name=OLLAMA_NAMESPACE)
+            )
+            core.create_namespace(ns_body)
+            ns_exists = False
+        else:
+            raise
+
+    # 2) Deployment
+    try:
+        apps.read_namespaced_deployment("ollama", OLLAMA_NAMESPACE)
+        dep_exists = True
+    except k8s_client.exceptions.ApiException as e:
+        if e.status == 404:
+            dep_body = k8s_client.V1Deployment(
+                metadata=k8s_client.V1ObjectMeta(
+                    name="ollama",
+                    labels={"app": OLLAMA_APP_LABEL},
+                ),
+                spec=k8s_client.V1DeploymentSpec(
+                    replicas=1,
+                    selector=k8s_client.V1LabelSelector(
+                        match_labels={"app": OLLAMA_APP_LABEL}
+                    ),
+                    template=k8s_client.V1PodTemplateSpec(
+                        metadata=k8s_client.V1ObjectMeta(
+                            labels={"app": OLLAMA_APP_LABEL}
+                        ),
+                        spec=k8s_client.V1PodSpec(
+                            containers=[
+                                k8s_client.V1Container(
+                                    name="ollama",
+                                    image="ollama/ollama:latest",
+                                    args=["serve"],
+                                    ports=[
+                                        k8s_client.V1ContainerPort(
+                                            container_port=11434, name="http"
+                                        )
+                                    ],
+                                    resources=k8s_client.V1ResourceRequirements(
+                                        requests={"cpu": "500m", "memory": "1Gi"},
+                                        limits={"cpu": "1", "memory": "2Gi"},
+                                    ),
+                                )
+                            ]
+                        ),
+                    ),
+                ),
+            )
+            apps.create_namespaced_deployment(
+                namespace=OLLAMA_NAMESPACE, body=dep_body
+            )
+            dep_exists = False
+        else:
+            raise
+
+    # 3) Service
+    try:
+        core.read_namespaced_service("ollama", OLLAMA_NAMESPACE)
+        svc_exists = True
+    except k8s_client.exceptions.ApiException as e:
+        if e.status == 404:
+            svc_body = k8s_client.V1Service(
+                metadata=k8s_client.V1ObjectMeta(
+                    name="ollama",
+                    labels={"app": OLLAMA_APP_LABEL},
+                ),
+                spec=k8s_client.V1ServiceSpec(
+                    selector={"app": OLLAMA_APP_LABEL},
+                    ports=[
+                        k8s_client.V1ServicePort(
+                            port=11434, target_port=11434, name="http"
+                        )
+                    ],
+                    type="ClusterIP",
+                ),
+            )
+            core.create_namespaced_service(OLLAMA_NAMESPACE, svc_body)
+            svc_exists = False
+        else:
+            raise
+
+    # 4) Job для pull модели (idempotent: если уже есть завершённый - не пересоздаём)
+    job_name = "ollama-model-pull"
+    try:
+        job = batch.read_namespaced_job(job_name, OLLAMA_NAMESPACE)
+        job_exists = True
+    except k8s_client.exceptions.ApiException as e:
+        if e.status == 404:
+            job_body = k8s_client.V1Job(
+                metadata=k8s_client.V1ObjectMeta(
+                    name=job_name,
+                    labels={"app": OLLAMA_APP_LABEL},
+                ),
+                spec=k8s_client.V1JobSpec(
+                    template=k8s_client.V1PodTemplateSpec(
+                        metadata=k8s_client.V1ObjectMeta(
+                            labels={"job": job_name, "app": OLLAMA_APP_LABEL}
+                        ),
+                        spec=k8s_client.V1PodSpec(
+                            restart_policy="OnFailure",
+                            containers=[
+                                k8s_client.V1Container(
+                                    name="ollama-pull",
+                                    image="ollama/ollama:latest",
+                                    command=["/bin/sh", "-c"],
+                                    args=[
+                                        f"ollama pull {OLLAMA_MODEL_TAG}"
+                                    ],
+                                )
+                            ],
+                        ),
+                    ),
+                    backoff_limit=3,
+                ),
+            )
+            batch.create_namespaced_job(OLLAMA_NAMESPACE, job_body)
+            job_exists = False
+        else:
+            raise
+
+    return {
+        "namespace_created": not ns_exists,
+        "deployment_created": not dep_exists,
+        "service_created": not svc_exists,
+        "job_created": not job_exists,
+        "model_tag": OLLAMA_MODEL_TAG,
+    }
+
+@app.get("/api/admin/ollama/status")
+async def ollama_status():
+    """
+    Статус Ollama и джобы pull модели.
+    Используется Settings‑страницей для отображения прогресса.
+    """
+    core, apps, batch = get_k8s_apis()
+
+    status = {
+        "namespace": "absent",
+        "deployment": "absent",
+        "pods": [],
+        "service": "absent",
+        "model_pull_job": "absent",
+        "model_ready": False,
+    }
+
+    # Namespace
+    try:
+        core.read_namespace(OLLAMA_NAMESPACE)
+        status["namespace"] = "present"
+    except k8s_client.exceptions.ApiException as e:
+        if e.status == 404:
+            return status
+        raise
+
+    # Deployment
+    try:
+        dep = apps.read_namespaced_deployment("ollama", OLLAMA_NAMESPACE)
+        ready = dep.status.ready_replicas or 0
+        desired = dep.spec.replicas or 0
+        status["deployment"] = f"ready {ready}/{desired}"
+    except k8s_client.exceptions.ApiException as e:
+        if e.status != 404:
+            raise
+
+    # Pods
+    pods = core.list_namespaced_pod(
+        OLLAMA_NAMESPACE, label_selector=f"app={OLLAMA_APP_LABEL}"
+    ).items
+    status["pods"] = [
+        {
+            "name": p.metadata.name,
+            "phase": p.status.phase,
+        }
+        for p in pods
+    ]
+
+    # Service
+    try:
+        core.read_namespaced_service("ollama", OLLAMA_NAMESPACE)
+        status["service"] = "present"
+    except k8s_client.exceptions.ApiException as e:
+        if e.status != 404:
+            raise
+
+    # Job
+    try:
+        job = batch.read_namespaced_job("ollama-model-pull", OLLAMA_NAMESPACE)
+        conds = job.status.conditions or []
+        for c in conds:
+            if c.type == "Complete" and c.status == "True":
+                status["model_pull_job"] = "completed"
+                status["model_ready"] = True
+                break
+            if c.type == "Failed" and c.status == "True":
+                status["model_pull_job"] = "failed"
+        if status["model_pull_job"] == "absent":
+            status["model_pull_job"] = "running"
+    except k8s_client.exceptions.ApiException as e:
+        if e.status == 404:
+            status["model_pull_job"] = "absent"
+        else:
+            raise
+
+    return status
 
 def ch_query(sql: str) -> List[Dict[str, Any]]:
     """Simple HTTP client for ClickHouse with FORMAT JSON."""

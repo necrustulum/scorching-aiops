@@ -15,6 +15,7 @@ spec:
       labels:
         app: webui-backend
     spec:
+      serviceAccountName: webui-backend-sa
       containers:
         - name: webui-backend
           image: ghcr.io/your-org/aiops-webui-backend:latest

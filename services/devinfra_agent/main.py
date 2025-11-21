@@ -1,8 +1,7 @@
-# services/devinfra-agent/main.py
 import os
 import json
 import logging
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 
 import httpx
 from fastapi import FastAPI, HTTPException
@@ -12,12 +11,12 @@ from pydantic import BaseModel
 REFACT_API_URL = (
     os.getenv("REFACT_API_URL")
     or os.getenv("REFACTAPIURL")
-    or "http://refact-agent.platform-agent-server.svc:8001/v1/chat/completions"
+    or "http://refact-agent.platform-agent-server.svc:8008/v1/chat/completions"
 )
-REFACT_API_KEY = (
-    os.getenv("REFACT_API_KEY")
-    or os.getenv("REFACTAPIKEY")
-    or "devinfra-key"
+
+REFACT_MODEL = (
+    os.getenv("REFACT_MODEL")
+    or "qwen2.5-coder:1.5b"  # дефолтная локальная агентская модель через Ollama
 )
 
 logging.basicConfig(level=logging.INFO)
@@ -30,6 +29,7 @@ class RequestSpec(BaseModel):
     description: str
     target_branch: str = "feature/ai-generated-service"
     dry_run: bool = True
+    model: Optional[str] = None
 
 
 class PlanStep(BaseModel):
@@ -49,8 +49,6 @@ class ApplyResult(BaseModel):
     validation_errors: Dict[str, Any] | None = None
 
 
-# --- Helpers ---------------------------------------------------------------
-
 def extract_json(content: str) -> str:
     """
     Извлекает JSON-объект из произвольного текста:
@@ -64,20 +62,29 @@ def extract_json(content: str) -> str:
     return text
 
 
-async def call_refact(
-    system_prompt: str,
-    user_prompt: str,
-    tools: List[Dict[str, Any]] | None = None,
-) -> Dict[str, Any]:
-    headers = {"Authorization": f"Bearer {REFACT_API_KEY}"}
-    payload: Dict[str, Any] = {
-        "model": "gpt-4o-mini",
+def make_payload(system_prompt: str, user_prompt: str, model: Optional[str]) -> Dict[str, Any]:
+    return {
+        "model": model or REFACT_MODEL,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
         "temperature": 0.2,
     }
+
+
+async def call_refact(
+    system_prompt: str,
+    user_prompt: str,
+    model: Optional[str] = None,
+    tools: List[Dict[str, Any]] | None = None,
+) -> Dict[str, Any]:
+    headers = {}
+    api_key = os.getenv("REFACT_API_KEY") or os.getenv("REFACTAPIKEY")
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    payload: Dict[str, Any] = make_payload(system_prompt, user_prompt, model)
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
@@ -228,8 +235,6 @@ def devinfra_tools_definitions() -> List[Dict[str, Any]]:
     ]
 
 
-# --- Endpoints -------------------------------------------------------------
-
 @app.post("/api/devinfra/plan", response_model=Plan)
 async def plan_infra(req: RequestSpec) -> Plan:
     system_prompt = (
@@ -243,7 +248,7 @@ async def plan_infra(req: RequestSpec) -> Plan:
         "Output strictly JSON with fields: steps[].name, steps[].description, steps[].type."
     )
 
-    resp = await call_refact(system_prompt, user_prompt)
+    resp = await call_refact(system_prompt, user_prompt, model=req.model)
 
     try:
         content = resp["choices"][0]["message"]["content"]
@@ -311,7 +316,7 @@ async def apply_plan(req: RequestSpec) -> ApplyResult:
         "Follow the plan. Use read_repo, write_repo, generate_k8s_yaml."
     )
 
-    resp_apply = await call_refact(system_prompt, user_prompt, tools=tools)
+    resp_apply = await call_refact(system_prompt, user_prompt, model=req.model, tools=tools)
     logger.info("DevInfra apply tools result: %s", resp_apply)
 
     # Validator
@@ -324,7 +329,7 @@ async def apply_plan(req: RequestSpec) -> ApplyResult:
         "Run validation for the manifests and services affected by the previous step. "
         "Use validate_k8s_yaml and run_tests."
     )
-    resp_val = await call_refact(system_prompt_validator, user_prompt_validator, tools=tools)
+    resp_val = await call_refact(system_prompt_validator, user_prompt_validator, model=req.model, tools=tools)
     logger.info("DevInfra validation tools result: %s", resp_val)
 
     validation_errors: Dict[str, Any] = {}
@@ -341,7 +346,7 @@ async def apply_plan(req: RequestSpec) -> ApplyResult:
         "Review the recent changes conceptually based on the previous tool calls "
         "and mention any security concerns."
     )
-    resp_rev = await call_refact(system_prompt_reviewer, user_prompt_reviewer)
+    resp_rev = await call_refact(system_prompt_reviewer, user_prompt_reviewer, model=req.model)
     logger.info("DevInfra review result: %s", resp_rev)
 
     if req.dry_run:
@@ -357,7 +362,7 @@ async def apply_plan(req: RequestSpec) -> ApplyResult:
         "If not, call it now."
     )
     user_prompt_deploy = f"Target branch for deployment: {plan.branch}"
-    resp_dep = await call_refact(system_prompt_deploy, user_prompt_deploy, tools=tools)
+    resp_dep = await call_refact(system_prompt_deploy, user_prompt_deploy, model=req.model, tools=tools)
     logger.info("DevInfra deploy result: %s", resp_dep)
 
     return ApplyResult(
@@ -369,7 +374,7 @@ async def apply_plan(req: RequestSpec) -> ApplyResult:
 
 @app.get("/api/devinfra/health")
 async def health() -> Dict[str, str]:
-  return {"status": "ok"}
+    return {"status": "ok"}
 
 
 if __name__ == "__main__":

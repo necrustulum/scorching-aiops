@@ -11,6 +11,10 @@ interface Message {
   data?: any;
 }
 
+interface ProvidersResponse {
+  providers: { name: string; models: string[] }[];
+}
+
 export default function DevInfraPage() {
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState<Message[]>([
@@ -21,11 +25,45 @@ export default function DevInfraPage() {
     },
   ]);
   const [isLoading, setIsLoading] = useState(false);
+
+  // модель для DevInfra (идёт до DevInfra Agent -> Refact -> Ollama)
+  const [models, setModels] = useState<string[]>([]);
+  const [model, setModel] = useState<string>('qwen2.5-coder:1.5b');
+  const [isLoadingModels, setIsLoadingModels] = useState(false);
+
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     scrollRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
+
+  // загрузка списка моделей с backend (/api/providers -> webui-backend)
+  useEffect(() => {
+    const loadProviders = async () => {
+      setIsLoadingModels(true);
+      try {
+        const res = await fetch('/api/providers');
+        if (!res.ok) {
+          throw new Error('Failed to load providers');
+        }
+        const data: ProvidersResponse = await res.json();
+        const ollama = data.providers.find((p) => p.name === 'ollama');
+        if (ollama && ollama.models.length > 0) {
+          setModels(ollama.models);
+          if (!ollama.models.includes(model)) {
+            setModel(ollama.models[0]);
+          }
+        }
+      } catch (e) {
+        console.error(e);
+        toast.error('Failed to load model list');
+      } finally {
+        setIsLoadingModels(false);
+      }
+    };
+
+    loadProviders().catch(console.error);
+  }, []);
 
   const handleSend = async () => {
     if (!input.trim()) return;
@@ -39,19 +77,26 @@ export default function DevInfraPage() {
       const res = await fetch('/api/devinfra/plan', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ description: userMsg.content, dryrun: true }),
+        body: JSON.stringify({
+          description: userMsg.content,
+          dry_run: true,
+          model, // выбранная модель уходит в backend
+        }),
       });
 
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Failed to generate plan');
 
+      // приклеиваем исходный запрос, чтобы потом использовать при apply
+      const enriched = { ...data, input: userMsg.content };
+
       setMessages((prev) => [
         ...prev,
         {
           role: 'assistant',
-          content: data.summary || "Here's the proposed infrastructure plan:",
+          content: "Here's the proposed infrastructure plan:",
           type: 'plan',
-          data,
+          data: enriched,
         },
       ]);
     } catch (e) {
@@ -70,11 +115,16 @@ export default function DevInfraPage() {
 
   const handleApply = async (planData: any) => {
     const toastId = toast.loading('Applying changes via GitOps...');
+
     try {
       const res = await fetch('/api/devinfra/apply', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ actions: planData.actions }),
+        body: JSON.stringify({
+          description: planData.input || '',
+          dry_run: false,
+          model, // та же выбранная модель
+        }),
       });
 
       const data = await res.json();
@@ -86,9 +136,11 @@ export default function DevInfraPage() {
         ...prev,
         {
           role: 'assistant',
-          content: `Infrastructure updates pushed to Git.\nPR/Commit: ${
-            data.commit_url || 'N/A'
-          }\nArgoCD will sync them shortly.`,
+          content:
+            data.summary ||
+            `Infrastructure updates pushed (branch: ${
+              data.raw?.branch || 'N/A'
+            }). Check GitOps/Argo CD for rollout status.`,
           type: 'success',
         },
       ]);
@@ -110,26 +162,57 @@ export default function DevInfraPage() {
       <Toaster />
 
       {/* Header */}
-      <section className="glass-card rounded-[28px]" style={{ padding: '2rem 2.5rem', marginBottom: '3rem' }}>
+      <section
+        className="glass-card rounded-[28px]"
+        style={{ padding: '2rem 2.5rem', marginBottom: '3rem' }}
+      >
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-4">
             <Terminal className="text-indigo-300" size={26} strokeWidth={1.5} />
             <div>
               <h1 className="text-2xl font-semibold text-white">DevInfra Agent</h1>
-              <p className="text-sm text-white/60" style={{ marginTop: '0.25rem' }}>
+              <p
+                className="text-sm text-white/60"
+                style={{ marginTop: '0.25rem' }}
+              >
                 AI‑powered infrastructure automation
               </p>
             </div>
           </div>
-          <span className="px-3 py-2 rounded-full text-xs font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-            ● Active
-          </span>
+
+          <div className="flex items-center gap-4">
+            {/* Выбор модели */}
+            <div className="flex flex-col items-end gap-1">
+              <span className="text-[11px] uppercase tracking-wide text-white/50">
+                DevInfra model
+              </span>
+              <select
+                className="bg-black/40 border border-white/15 rounded-xl text-xs text-white/90 px-3 py-1 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                disabled={isLoadingModels}
+              >
+                {models.length === 0 && (
+                  <option value={model}>{model}</option>
+                )}
+                {models.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <span className="px-3 py-2 rounded-full text-xs font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+              ● Active
+            </span>
+          </div>
         </div>
       </section>
 
-      {/* Chat - РОВНЫЕ сообщения */}
-      <section 
-        className="glass-strong rounded-[28px] overflow-y-auto" 
+      {/* Chat */}
+      <section
+        className="glass-strong rounded-[28px] overflow-y-auto"
         style={{ padding: '2rem', marginBottom: '3rem', minHeight: '300px', maxHeight: '55vh' }}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
@@ -142,7 +225,9 @@ export default function DevInfraPage() {
               }}
             >
               <div
-                className={msg.role === 'user' ? 'bg-indigo-600/85' : 'glass-card bg-white/5'}
+                className={
+                  msg.role === 'user' ? 'bg-indigo-600/85' : 'glass-card bg-white/5'
+                }
                 style={{
                   maxWidth: '75%',
                   padding: '1.25rem 1.5rem',
@@ -150,7 +235,14 @@ export default function DevInfraPage() {
                   color: 'white',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.75rem' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.75rem',
+                    marginBottom: '0.75rem',
+                  }}
+                >
                   {msg.role === 'user' ? (
                     <User size={18} className="opacity-80" />
                   ) : (
@@ -166,15 +258,31 @@ export default function DevInfraPage() {
                 </div>
 
                 {msg.type === 'plan' && msg.data && (
-                  <div className="rounded-2xl border border-white/10 bg-black/50" style={{ marginTop: '1.25rem', padding: '1.25rem' }}>
-                    <div className="flex items-center text-xs font-semibold text-white/70" style={{ marginBottom: '0.75rem' }}>
+                  <div
+                    className="rounded-2xl border border-white/10 bg-black/50"
+                    style={{ marginTop: '1.25rem', padding: '1.25rem' }}
+                  >
+                    <div
+                      className="flex items-center text-xs font-semibold text-white/70"
+                      style={{ marginBottom: '0.75rem' }}
+                    >
                       <Code className="w-4 h-4 mr-2" />
                       Generated plan
                     </div>
-                    <pre className="text-xs font-mono text-emerald-300 bg-zinc-950/80 rounded-xl overflow-auto" style={{ padding: '1rem', maxHeight: '14rem' }}>
-                      {msg.data.plan || JSON.stringify(msg.data.actions, null, 2)}
+                    <pre
+                      className="text-xs font-mono text-emerald-300 bg-zinc-950/80 rounded-xl overflow-auto"
+                      style={{ padding: '1rem', maxHeight: '14rem' }}
+                    >
+                      {msg.data.plan ||
+                        JSON.stringify(msg.data.raw ?? msg.data, null, 2)}
                     </pre>
-                    <div style={{ marginTop: '1rem', display: 'flex', justifyContent: 'flex-end' }}>
+                    <div
+                      style={{
+                        marginTop: '1rem',
+                        display: 'flex',
+                        justifyContent: 'flex-end',
+                      }}
+                    >
                       <button
                         onClick={() => handleApply(msg.data)}
                         className="inline-flex items-center bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl transition text-sm font-medium"
@@ -192,7 +300,10 @@ export default function DevInfraPage() {
 
           {isLoading && (
             <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
-              <div className="glass-card rounded-[18px] flex items-center" style={{ padding: '1rem 1.25rem', gap: '0.75rem' }}>
+              <div
+                className="glass-card rounded-[18px] flex items-center"
+                style={{ padding: '1rem 1.25rem', gap: '0.75rem' }}
+              >
                 <Loader2 className="w-4 h-4 text-indigo-300 animate-spin" />
                 <span className="text-sm text-white/80">Agent is thinking…</span>
               </div>
@@ -203,7 +314,10 @@ export default function DevInfraPage() {
       </section>
 
       {/* Input */}
-      <section className="glass-card rounded-[28px]" style={{ padding: '1.5rem' }}>
+      <section
+        className="glass-card rounded-[28px]"
+        style={{ padding: '1.5rem' }}
+      >
         <div className="relative">
           <textarea
             value={input}
@@ -223,12 +337,20 @@ export default function DevInfraPage() {
             onClick={handleSend}
             disabled={isLoading || !input.trim()}
             className="absolute bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed transition inline-flex items-center justify-center"
-            style={{ right: '0.5rem', bottom: '0.5rem', width: '2.5rem', height: '2.5rem' }}
+            style={{
+              right: '0.5rem',
+              bottom: '0.5rem',
+              width: '2.5rem',
+              height: '2.5rem',
+            }}
           >
             <Send className="w-4 h-4" />
           </button>
         </div>
-        <p className="text-[11px] text-center text-white/40" style={{ marginTop: '0.75rem' }}>
+        <p
+          className="text-[11px] text-center text-white/40"
+          style={{ marginTop: '0.75rem' }}
+        >
           AI can make mistakes. Always review the plan before applying.
         </p>
       </section>
