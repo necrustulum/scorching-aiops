@@ -1,7 +1,14 @@
-fastapi==0.110.0
-uvicorn[standard]==0.29.0
-pydantic==2.6.4
+# WebUI backend API (FastAPI + Neo4j + ClickHouse HTTP + k8s admin)
 
-neo4j==5.23.0
-requests==2.32.3
-httpx==0.27.2
+fastapi==0.115.0
+uvicorn[standard]==0.30.1      # продакшен‑run через uvicorn, uvloop и пр. [web:582][web:594]
+pydantic==2.9.0                # FastAPI 0.110 работает с Pydantic v2 [web:579][web:587]
+
+neo4j==5.23.0                  # официальный Python‑драйвер Neo4j 5.x [web:589][web:592]
+requests==2.32.3               # синхронные HTTP‑вызовы (ClickHouse, Refact) [web:583]
+httpx==0.27.2                  # async HTTP‑клиент для DevInfra proxy [web:583]
+
+kubernetes==29.0.0             # Python‑клиент Kubernetes для /api/admin/ollama/* [web:558][web:565]
+
+# опционально, но удобно
+python-dotenv==1.0.1           # локальная загрузка .env при dev‑запуске [web:591]

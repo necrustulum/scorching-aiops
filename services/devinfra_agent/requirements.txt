@@ -1,4 +1,11 @@
+# DevInfra Agent (FastAPI + HTTPX + Pydantic v2)
+
 fastapi==0.115.0
 uvicorn[standard]==0.30.1
-httpx==0.27.0
 pydantic==2.9.0
+
+httpx==0.27.2
+requests==2.32.3    # если где‑то используешь sync HTTP, иначе можно исключить
+
+# опционально для логов/структур
+python-dotenv==1.0.1
