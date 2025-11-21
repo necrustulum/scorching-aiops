@@ -14,7 +14,6 @@ export async function GET() {
       const text = await res.text();
       return new NextResponse(text || "Failed to list models", {
         status: res.status,
-        headers: { "Content-Type": "application/json" },
       });
     }
     const data = await res.json();
@@ -28,6 +27,7 @@ export async function GET() {
   }
 }
 
+// ВАЖНО: стримим /api/pull как NDJSON
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
@@ -39,16 +39,42 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const res = await fetch(`${OLLAMA_URL}/api/pull`, {
+    const upstream = await fetch(`${OLLAMA_URL}/api/pull`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model }),
+      // Ollama по умолчанию стримит JSON‑объекты статуса [web:93][web:116]
+      body: JSON.stringify({ model, stream: true }),
     });
 
-    const text = await res.text();
-    return new NextResponse(text || "{}", {
-      status: res.status,
-      headers: { "Content-Type": "application/json" },
+    if (!upstream.body) {
+      return new NextResponse("No response body from Ollama", {
+        status: 502,
+      });
+    }
+
+    const stream = new ReadableStream({
+      async start(controller) {
+        const reader = upstream.body!.getReader();
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            controller.enqueue(value);
+          }
+        } catch (err) {
+          controller.error(err);
+        } finally {
+          controller.close();
+        }
+      },
+    });
+
+    return new NextResponse(stream, {
+      status: upstream.status,
+      headers: {
+        // Ollama шлёт NDJSON‑стрим: по одному JSON‑объекту в строке [web:116]
+        "Content-Type": "application/x-ndjson",
+      },
     });
   } catch (e) {
     console.error("Error calling Ollama /api/pull:", e);
@@ -76,11 +102,14 @@ export async function DELETE(req: NextRequest) {
       body: JSON.stringify({ model }),
     });
 
-    const text = await res.text();
-    return new NextResponse(text || "{}", {
-      status: res.status,
-      headers: { "Content-Type": "application/json" },
-    });
+    if (!res.ok) {
+      const text = await res.text();
+      return new NextResponse(text || "Failed to delete model", {
+        status: res.status,
+      });
+    }
+
+    return new NextResponse("Model deleted", { status: 200 });
   } catch (e) {
     console.error("Error calling Ollama /api/delete:", e);
     return NextResponse.json(

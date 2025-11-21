@@ -42,6 +42,12 @@ interface OllamaModel {
   modified_at?: string;
 }
 
+interface PullProgress {
+  status: string;
+  percentage: number | null;
+  error?: string;
+}
+
 // ожидаемый формат /api/providers из backend
 interface ProviderInfo {
   name: Provider;
@@ -87,6 +93,10 @@ export default function SettingsPage() {
   const [models, setModels] = useState<OllamaModel[]>([]);
   const [pullModelInput, setPullModelInput] = useState("");
   const [pulling, setPulling] = useState(false);
+  const [pullProgress, setPullProgress] = useState<PullProgress>({
+    status: "",
+    percentage: null,
+  });
 
   // Providers
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
@@ -145,7 +155,6 @@ export default function SettingsPage() {
         return;
       }
       const data = await res.json();
-      // /api/tags: { models: [{ name, size, modified_at, ... }, ...] }
       const mapped: OllamaModel[] = (data.models || []).map((m: any) => ({
         name: m.name ?? m.model ?? "",
         size: m.size ?? "",
@@ -166,22 +175,71 @@ export default function SettingsPage() {
   const handlePullModel = async () => {
     if (!pullModelInput) return;
     setPulling(true);
+    setPullProgress({ status: "starting", percentage: 0 });
+
     try {
       const res = await fetch("/api/ollama/models", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ model: pullModelInput }),
       });
-      if (!res.ok) {
-        console.error("Pull failed:", await res.text());
+
+      if (!res.ok || !res.body) {
+        const text = await res.text();
+        console.error("Pull failed:", text);
+        setPullProgress({
+          status: "error",
+          percentage: null,
+          error: text || "Pull failed",
+        });
+        return;
       }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          try {
+            const json = JSON.parse(line);
+            const status = json.status as string;
+            let percentage: number | null = null;
+            if (json.total && json.completed) {
+              percentage = Math.round((json.completed / json.total) * 100);
+            }
+            setPullProgress({ status, percentage, error: undefined });
+          } catch {
+            // Часть JSON размазана по чанкам — пропускаем
+          }
+        }
+      }
+
+      setPullProgress({ status: "success", percentage: 100 });
+      setPullModelInput("");
       await fetchModels();
       await fetchOllamaStatus();
-      setPullModelInput("");
-    } catch (e) {
+    } catch (e: any) {
       console.error("Error pulling model:", e);
+      setPullProgress({
+        status: "error",
+        percentage: null,
+        error: e?.message || "Error pulling model",
+      });
     } finally {
       setPulling(false);
+      setTimeout(
+        () => setPullProgress({ status: "", percentage: null, error: undefined }),
+        5000,
+      );
     }
   };
 
@@ -459,11 +517,32 @@ export default function SettingsPage() {
                             : "bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-900/40"
                         }`}
                       >
-                        {pulling ? "Pulling..." : "Pull Model"}
+                        {pulling ? (
+                          pullProgress.percentage != null ? (
+                            <>Downloading… {pullProgress.percentage}%</>
+                          ) : (
+                            pullProgress.status || "Pulling..."
+                          )
+                        ) : (
+                          "Pull Model"
+                        )}
                       </button>
-                      <p className="text-[11px] text-slate-500 text-center pt-1">
-                        Supports all models from Ollama Library.
-                      </p>
+                      {pullProgress.status && (
+                        <p className="text-[11px] text-slate-400 text-center pt-1">
+                          {pullProgress.status === "success" && "Download complete"}
+                          {pullProgress.status !== "success" &&
+                            pullProgress.status !== "error" &&
+                            pullProgress.status}
+                          {pullProgress.status === "error" && (
+                            <>Error: {pullProgress.error || "see logs"}</>
+                          )}
+                        </p>
+                      )}
+                      {!pullProgress.status && (
+                        <p className="text-[11px] text-slate-500 text-center pt-1">
+                          Supports all models from Ollama Library.
+                        </p>
+                      )}
                     </div>
                   </GlassCard>
 
