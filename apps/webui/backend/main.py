@@ -1,3 +1,4 @@
+# apps/webui/backend/main.py
 from fastapi import FastAPI, HTTPException, Depends, BackgroundTasks, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -10,6 +11,7 @@ from datetime import datetime, timedelta
 from pydantic import BaseModel
 import asyncio
 import requests
+import httpx  # <-- Добавлен импорт для DevInfra proxy
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -28,6 +30,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+# --- Pydantic Models ---
+
 class ApprovalItem(BaseModel):
     id: str
     incident_id: str
@@ -35,103 +40,7 @@ class ApprovalItem(BaseModel):
     status: str
     created_at: datetime
 
-@app.get("/api/approvals", response_model=List[ApprovalItem])
-async def get_approvals(limit: int = 50):
-    """
-    Pending approvals = тикеты к инцидентам в статусах open / in_progress.
-    """
-    cypher = """
-    MATCH (t:Ticket)-[:FOR_INCIDENT]->(i:RCAFinding)
-    WHERE t.status IN ['open','in_progress']
-    RETURN
-      t.ticket_id AS id,
-      i.id        AS incident_id,
-      coalesce(i.remediation_playbook, '') AS playbook,
-      t.status    AS status,
-      t.created_at AS created_at
-    ORDER BY t.created_at DESC
-    LIMIT $limit
-    """
-    items: list[ApprovalItem] = []
-    try:
-        with neo4j_conn.get_session() as session:
-            res = session.run(cypher, {"limit": limit})
-            for rec in res:
-                created_at = rec["created_at"]
-                if hasattr(created_at, "to_native"):
-                    created_at = created_at.to_native()
-                items.append(
-                    ApprovalItem(
-                        id=rec["id"],
-                        incident_id=rec["incident_id"],
-                        playbook=rec["playbook"] or None,
-                        status=rec["status"],
-                        created_at=created_at,
-                    )
-                )
-    except Exception as e:
-        logger.error(f"Error fetching approvals: {e}")
-        # Возвращаем пустой список, чтобы UI не падал
-        return []
 
-    return items
-
-class Neo4jConnection:
-    def __init__(self):
-        self.driver = GraphDatabase.driver(
-            os.getenv("NEO4J_URI", "bolt://neo4j.platform-neo4j.svc:7687"),
-            auth=(
-                os.getenv("NEO4J_USER", "neo4j"),
-                os.getenv("NEO4J_PASSWORD", "password"),
-            ),
-        )
-
-    def get_session(self):
-        return self.driver.session()
-
-
-neo4j_conn = Neo4jConnection()
-
-# ClickHouse & Refact configuration
-CLICKHOUSE_HTTP_URL = os.getenv(
-    "CLICKHOUSE_HTTP_URL",
-    "http://clickhouse.platform-clickhouse.svc:8123",
-)
-CLICKHOUSE_USER = os.getenv("CLICKHOUSE_USER", "default")
-CLICKHOUSE_PASSWORD = os.getenv("CLICKHOUSE_PASSWORD", "clickhouse_password")
-
-REFACT_URL = os.getenv(
-    "REFACT_URL",
-    "http://refact-agent.platform-agent-server.svc:8008",
-)
-REFACT_MODEL = os.getenv("REFACT_MODEL", "gpt-4o-mini")
-REFACT_API_KEY = os.getenv("REFACT_API_KEY", "")
-
-
-def ch_query(sql: str) -> List[Dict[str, Any]]:
-    """
-    Simple HTTP client for ClickHouse with FORMAT JSON.
-    """
-    query = sql.strip()
-    if not query.lower().endswith("format json"):
-        query += " FORMAT JSON"
-    auth = (CLICKHOUSE_USER, CLICKHOUSE_PASSWORD)
-    resp = requests.post(
-        CLICKHOUSE_HTTP_URL,
-        params={"query": query},
-        auth=auth,
-        timeout=10,
-    )
-    if resp.status_code != 200:
-        raise HTTPException(
-            status_code=500,
-            detail=f"ClickHouse error: {resp.text[:200]}",
-        )
-    data = resp.json()
-    return data.get("data", [])
-
-
-# Pydantic models
 class IncidentBase(BaseModel):
     type: str
     confidence: float
@@ -196,6 +105,69 @@ class IncidentExplanation(BaseModel):
     model: str
 
 
+# --- Database Connections ---
+
+class Neo4jConnection:
+    def __init__(self):
+        self.driver = GraphDatabase.driver(
+            os.getenv("NEO4J_URI", "bolt://neo4j.platform-neo4j.svc:7687"),
+            auth=(
+                os.getenv("NEO4J_USER", "neo4j"),
+                os.getenv("NEO4J_PASSWORD", "password"),
+            ),
+        )
+
+    def get_session(self):
+        return self.driver.session()
+
+
+neo4j_conn = Neo4jConnection()
+
+# ClickHouse & Refact configuration
+CLICKHOUSE_HTTP_URL = os.getenv(
+    "CLICKHOUSE_HTTP_URL",
+    "http://clickhouse.platform-clickhouse.svc:8123",
+)
+CLICKHOUSE_USER = os.getenv("CLICKHOUSE_USER", "default")
+CLICKHOUSE_PASSWORD = os.getenv("CLICKHOUSE_PASSWORD", "clickhouse_password")
+
+REFACT_URL = os.getenv(
+    "REFACT_URL",
+    "http://refact-agent.platform-agent-server.svc:8008",
+)
+REFACT_MODEL = os.getenv("REFACT_MODEL", "gpt-4o-mini")
+REFACT_API_KEY = os.getenv("REFACT_API_KEY", "")
+
+# DevInfra Agent URL
+DEVINFRA_URL = os.getenv(
+    "DEVINFRA_URL",
+    "http://devinfra-agent.platform-devinfra.svc:8000",
+)
+
+
+def ch_query(sql: str) -> List[Dict[str, Any]]:
+    """Simple HTTP client for ClickHouse with FORMAT JSON."""
+    query = sql.strip()
+    if not query.lower().endswith("format json"):
+        query += " FORMAT JSON"
+    auth = (CLICKHOUSE_USER, CLICKHOUSE_PASSWORD)
+    resp = requests.post(
+        CLICKHOUSE_HTTP_URL,
+        params={"query": query},
+        auth=auth,
+        timeout=10,
+    )
+    if resp.status_code != 200:
+        raise HTTPException(
+            status_code=500,
+            detail=f"ClickHouse error: {resp.text[:200]}",
+        )
+    data = resp.json()
+    return data.get("data", [])
+
+
+# --- Core Endpoints ---
+
 @app.get("/")
 async def root():
     return {
@@ -207,6 +179,7 @@ async def root():
             "eBPF Correlation",
             "ClickHouse Metrics",
             "LLM-based RCA explanation",
+            "DevInfra Agent Integration",
         ],
     }
 
@@ -221,7 +194,6 @@ async def health():
         db_healthy = False
         logger.error(f"Neo4j health check failed: {e}")
 
-    # Простая проверка ClickHouse
     try:
         ch_query("SELECT 1")
         ch_healthy = True
@@ -237,6 +209,83 @@ async def health():
     }
 
 
+# --- Approvals Endpoint ---
+
+@app.get("/api/approvals", response_model=List[ApprovalItem])
+async def get_approvals(limit: int = 50):
+    """
+    Возвращает список pending approvals (тикеты к инцидентам в open/in_progress).
+    """
+    cypher = """
+    MATCH (t:Ticket)-[:FOR_INCIDENT]->(i:RCAFinding)
+    WHERE t.status IN ['open','in_progress']
+    RETURN
+      t.ticket_id AS id,
+      i.id        AS incident_id,
+      coalesce(i.remediation_playbook, '') AS playbook,
+      t.status    AS status,
+      t.created_at AS created_at
+    ORDER BY t.created_at DESC
+    LIMIT $limit
+    """
+    items: list[ApprovalItem] = []
+    try:
+        with neo4j_conn.get_session() as session:
+            res = session.run(cypher, {"limit": limit})
+            for rec in res:
+                created_at = rec["created_at"]
+                if hasattr(created_at, "to_native"):
+                    created_at = created_at.to_native()
+                items.append(
+                    ApprovalItem(
+                        id=rec["id"],
+                        incident_id=rec["incident_id"],
+                        playbook=rec["playbook"] or None,
+                        status=rec["status"],
+                        created_at=created_at,
+                    )
+                )
+    except Exception as e:
+        logger.error(f"Error fetching approvals: {e}")
+        return []
+
+    return items
+
+
+# --- DevInfra Agent Proxy ---
+
+@app.post("/api/devinfra/plan")
+async def devinfra_plan(request: dict):
+    """
+    Проксирование запроса на DevInfra Agent для генерации плана.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            resp = await client.post(
+                f"{DEVINFRA_URL}/api/devinfra/plan",
+                json=request,
+            )
+            if resp.status_code != 200:
+                logger.error(f"DevInfra error: {resp.status_code} - {resp.text}")
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"DevInfra Agent error: {resp.text}",
+                )
+
+            return resp.json()
+    except httpx.RequestError as e:
+        logger.error(f"DevInfra plan network error: {e}")
+        raise HTTPException(
+            status_code=502,
+            detail=f"Failed to connect to DevInfra Agent: {str(e)}",
+        )
+    except Exception as e:
+        logger.error(f"DevInfra plan error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# --- Incidents Endpoints ---
+
 @app.get("/api/incidents")
 async def get_incidents(
     limit: int = 50,
@@ -244,7 +293,7 @@ async def get_incidents(
     severity: Optional[str] = None,
     tenant: Optional[str] = None,
 ):
-    """Get incidents with optional filtering (status, severity, tenant/namespace)."""
+    """Get incidents with optional filtering."""
     try:
         with neo4j_conn.get_session() as session:
             query = """
@@ -461,9 +510,7 @@ async def get_incident_rca(incident_id: str, depth: int = 3):
 
 
 def build_rca_subgraph_json(incident_id: str) -> Dict[str, Any]:
-    """
-    Small RCA subgraph around incident for LLM explanation.
-    """
+    """Small RCA subgraph around incident for LLM explanation."""
     cypher = """
     MATCH (i:RCAFinding {id: $id})
     OPTIONAL MATCH path = (i)-[*1..3]-(n)
@@ -508,9 +555,7 @@ def build_rca_subgraph_json(incident_id: str) -> Dict[str, Any]:
     "/api/incidents/{incident_id}/explanation", response_model=IncidentExplanation
 )
 async def explain_incident_rca(incident_id: str):
-    """
-    LLM-based explanation of RCA via Refact (OpenAI-compatible API).
-    """
+    """LLM-based explanation of RCA via Refact."""
     graph_json = build_rca_subgraph_json(incident_id)
     if not graph_json:
         raise HTTPException(status_code=404, detail="Incident graph not found")
@@ -569,9 +614,7 @@ def ensure_ticket_for_incident(
     owner: Optional[str] = None,
     status: Optional[str] = None,
 ) -> Ticket:
-    """
-    Create or update :Ticket node linked to :RCAFinding incident.
-    """
+    """Create or update :Ticket node linked to :RCAFinding incident."""
     ticket_id = f"INC-{incident_id}"
     cypher = """
     MATCH (i:RCAFinding {id: $incident_id})
@@ -614,17 +657,13 @@ async def create_ticket_for_incident(
     incident_id: str,
     owner: Optional[str] = Query(None),
 ):
-    """
-    Explicitly create/update ITSM-like ticket for incident.
-    """
+    """Explicitly create/update ITSM-like ticket for incident."""
     return ensure_ticket_for_incident(incident_id, owner=owner, status="open")
 
 
 @app.get("/api/incidents/{incident_id}/tickets", response_model=List[Ticket])
 async def list_tickets_for_incident(incident_id: str):
-    """
-    List tickets linked to incident.
-    """
+    """List tickets linked to incident."""
     cypher = """
     MATCH (t:Ticket)-[:FOR_INCIDENT]->(i:RCAFinding {id: $incident_id})
     RETURN t.ticket_id AS ticket_id, i.id AS incident_id,
@@ -681,10 +720,7 @@ async def trigger_remediation(
                 },
             )
 
-        # создаём/обновляем тикет в статусе "in_progress"
-        ensure_ticket_for_incident(
-            incident_id, status="in_progress", owner=None
-        )
+        ensure_ticket_for_incident(incident_id, status="in_progress", owner=None)
 
         background_tasks.add_task(
             execute_remediation,
@@ -735,7 +771,6 @@ async def execute_remediation(
                 },
             )
 
-        # обновляем тикет
         ensure_ticket_for_incident(
             incident_id, status="resolved" if success else "failed"
         )
@@ -764,14 +799,11 @@ async def execute_remediation(
 
 @app.get("/api/metrics", response_model=PlatformMetrics)
 async def get_platform_metrics(tenant: Optional[str] = Query(None)):
-    """
-    Aggregated platform KPIs from ClickHouse otel.incidents (last 24h) + trends.
-    """
+    """Aggregated platform KPIs from ClickHouse."""
     tenant_filter = ""
     if tenant:
         tenant_filter = f" AND labels['tenant'] = '{tenant}'"
 
-    # Текущие метрики (24h)
     sql = f"""
         SELECT
           avgIf(dateDiff('minute', timestamp, resolved_at), resolved_at IS NOT NULL) AS mttr_minutes,
@@ -783,8 +815,7 @@ async def get_platform_metrics(tenant: Optional[str] = Query(None)):
         {tenant_filter}
     """
     rows = ch_query(sql)
-    
-    # Предыдущие метрики (24-48h назад для расчёта трендов)
+
     sql_prev = f"""
         SELECT
           avgIf(dateDiff('minute', timestamp, resolved_at), resolved_at IS NOT NULL) AS mttr_minutes,
@@ -796,7 +827,7 @@ async def get_platform_metrics(tenant: Optional[str] = Query(None)):
         {tenant_filter}
     """
     prev_rows = ch_query(sql_prev)
-    
+
     if not rows:
         return PlatformMetrics(
             mttr_minutes=0.0,
@@ -804,13 +835,12 @@ async def get_platform_metrics(tenant: Optional[str] = Query(None)):
             autonomous_remediations=0,
             total_incidents=0,
             active_incidents=0,
-            trends={}
+            trends={},
         )
 
     row = rows[0]
     prev_row = prev_rows[0] if prev_rows else None
 
-    # Auto-remediations
     sql_rem = f"""
         SELECT count() AS c
         FROM otel.incidents
@@ -821,43 +851,43 @@ async def get_platform_metrics(tenant: Optional[str] = Query(None)):
     """
     rem_rows = ch_query(sql_rem)
     auto_rem = rem_rows[0]["c"] if rem_rows else 0
-    
-    # Расчёт трендов (процент изменения)
+
     trends = {}
     if prev_row:
-        # Active Incidents: меньше = лучше (отрицательный тренд)
         if prev_row["active_incidents"] and prev_row["active_incidents"] > 0:
             trends["active_incidents"] = round(
-                ((row["active_incidents"] - prev_row["active_incidents"]) / prev_row["active_incidents"]) * 100
+                ((row["active_incidents"] - prev_row["active_incidents"])
+                 / prev_row["active_incidents"])
+                * 100
             )
         else:
-            trends["active_incidents"] = -12  # fallback
-        
-        # MTTR: меньше = лучше (отрицательный тренд)
+            trends["active_incidents"] = -12
+
         if prev_row["mttr_minutes"] and prev_row["mttr_minutes"] > 0:
             trends["mttr_minutes"] = round(
-                ((row["mttr_minutes"] - prev_row["mttr_minutes"]) / prev_row["mttr_minutes"]) * 100
+                ((row["mttr_minutes"] - prev_row["mttr_minutes"])
+                 / prev_row["mttr_minutes"])
+                * 100
             )
         else:
-            trends["mttr_minutes"] = -8  # fallback
-        
-        # RCA Accuracy: больше = лучше (положительный тренд)
+            trends["mttr_minutes"] = -8
+
         if prev_row["rca_accuracy"] and prev_row["rca_accuracy"] > 0:
             trends["rca_accuracy"] = round(
-                ((row["rca_accuracy"] - prev_row["rca_accuracy"]) / prev_row["rca_accuracy"]) * 100
+                ((row["rca_accuracy"] - prev_row["rca_accuracy"])
+                 / prev_row["rca_accuracy"])
+                * 100
             )
         else:
-            trends["rca_accuracy"] = 5  # fallback
-        
-        # Auto Remediations: для упрощения используем мок
+            trends["rca_accuracy"] = 5
+
         trends["autonomous_remediations"] = 18
     else:
-        # Если нет данных за предыдущий период, используем дефолтные значения
         trends = {
             "active_incidents": -12,
             "mttr_minutes": -8,
             "rca_accuracy": 5,
-            "autonomous_remediations": 18
+            "autonomous_remediations": 18,
         }
 
     return PlatformMetrics(
@@ -866,7 +896,7 @@ async def get_platform_metrics(tenant: Optional[str] = Query(None)):
         autonomous_remediations=auto_rem,
         total_incidents=row["total_incidents"],
         active_incidents=row["active_incidents"],
-        trends=trends
+        trends=trends,
     )
 
 
@@ -876,9 +906,7 @@ async def get_metrics_timeseries(
     window_hours: int = 4,
     step_minutes: int = 10,
 ):
-    """
-    Time series of MTTR/incident volume/accuracy + simple linear forecast.
-    """
+    """Time series of MTTR/incident volume/accuracy + forecast."""
     tenant_filter = ""
     if tenant:
         tenant_filter = f" AND labels['tenant'] = '{tenant}'"
@@ -940,9 +968,7 @@ async def get_severity_distribution(
     tenant: Optional[str] = Query(None),
     window_hours: int = 24,
 ):
-    """
-    Severity distribution of incidents over time window.
-    """
+    """Severity distribution of incidents."""
     tenant_filter = ""
     if tenant:
         tenant_filter = f" AND labels['tenant'] = '{tenant}'"
