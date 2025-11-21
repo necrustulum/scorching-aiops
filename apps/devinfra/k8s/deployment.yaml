@@ -38,7 +38,7 @@ spec:
           imagePullPolicy: IfNotPresent
           env:
             - name: REFACTAPIURL
-              value: "http://refact-agent.platform-agent-server.svc:8001/v1/chat/completions"
+              value: http://refact-agent.platform-agent-server.svc:8008/v1/chat/completions
             - name: REFACTAPIKEY
               valueFrom:
                 secretKeyRef:
