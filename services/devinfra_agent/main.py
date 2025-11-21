@@ -8,7 +8,6 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from kubernetes import client as k8s_client, config as k8s_config, utils as k8s_utils
-import yaml
 import tempfile
 
 # --- ENV from k8s (учитываем оба варианта имён) ---
@@ -35,7 +34,7 @@ def init_k8s_client() -> k8s_client.ApiClient:
     """
     Инициализация Kubernetes клиента:
     - пробуем in-cluster;
-    - если нет, используем local kubeconfig.
+    - если нет, используем local kubeconfig.[1]
     """
     try:
         k8s_config.load_incluster_config()
@@ -51,25 +50,25 @@ K8S_API_CLIENT = init_k8s_client()
 
 def clean_yaml_text(text: str) -> str:
     """
-    Убираем markdown-ограждения `````` и лишний текст вокруг YAML.
+    Убираем markdown fenced code blocks (```yaml ... ```
     """
     s = text.strip()
-    if "```
-        parts = s.split("```")
+    if "```" in s:
+        parts = s.split("```
         # выбираем кусок, где есть apiVersion/kind
         for part in parts:
             if "apiVersion" in part and "kind" in part:
                 return part.strip()
         # запасной вариант: берём середину, если есть
         if len(parts) >= 3:
-            return parts[1].strip()
+            return parts.strip()[2]
     return s
 
 
 def apply_k8s_yaml(yaml_text: str, default_namespace: Optional[str] = None) -> List[str]:
     """
-    Применяет multi-doc YAML в кластер (аналог kubectl apply -f).
-    Использует kubernetes.utils.create_from_yaml, поэтому пишет YAML во временный файл.
+    Применяет multi-doc YAML в кластер (аналог kubectl apply -f).[3][4]
+    Использует kubernetes.utils.create_from_yaml, поэтому пишет YAML во временный файл.[3]
     """
     yaml_clean = clean_yaml_text(yaml_text)
     created: List[str] = []
@@ -135,7 +134,7 @@ class ApplyResult(BaseModel):
 def extract_json(content: str) -> str:
     """
     Извлекает JSON-объект из произвольного текста:
-    берём подстроку от первой '{' до последней '}'.
+    берём подстроку от первой '{' до последней '}'.[5]
     """
     text = content.strip()
     start = text.find("{")
@@ -174,6 +173,7 @@ async def call_refact(
 
     try:
         async with httpx.AsyncClient(timeout=120.0) as client:
+        # отправляем запрос в Refact / Ollama совместимый endpoint[6]
             resp = await client.post(REFACT_API_URL, headers=headers, json=payload)
     except Exception as e:
         logger.error(f"Refact network error: {e}")
@@ -333,7 +333,7 @@ async def plan_infra(req: RequestSpec) -> Plan:
     resp = await call_refact(system_prompt, user_prompt, model=req.model)
 
     try:
-        content = resp["choices"][0]["message"]["content"]
+        content = resp["choices"]["message"]["content"]
     except Exception as e:
         logger.error(f"Unexpected LLM response structure: {resp}")
         content = json.dumps(
@@ -462,7 +462,7 @@ async def apply_plan(req: RequestSpec) -> ApplyResult:
     )
 
     resp_yaml = await call_refact(system_prompt_yaml, user_prompt_yaml, model=req.model)
-    yaml_text = resp_yaml["choices"][0]["message"]["content"]
+    yaml_text = resp_yaml["choices"]["message"]["content"]
 
     applied_objects: List[str] = []
     try:
