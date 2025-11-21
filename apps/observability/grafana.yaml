@@ -17,6 +17,29 @@ data:
       url: http://clickhouse.platform-clickhouse.svc:8123
       jsonData:
         defaultDatabase: otel
+    - name: Prometheus
+      type: prometheus
+      access: proxy
+      url: http://prometheus-server.platform-observability.svc:80
+      isDefault: true
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-provisioning-dashboards
+  namespace: platform-observability
+data:
+  dashboard-provider.yaml: |
+    apiVersion: 1
+    providers:
+    - name: 'AIOps Dashboards'
+      orgId: 1
+      folder: 'AIOps'
+      type: file
+      disableDeletion: false
+      editable: true
+      options:
+        path: /var/lib/grafana/dashboards/aiops
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -59,8 +82,15 @@ spec:
         volumeMounts:
         - name: storage
           mountPath: /var/lib/grafana
+        # Монтируем настройки датасорсов
         - name: datasources
           mountPath: /etc/grafana/provisioning/datasources
+        # Монтируем настройки провайдеров дашбордов
+        - name: dashboard-providers
+          mountPath: /etc/grafana/provisioning/dashboards
+        # Монтируем сами файлы дашбордов (JSON)
+        - name: aiops-dashboards
+          mountPath: /var/lib/grafana/dashboards/aiops
         readinessProbe:
           httpGet: { path: /login, port: 3000 }
           initialDelaySeconds: 10
@@ -76,6 +106,12 @@ spec:
       - name: datasources
         configMap:
           name: grafana-provisioning-datasources-clickhouse
+      - name: dashboard-providers
+        configMap:
+          name: grafana-provisioning-dashboards
+      - name: aiops-dashboards
+        configMap:
+          name: grafana-dashboards-aiops # Ссылка на тот файл с JSON, который ты показывал ранее
 ---
 apiVersion: v1
 kind: Service
