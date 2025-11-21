@@ -2,7 +2,7 @@ import './globals.css';
 import type { Metadata } from 'next';
 import { Inter } from 'next/font/google';
 import Link from 'next/link';
-import { LayoutDashboard, Terminal, CheckSquare, Activity } from 'lucide-react';
+import { LayoutDashboard, Terminal, CheckSquare, Activity, Settings } from 'lucide-react';
 
 const inter = Inter({ subsets: ['latin'] });
 
@@ -56,6 +56,7 @@ export default function RootLayout({
               <NavItem href="/" icon={<LayoutDashboard size={20} />} label="Dashboard" />
               <NavItem href="/approvals" icon={<CheckSquare size={20} />} label="Approvals" />
               <NavItem href="/devinfra" icon={<Terminal size={20} />} label="DevInfra Agent" />
+              <NavItem href="/settings" icon={<Settings size={20} />} label="Settings" /> 
             </nav>
 
             {/* Footer */}
