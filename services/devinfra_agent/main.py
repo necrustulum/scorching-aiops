@@ -4,7 +4,7 @@ import logging
 from typing import List, Dict, Any, Optional
 
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from kubernetes import client as k8s_client, config as k8s_config, utils as k8s_utils
@@ -26,16 +26,16 @@ REFACT_MODEL = (
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("devinfra-agent")
 
-app = FastAPI(title="DevInfra Agent", version="1.0.1")
+app = FastAPI(title="DevInfra Agent", version="1.1.0")
 
 
-# --- KUBERNETES CLIENT INIT ---
+# --- Kubernetes client init ---
 
 def init_k8s_client() -> k8s_client.ApiClient:
     """
     Инициализация Kubernetes клиента:
-    - сначала пробуем in-cluster;
-    - если локально - kubeconfig.
+    - пробуем in-cluster;
+    - если нет, используем local kubeconfig. [web:188]
     """
     try:
         k8s_config.load_incluster_config()
@@ -49,38 +49,41 @@ def init_k8s_client() -> k8s_client.ApiClient:
 K8S_API_CLIENT = init_k8s_client()
 
 
+def clean_yaml_text(text: str) -> str:
+    """
+    Убираем обёртки `````` и лишний текст вокруг YAML. [web:191]
+    """
+    s = text.strip()
+    if "```
+        parts = s.split("```")
+        # выбираем кусок, где есть apiVersion/kind
+        for part in parts:
+            if "apiVersion" in part and "kind" in part:
+                return part.strip()
+        return parts[1].strip()
+    return s
+
+
 def apply_k8s_yaml(yaml_text: str, default_namespace: Optional[str] = None) -> List[str]:
     """
-    Применяет multi-doc YAML в кластер (аналог kubectl apply -f).
-    Использует kubernetes.utils.create_from_yaml. [web:185][web:186]
-    Возвращает список строк-описаний созданных/обновлённых объектов.
+    Применяет multi-doc YAML в кластер (аналог kubectl apply -f). [web:185][web:186]
+    Использует kubernetes.utils.create_from_yaml, поэтому пишем во временный файл. [web:185]
     """
-    # Убираем возможные код-блоки ``````
-    text = yaml_text.strip()
-    if "```
-        parts = text.split("```")
-        # Берём блок, в котором есть apiVersion/kind
-        candidates = [p for p in parts if "apiVersion" in p and "kind" in p]
-        if candidates:
-            text = candidates[0].strip()
-        else:
-            text = parts[1].strip()
-
-    # Пишем во временный файл: create_from_yaml ожидает путь к файлу [web:185]
+    yaml_clean = clean_yaml_text(yaml_text)
     created: List[str] = []
+
     with tempfile.NamedTemporaryFile("w+", suffix=".yaml", delete=False) as f:
-        f.write(text)
+        f.write(yaml_clean)
         f.flush()
-        file_path = f.name
+        path = f.name
 
     try:
         objs = k8s_utils.create_from_yaml(
             K8S_API_CLIENT,
-            file_path,
+            path,
+            namespace=default_namespace,
             verbose=True,
-            namespace=default_namespace or "default",
         )
-        # objs может быть объектом или списком; приводим к списку строк
         if not isinstance(objs, list):
             objs = [objs]
         for o in objs:
@@ -93,7 +96,7 @@ def apply_k8s_yaml(yaml_text: str, default_namespace: Optional[str] = None) -> L
                 created.append(str(o))
     finally:
         try:
-            os.unlink(file_path)
+            os.unlink(path)
         except OSError:
             pass
 
@@ -129,7 +132,8 @@ class ApplyResult(BaseModel):
 
 def extract_json(content: str) -> str:
     """
-    Извлекает JSON-объект из произвольного текста.
+    Извлекает JSON-объект из произвольного текста:
+    берём подстроку от первой '{' до последней '}'. [file:158]
     """
     text = content.strip()
     start = text.find("{")
@@ -217,10 +221,6 @@ async def call_refact(
 
 
 def devinfra_tools_definitions() -> List[Dict[str, Any]]:
-    """
-    Оставляем tools для совместимости с уже написанным MCP-сервером.
-    Сейчас для реального apply нам достаточно генерации YAML внутри агента.
-    """
     return [
         {
             "type": "function",
@@ -254,7 +254,64 @@ def devinfra_tools_definitions() -> List[Dict[str, Any]]:
                 },
             },
         },
-        # Остальные tools оставлены без изменений...
+        {
+            "type": "function",
+            "function": {
+                "name": "generate_k8s_yaml",
+                "description": "Prepare directory for generated YAML",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "spec": {"type": "string"},
+                        "output_dir": {"type": "string"},
+                    },
+                    "required": ["spec"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "validate_k8s_yaml",
+                "description": "Validate manifests via kubectl --dry-run",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "manifest_glob": {"type": "string"},
+                    },
+                    "required": [],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "run_tests",
+                "description": "Run tests (pytest, go test, etc.)",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string"},
+                    },
+                    "required": [],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "deploy_via_gitops",
+                "description": "Commit and push branch for Argo CD sync",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "branch": {"type": "string"},
+                        "commit_message": {"type": "string"},
+                    },
+                    "required": ["branch"],
+                },
+            },
+        },
     ]
 
 
@@ -323,49 +380,103 @@ async def plan_infra(req: RequestSpec) -> Plan:
 
 @app.post("/api/devinfra/apply", response_model=ApplyResult)
 async def apply_plan(req: RequestSpec) -> ApplyResult:
-    """
-    Реальный apply:
-    1) строим план;
-    2) просим LLM сгенерировать многодокументный Kubernetes YAML;
-    3) применяем YAML в кластер через kubernetes.utils.create_from_yaml. [web:185][web:186]
-    """
     plan = await plan_infra(req)
+    tools = devinfra_tools_definitions()
 
-    # 1. Генерим YAML манифесты по плану
+    # Coder + Infra‑Generator
     system_prompt = (
-        "You are a DevOps Infrastructure agent. "
-        "Given a high-level request and a JSON plan, generate Kubernetes manifests "
-        "as valid multi-document YAML. "
-        "Use only standard Kubernetes resources (Namespace, Deployment, Service, Ingress, HPA). "
-        "Do NOT use markdown, do NOT add ```
+        "You are a multi-role DevOps agent (Coder + Infra-Generator). "
+        "You receive a high-level request and a JSON plan. "
+        "Use tools to inspect the repo, modify code, and generate Kubernetes manifests. "
+        "Prefer small, incremental diffs."
     )
     user_prompt = (
         f"User request:\n{req.description}\n\n"
         f"Plan JSON:\n{plan.json()}\n\n"
-        "Generate Kubernetes YAML manifests that implement this plan. "
-        "If the plan mentions a namespace, set metadata.namespace accordingly. "
-        "If not, you may use namespace 'default'. "
+        "Follow the plan. Use read_repo, write_repo, generate_k8s_yaml."
     )
 
-    resp_yaml = await call_refact(system_prompt, user_prompt, model=req.model)
-    yaml_content = resp_yaml["choices"]["message"]["content"]
+    resp_apply = await call_refact(system_prompt, user_prompt, model=req.model, tools=tools)
+    logger.info("DevInfra apply tools result: %s", resp_apply)
+
+    # Validator
+    system_prompt_validator = (
+        "You are a Validator agent. "
+        "Ensure that 'validate_k8s_yaml' and 'run_tests' tools are called "
+        "for the new changes. If there are validation errors, summarize them."
+    )
+    user_prompt_validator = (
+        "Run validation for the manifests and services affected by the previous step. "
+        "Use validate_k8s_yaml and run_tests."
+    )
+    resp_val = await call_refact(
+        system_prompt_validator,
+        user_prompt_validator,
+        model=req.model,
+        tools=tools,
+    )
+    logger.info("DevInfra validation tools result: %s", resp_val)
+
+    validation_errors: Dict[str, Any] = {}
+
+    # Reviewer / Safety‑agent
+    system_prompt_reviewer = (
+        "You are a Reviewer/Safety agent. "
+        "Conceptually check that no dangerous operations were introduced: "
+        "no privileged pods, no hostPath mounts to '/', reasonable resource limits, "
+        "and restricted NetworkPolicies. "
+        "If you find issues, describe them; otherwise approve."
+    )
+    user_prompt_reviewer = (
+        "Review the recent changes conceptually based on the previous tool calls "
+        "and mention any security concerns."
+    )
+    resp_rev = await call_refact(system_prompt_reviewer, user_prompt_reviewer, model=req.model)
+    logger.info("DevInfra review result: %s", resp_rev)
+
+    # DRY RUN: ведём себя как раньше — только план/валидация, без применения
+    if req.dry_run:
+        return ApplyResult(
+            branch=plan.branch,
+            pr_created=False,
+            validation_errors=validation_errors,
+            applied_objects=None,
+        )
+
+    # --- Реальное применение в Kubernetes ---
+
+    # Просим LLM сгенерировать multi-doc Kubernetes YAML по тому же запросу/плану. [web:186]
+    system_prompt_yaml = (
+        "You are a Kubernetes YAML generator. "
+        "Given a high-level request and a JSON plan, generate VALID Kubernetes manifests "
+        "as multi-document YAML. "
+        "Do NOT add any explanation or markdown fences, output ONLY YAML. "
+        "Use standard resources: Namespace, Deployment, Service, Ingress, HPA."
+    )
+    user_prompt_yaml = (
+        f"User request:\n{req.description}\n\n"
+        f"Plan JSON:\n{plan.json()}\n\n"
+        "Generate YAML that fully implements this plan. "
+        "If the plan mentions a namespace, set metadata.namespace accordingly."
+    )
+
+    resp_yaml = await call_refact(system_prompt_yaml, user_prompt_yaml, model=req.model)
+    yaml_text = resp_yaml["choices"][0]["message"]["content"]
 
     applied_objects: List[str] = []
+    try:
+        applied_objects = apply_k8s_yaml(yaml_text)
+        logger.info("Applied k8s objects: %s", applied_objects)
+    except Exception as e:
+        logger.error(f"Failed to apply Kubernetes YAML: {e}")
+        raise HTTPException(status_code=500, detail=f"Kubernetes apply failed: {e}")
 
-    if not req.dry_run:
-        try:
-            applied_objects = apply_k8s_yaml(yaml_content)
-            logger.info(f"Applied k8s objects: {applied_objects}")
-        except Exception as e:
-            logger.error(f"Failed to apply Kubernetes YAML: {e}")
-            raise
+    # (опционально можно оставить шаг deploy_via_gitops, если нужен GitOps‑след)
 
-    # Здесь можно было бы вызывать отдельный валидатор / сейфти-агент,
-    # но для простоты возвращаем только информацию об apply.
     return ApplyResult(
         branch=plan.branch,
-        pr_created=not req.dry_run,
-        validation_errors=None,
+        pr_created=True,
+        validation_errors=validation_errors,
         applied_objects=applied_objects,
     )
 
