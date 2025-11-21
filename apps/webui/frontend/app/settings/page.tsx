@@ -47,15 +47,16 @@ const GlassCard = ({
   <div
     className={`
       glass-card
-      px-10 py-8 lg:py-10
-      rounded-3xl
-      shadow-xl
+      rounded-[32px]
+      px-10
+      py-8
+      lg:px-12
+      lg:py-10
       border border-white/12
-      bg-white/6
-      overflow-hidden
+      shadow-[0_18px_60px_rgba(0,0,0,0.55)]
+      bg-[rgba(15,23,42,0.9)]
       ${className}
     `}
-    style={{ maxWidth: "100%", marginBottom: "2rem" }}
   >
     {children}
   </div>
@@ -120,7 +121,6 @@ export default function SettingsPage() {
 
   const handlePullModel = async () => {
     if (!pullModelInput) return;
-    // Здесь только UI-симуляция; реальный pull делает backend / Kubernetes.
     setModels((prev) => [
       ...prev,
       {
@@ -139,46 +139,64 @@ export default function SettingsPage() {
   const isOllamaReady = !!ollama.status?.model_ready;
 
   return (
-    <div className="flex flex-col items-center w-full" style={{ background: "transparent" }}>
-      <div className="w-full max-w-5xl px-6 mx-auto pt-8">
-        <div style={{ marginBottom: "2.4rem" }}>
-          <h1 className="text-[2.6rem] lg:text-5xl font-bold tracking-tight mb-2 bg-clip-text text-transparent bg-gradient-to-r from-indigo-200 via-blue-100 to-pink-200 drop-shadow-xl">
+    <div className="flex flex-col w-full" style={{ background: "transparent" }}>
+      <div className="w-full max-w-6xl mx-auto pt-8 pb-4 px-2 sm:px-4 lg:px-0 space-y-8">
+        {/* Заголовок как у Approvals */}
+        <div className="space-y-1 pl-1">
+          <h1 className="text-[2.7rem] leading-tight font-semibold tracking-tight text-white">
             Platform Settings
           </h1>
-          <p className="text-slate-300 text-lg" style={{ lineHeight: 1.7 }}>
+          <p className="text-sm text-slate-300">
             Configure AI providers, models, and system preferences
           </p>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-[230px_1fr] gap-10">
-          <div className="space-y-3 flex flex-col">
+        <div className="grid grid-cols-1 lg:grid-cols-[220px,1fr] gap-10 items-start">
+          {/* Левое вертикальное меню — крупные, воздух между кнопками */}
+          <div className="space-y-4">
             {[
               { id: "models", label: "AI Models", icon: Cpu },
               { id: "api", label: "API Keys", icon: Key },
               { id: "system", label: "System", icon: Server },
-            ].map((item) => (
-              <button
-                key={item.id}
-                onClick={() => setActiveTab(item.id as any)}
-                className={`
-                  flex items-center gap-3 px-6 py-4 
-                  rounded-2xl glass-interactive font-medium text-base
-                  ${
-                    activeTab === item.id
-                      ? "bg-white/12 text-white shadow-lg border border-white/18"
-                      : "text-slate-300 hover:bg-white/8 border border-transparent"
-                  }
-                  transition-all duration-200
-                `}
-                style={{ fontSize: "1.05rem", minHeight: 54 }}
-              >
-                <item.icon className="w-6 h-6" />
-                <span>{item.label}</span>
-              </button>
-            ))}
+            ].map((item) => {
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => setActiveTab(item.id as any)}
+                  className={`
+                    w-full
+                    flex items-center
+                    gap-3
+                    rounded-[999px]
+                    px-5
+                    py-3.5
+                    text-sm
+                    font-medium
+                    transition-all
+                    border
+                    ${
+                      active
+                        ? "bg-white/12 text-white border-white/40 shadow-lg"
+                        : "bg-white/3 text-slate-200 border-transparent hover:bg-white/8"
+                    }
+                  `}
+                  style={{
+                    minHeight: 52,
+                    justifyContent: "flex-start",
+                  }}
+                >
+                  <span className="flex items-center justify-center w-6 h-6 rounded-full bg-white/8">
+                    <item.icon className="w-3.5 h-3.5" />
+                  </span>
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
           </div>
 
-          <div>
+          {/* Основное содержимое */}
+          <div className="space-y-6">
             <AnimatePresence mode="wait">
               {activeTab === "models" && (
                 <motion.div
@@ -187,92 +205,93 @@ export default function SettingsPage() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -8 }}
                   transition={{ duration: 0.18 }}
-                  className="space-y-8"
+                  className="space-y-6"
                 >
-                  <GlassCard className="flex flex-col gap-6 mb-8">
-                    <div className="flex flex-wrap items-center justify-between gap-6">
-                      <div className="flex items-center gap-5 min-w-0">
-                        <div
-                          className={`p-4 rounded-2xl ${
-                            isOllamaReady
-                              ? "bg-emerald-700/35"
-                              : "bg-slate-700/50"
-                          }`}
-                        >
-                          {ollama.loading || ollama.installing ? (
-                            <Loader2 className="w-7 h-7 text-emerald-200 animate-spin" />
-                          ) : (
-                            <Server className="w-7 h-7 text-emerald-200" />
-                          )}
+                  {/* Ollama статус / инсталляция — одна крупная карточка, как панель Approvals */}
+                  <GlassCard>
+                    <div className="flex flex-col gap-5">
+                      <div className="flex flex-wrap items-center justify-between gap-6">
+                        <div className="flex items-center gap-4 min-w-0">
+                          <div
+                            className={`flex items-center justify-center w-10 h-10 rounded-2xl ${
+                              isOllamaReady
+                                ? "bg-emerald-500/20"
+                                : "bg-slate-600/40"
+                            }`}
+                          >
+                            {ollama.loading || ollama.installing ? (
+                              <Loader2 className="w-5 h-5 text-emerald-200 animate-spin" />
+                            ) : (
+                              <Server className="w-5 h-5 text-emerald-200" />
+                            )}
+                          </div>
+                          <div className="min-w-0 space-y-0.5">
+                            <h3 className="text-base font-semibold text-white">
+                              Ollama Service
+                            </h3>
+                            <p className="text-xs text-slate-400 truncate">
+                              {ollama.loading
+                                ? "Checking cluster state..."
+                                : ollama.error
+                                ? ollama.error
+                                : isOllamaReady
+                                ? "Active & Ready"
+                                : "Not installed or model not pulled yet."}
+                            </p>
+                          </div>
                         </div>
-                        <div className="min-w-0">
-                          <h3 className="font-semibold text-xl text-white mb-1 truncate">
-                            Ollama Service
-                          </h3>
-                          <p className="text-sm text-slate-400 truncate">
-                            {ollama.loading
-                              ? "Checking cluster state..."
-                              : ollama.error
-                              ? ollama.error
-                              : isOllamaReady
-                              ? "Active & Ready"
-                              : "Not installed or model not pulled yet."}
-                          </p>
+
+                        <div className="flex items-center gap-3 shrink-0">
+                          <button
+                            onClick={handleInstallOllama}
+                            disabled={ollama.installing}
+                            className={`
+                              px-5 py-2.5 rounded-full text-xs font-semibold
+                              bg-emerald-500 text-black
+                              hover:bg-emerald-400
+                              shadow-md shadow-emerald-900/30
+                              transition-all
+                              ${
+                                ollama.installing
+                                  ? "opacity-60 cursor-not-allowed"
+                                  : ""
+                              }
+                            `}
+                          >
+                            {ollama.installing
+                              ? "Installing..."
+                              : "Install / Repair Ollama"}
+                          </button>
+                          <button
+                            onClick={() => void fetchOllamaStatus()}
+                            className="flex items-center justify-center w-8 h-8 rounded-full bg-white/6 hover:bg-white/12 transition-colors"
+                            aria-label="Refresh status"
+                          >
+                            <RefreshCw className="w-4 h-4 text-slate-200" />
+                          </button>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-3 shrink-0">
-                        <button
-                          onClick={handleInstallOllama}
-                          disabled={ollama.installing}
-                          className={`
-                            px-6 py-2.5 rounded-xl text-sm font-semibold
-                            bg-gradient-to-r from-emerald-500 to-emerald-400
-                            hover:from-emerald-400 hover:to-emerald-300
-                            text-black shadow-lg shadow-emerald-900/30
-                            transition-all
-                            ${ollama.installing ? "opacity-60 cursor-not-allowed" : ""}
-                          `}
-                        >
-                          {ollama.installing ? "Installing..." : "Install / Repair Ollama"}
-                        </button>
-                        <button
-                          onClick={() => void fetchOllamaStatus()}
-                          className="p-2.5 bg-white/8 hover:bg-white/14 rounded-xl transition-colors flex items-center"
-                          aria-label="Refresh status"
-                        >
-                          <RefreshCw className="w-5 h-5 text-slate-300" />
-                        </button>
-                      </div>
-                    </div>
-
-                    {ollama.status && (
-                      <div className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-slate-400">
-                        <div className="space-y-1">
+                      {ollama.status && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-y-1 text-[11px] text-slate-400 pt-1">
                           <div>
                             <span className="text-slate-500">Namespace: </span>
                             <span className="text-slate-200">
-                              {ollama.status.namespace || "—"}
+                              {ollama.status.namespace || "absent"}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-500">
+                              Model pull job:{" "}
+                            </span>
+                            <span className="text-slate-200">
+                              {ollama.status.model_pull_job || "absent"}
                             </span>
                           </div>
                           <div>
                             <span className="text-slate-500">Deployment: </span>
                             <span className="text-slate-200">
-                              {ollama.status.deployment || "—"}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="text-slate-500">Service: </span>
-                            <span className="text-slate-200">
-                              {ollama.status.service || "—"}
-                            </span>
-                          </div>
-                        </div>
-                        <div className="space-y-1">
-                          <div>
-                            <span className="text-slate-500">Model pull job: </span>
-                            <span className="text-slate-200">
-                              {ollama.status.model_pull_job || "—"}
+                              {ollama.status.deployment || "absent"}
                             </span>
                           </div>
                           <div>
@@ -281,87 +300,89 @@ export default function SettingsPage() {
                               {ollama.status.model_ready ? "yes" : "no"}
                             </span>
                           </div>
-                          {ollama.status.pods?.length > 0 && (
-                            <div>
-                              <span className="text-slate-500">Pods: </span>
-                              <span className="text-slate-200">
-                                {ollama.status.pods
-                                  .map((p) => `${p.name} (${p.phase})`)
-                                  .join(", ")}
-                              </span>
-                            </div>
-                          )}
                         </div>
-                      </div>
-                    )}
-                  </GlassCard>
-
-                  <GlassCard>
-                    <h3 className="text-xl font-semibold mb-6 flex items-center gap-3 text-white">
-                      <Download className="w-6 h-6 text-indigo-200" />
-                      Install New Model
-                    </h3>
-                    <div className="flex flex-col md:flex-row gap-5 items-stretch md:items-center">
-                      <input
-                        type="text"
-                        value={pullModelInput}
-                        onChange={(e) => setPullModelInput(e.target.value)}
-                        placeholder="e.g., llama3:latest, mistral:7b-instruct"
-                        className="flex-1 bg-black/40 border border-white/10 rounded-xl px-6 py-4 text-base text-white placeholder-slate-500 focus:outline-none focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-400/15 transition-all"
-                        style={{ minHeight: 48 }}
-                      />
-                      <button
-                        onClick={handlePullModel}
-                        disabled={!pullModelInput}
-                        className={`
-                          px-8 py-3.5 rounded-xl font-semibold flex items-center justify-center gap-2 text-sm
-                          bg-gradient-to-r from-indigo-600 to-blue-500 hover:from-indigo-500 hover:to-blue-400 shadow-lg shadow-indigo-900/20 transition-all
-                          ${!pullModelInput ? "opacity-60 cursor-not-allowed" : ""}
-                        `}
-                      >
-                        <Download className="w-5 h-5" />
-                        Pull
-                      </button>
+                      )}
                     </div>
-                    <p className="text-xs text-slate-400 mt-3 ml-2">
-                      Supports models from Ollama Library (Llama 3, Mistral, Gemma, Qwen...).
-                    </p>
                   </GlassCard>
 
+                  {/* Install model */}
                   <GlassCard>
-                    <h3 className="text-xl font-semibold mb-6 text-white">Installed Models</h3>
-                    <div className="space-y-5">
+                    <div className="space-y-4">
+                      <div className="flex items-center gap-3">
+                        <span className="flex items-center justify-center w-8 h-8 rounded-full bg-indigo-500/20">
+                          <Download className="w-4 h-4 text-indigo-200" />
+                        </span>
+                        <h3 className="text-base font-semibold text-white">
+                          Install New Model
+                        </h3>
+                      </div>
+
+                      <div className="flex flex-col md:flex-row gap-4 items-stretch md:items-center pt-1">
+                        <input
+                          type="text"
+                          value={pullModelInput}
+                          onChange={(e) => setPullModelInput(e.target.value)}
+                          placeholder="e.g., llama3:latest, mistral:7b-instruct"
+                          className="flex-1 bg-black/50 border border-white/10 rounded-[18px] px-5 py-3 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-400/70 focus:ring-1 focus:ring-indigo-400/40"
+                        />
+                        <button
+                          onClick={handlePullModel}
+                          disabled={!pullModelInput}
+                          className={`
+                            px-6 py-2.5 rounded-[999px] text-xs font-semibold
+                            bg-indigo-500 text-white hover:bg-indigo-400
+                            shadow-md shadow-indigo-900/40
+                            transition-all
+                            ${!pullModelInput ? "opacity-60 cursor-not-allowed" : ""}
+                          `}
+                        >
+                          Pull
+                        </button>
+                      </div>
+
+                      <p className="text-[11px] text-slate-500">
+                        Supports models from Ollama Library (Llama 3, Mistral, Gemma,
+                        Qwen...).
+                      </p>
+                    </div>
+                  </GlassCard>
+
+                  {/* Installed models */}
+                  <GlassCard>
+                    <h3 className="text-base font-semibold text-white mb-4">
+                      Installed Models
+                    </h3>
+                    <div className="space-y-3">
                       {models.map((model) => (
                         <div
                           key={model.name}
-                          className="flex items-center justify-between p-5 bg-white/7 border border-white/10 rounded-2xl hover:bg-white/10 transition-all"
-                          style={{ minHeight: "68px" }}
+                          className="flex items-center justify-between rounded-[22px] bg-white/4 border border-white/8 px-5 py-3.5 hover:bg-white/8 transition-all"
                         >
-                          <div className="flex items-center gap-5 min-w-0">
-                            <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-indigo-400/20 to-pink-400/20 flex items-center justify-center border border-white/8 shrink-0">
-                              <Cpu className="w-6 h-6 text-indigo-200" />
+                          <div className="flex items-center gap-4 min-w-0">
+                            <div className="flex items-center justify-center w-10 h-10 rounded-[18px] bg-gradient-to-br from-indigo-400/24 to-pink-400/24 border border-white/10 shrink-0">
+                              <Cpu className="w-5 h-5 text-indigo-100" />
                             </div>
                             <div className="min-w-0">
-                              <h4 className="font-semibold text-base text-white truncate">
+                              <div className="text-xs font-semibold text-white truncate">
                                 {model.name}
-                              </h4>
-                              <p className="text-xs text-slate-400 truncate">
+                              </div>
+                              <div className="text-[11px] text-slate-400 truncate">
                                 {model.size} • Updated {model.modified_at}
-                              </p>
+                              </div>
                             </div>
                           </div>
                           <button
                             onClick={() => handleDeleteModel(model.name)}
-                            className="p-2.5 text-slate-400 hover:text-red-400 hover:bg-red-600/10 rounded-xl transition-all group shrink-0"
+                            className="p-2 rounded-full text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition-all shrink-0"
                             title="Delete Model"
                           >
-                            <Trash2 className="w-5 h-5 group-hover:scale-110 transition-transform" />
+                            <Trash2 className="w-4 h-4" />
                           </button>
                         </div>
                       ))}
 
                       {models.length === 0 && (
-                        <div className="text-center py-10 text-slate-500 text-sm">
+                        <div className="py-8 text-center text-xs text-slate-500">
                           No models installed. Pull one to get started.
                         </div>
                       )}
@@ -377,36 +398,50 @@ export default function SettingsPage() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -8 }}
                   transition={{ duration: 0.18 }}
-                  className="space-y-8"
+                  className="space-y-6"
                 >
                   <GlassCard>
-                    <h3 className="text-xl font-semibold mb-6 text-white">Active Provider</h3>
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                      {(["ollama", "openai", "anthropic", "local"] as Provider[]).map((p) => (
-                        <button
-                          key={p}
-                          onClick={() => setProvider(p)}
-                          className={`
-                            px-4 py-3 rounded-xl border text-xs font-medium
-                            ${
-                              provider === p
-                                ? "bg-indigo-500/20 border-indigo-500/50 text-white shadow-md shadow-indigo-900/30"
-                                : "bg-white/5 border-white/5 text-slate-400 hover:bg-white/10 hover:border-white/10"
-                            }
-                            transition-all
-                          `}
-                        >
-                          <span className="capitalize">{p}</span>
-                        </button>
-                      ))}
+                    <h3 className="text-base font-semibold text-white mb-5">
+                      Active Provider
+                    </h3>
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                      {(["ollama", "openai", "anthropic", "local"] as Provider[]).map(
+                        (p) => {
+                          const active = provider === p;
+                          return (
+                            <button
+                              key={p}
+                              onClick={() => setProvider(p)}
+                              className={`
+                                rounded-[999px]
+                                px-4
+                                py-2.5
+                                text-[11px]
+                                font-medium
+                                border
+                                transition-all
+                                ${
+                                  active
+                                    ? "bg-indigo-500/24 border-indigo-400 text-white shadow-md shadow-indigo-900/30"
+                                    : "bg-white/4 border-white/6 text-slate-300 hover:bg-white/9"
+                                }
+                              `}
+                            >
+                              <span className="capitalize">{p}</span>
+                            </button>
+                          );
+                        }
+                      )}
                     </div>
                   </GlassCard>
 
                   <GlassCard>
-                    <h3 className="text-xl font-semibold mb-5 text-white">Configuration</h3>
-                    <div className="space-y-5">
+                    <h3 className="text-base font-semibold text-white mb-4">
+                      Configuration
+                    </h3>
+                    <div className="space-y-4">
                       <div>
-                        <label className="block text-xs font-medium text-slate-400 mb-1.5">
+                        <label className="block text-[11px] font-medium text-slate-400 mb-1.5">
                           Base URL (Optional)
                         </label>
                         <input
@@ -416,13 +451,13 @@ export default function SettingsPage() {
                               ? "http://ollama.platform-ollama.svc:11434"
                               : "https://api.openai.com/v1"
                           }
-                          className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-400/15 transition-all"
+                          className="w-full bg-black/50 border border-white/10 rounded-[18px] px-4 py-3 text-[11px] text-white placeholder-slate-500 focus:outline-none focus:border-indigo-400/70 focus:ring-1 focus:ring-indigo-400/40"
                         />
                       </div>
 
                       {provider !== "ollama" && provider !== "local" && (
                         <div>
-                          <label className="block text-xs font-medium text-slate-400 mb-1.5">
+                          <label className="block text-[11px] font-medium text-slate-400 mb-1.5">
                             API Key
                           </label>
                           <div className="relative">
@@ -431,11 +466,11 @@ export default function SettingsPage() {
                               value={apiKey}
                               onChange={(e) => setApiKey(e.target.value)}
                               placeholder="sk-..."
-                              className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-3 pl-10 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-400/15 transition-all"
+                              className="w-full bg-black/50 border border-white/10 rounded-[18px] px-4 py-3 pl-9 text-[11px] text-white placeholder-slate-500 focus:outline-none focus:border-indigo-400/70 focus:ring-1 focus:ring-indigo-400/40"
                             />
-                            <Key className="absolute left-3 top-3 w-4 h-4 text-slate-500" />
+                            <Key className="absolute left-3 top-3 w-3.5 h-3.5 text-slate-500" />
                           </div>
-                          <p className="text-[11px] text-slate-500 mt-2">
+                          <p className="text-[10px] text-slate-500 mt-2">
                             Keys are stored securely in Kubernetes Secrets.
                           </p>
                         </div>
@@ -443,7 +478,7 @@ export default function SettingsPage() {
                     </div>
 
                     <div className="mt-6 flex justify-end">
-                      <button className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-medium text-xs transition-all shadow-lg shadow-indigo-900/30">
+                      <button className="px-6 py-2.5 bg-indigo-500 hover:bg-indigo-400 text-white rounded-[999px] font-medium text-[11px] transition-all shadow-md shadow-indigo-900/40">
                         Save Changes
                       </button>
                     </div>
@@ -460,23 +495,27 @@ export default function SettingsPage() {
                   transition={{ duration: 0.18 }}
                 >
                   <GlassCard>
-                    <h3 className="text-xl font-semibold mb-6 text-white">System Information</h3>
-                    <div className="space-y-3 text-xs">
-                      <div className="flex justify-between py-2 border-b border-white/8">
+                    <h3 className="text-base font-semibold text-white mb-5">
+                      System Information
+                    </h3>
+                    <div className="space-y-2 text-[11px]">
+                      <div className="flex justify-between py-1.5 border-b border-white/8">
                         <span className="text-slate-400">Version</span>
-                        <span className="text-white font-medium">v1.1.0</span>
+                        <span className="text-slate-100 font-medium">v1.1.0</span>
                       </div>
-                      <div className="flex justify-between py-2 border-b border-white/8">
+                      <div className="flex justify-between py-1.5 border-b border-white/8">
                         <span className="text-slate-400">Build Date</span>
-                        <span className="text-white font-medium">2025-11-21</span>
+                        <span className="text-slate-100 font-medium">2025-11-21</span>
                       </div>
-                      <div className="flex justify-between py-2 border-b border-white/8">
+                      <div className="flex justify-between py-1.5 border-b border-white/8">
                         <span className="text-slate-400">Environment</span>
-                        <span className="text-emerald-400 font-medium">Demo / Lab</span>
+                        <span className="text-emerald-400 font-medium">
+                          Demo / Lab
+                        </span>
                       </div>
-                      <div className="flex justify-between py-2">
+                      <div className="flex justify-between py-1.5">
                         <span className="text-slate-400">Cluster</span>
-                        <span className="text-slate-200 font-medium">
+                        <span className="text-slate-100 font-medium">
                           kind-aiops-platform
                         </span>
                       </div>
