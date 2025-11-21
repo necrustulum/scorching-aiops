@@ -38,12 +38,9 @@ spec:
           imagePullPolicy: IfNotPresent
           env:
             - name: REFACTAPIURL
-              value: http://refact-agent.platform-agent-server.svc:8008/v1/chat/completions
-            - name: REFACTAPIKEY
-              valueFrom:
-                secretKeyRef:
-                  name: refact-agent-secrets
-                  key: api-key
+              value: http://ollama.platform-ollama.svc.cluster.local:11434/v1/chat/completions
+            - name: REFACT_MODEL
+              value: "qwen2.5-coder:1.5b"
           resources:
             requests:
               cpu: "250m"

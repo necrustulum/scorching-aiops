@@ -205,37 +205,43 @@ def get_k8s_apis():
     return core, apps, batch
 
 
+# --- Ollama on Kubernetes ---
 OLLAMA_NAMESPACE = "platform-ollama"
 OLLAMA_APP_LABEL = "ollama"
-OLLAMA_MODEL_TAG = os.getenv("OLLAMA_MODEL_TAG", "qwen2.5-coder:1.5b")
+# Внутренний адрес сервиса Ollama в кластере; можно переопределить через env
+OLLAMA_INTERNAL_URL = os.getenv(
+    "OLLAMA_INTERNAL_URL",
+    "http://ollama.platform-ollama.svc.cluster.local:11434",
+)
 
 
 @app.post("/api/admin/ollama/install")
 async def install_ollama():
     """
-    Авто-разворачивание Ollama (Namespace + Deployment + Service + Job для pull модели).
-    Вызывается из WebUI Settings по кнопке "Install Ollama".
+    Авто-разворачивание Ollama (Namespace + Deployment + Service).
+    Вызывается из WebUI Settings по кнопке "Install / Repair Ollama".
+    Никаких моделей автоматически не скачивает — всё через UI Pull Model.
     """
-    core, apps, batch = get_k8s_apis()
+    core, apps, _batch = get_k8s_apis()
 
     # 1) Namespace
     try:
         core.read_namespace(OLLAMA_NAMESPACE)
-        ns_exists = True
+        ns_created = False
     except k8s_client.exceptions.ApiException as e:
         if e.status == 404:
             ns_body = k8s_client.V1Namespace(
                 metadata=k8s_client.V1ObjectMeta(name=OLLAMA_NAMESPACE)
             )
             core.create_namespace(ns_body)
-            ns_exists = False
+            ns_created = True
         else:
             raise
 
     # 2) Deployment
     try:
         apps.read_namespaced_deployment("ollama", OLLAMA_NAMESPACE)
-        dep_exists = True
+        dep_created = False
     except k8s_client.exceptions.ApiException as e:
         if e.status == 404:
             dep_body = k8s_client.V1Deployment(
@@ -263,6 +269,12 @@ async def install_ollama():
                                             container_port=11434, name="http"
                                         )
                                     ],
+                                    env=[
+                                        k8s_client.V1EnvVar(
+                                            name="OLLAMA_HOST",
+                                            value="0.0.0.0:11434",
+                                        )
+                                    ],
                                     resources=k8s_client.V1ResourceRequirements(
                                         requests={"cpu": "500m", "memory": "1Gi"},
                                         limits={"cpu": "1", "memory": "2Gi"},
@@ -276,14 +288,14 @@ async def install_ollama():
             apps.create_namespaced_deployment(
                 namespace=OLLAMA_NAMESPACE, body=dep_body
             )
-            dep_exists = False
+            dep_created = True
         else:
             raise
 
     # 3) Service
     try:
         core.read_namespaced_service("ollama", OLLAMA_NAMESPACE)
-        svc_exists = True
+        svc_created = False
     except k8s_client.exceptions.ApiException as e:
         if e.status == 404:
             svc_body = k8s_client.V1Service(
@@ -302,72 +314,31 @@ async def install_ollama():
                 ),
             )
             core.create_namespaced_service(OLLAMA_NAMESPACE, svc_body)
-            svc_exists = False
-        else:
-            raise
-
-    # 4) Job для pull модели (idempotent: если уже есть завершённый - не пересоздаём)
-    job_name = "ollama-model-pull"
-    try:
-        job = batch.read_namespaced_job(job_name, OLLAMA_NAMESPACE)
-        job_exists = True
-    except k8s_client.exceptions.ApiException as e:
-        if e.status == 404:
-            job_body = k8s_client.V1Job(
-                metadata=k8s_client.V1ObjectMeta(
-                    name=job_name,
-                    labels={"app": OLLAMA_APP_LABEL},
-                ),
-                spec=k8s_client.V1JobSpec(
-                    template=k8s_client.V1PodTemplateSpec(
-                        metadata=k8s_client.V1ObjectMeta(
-                            labels={"job": job_name, "app": OLLAMA_APP_LABEL}
-                        ),
-                        spec=k8s_client.V1PodSpec(
-                            restart_policy="OnFailure",
-                            containers=[
-                                k8s_client.V1Container(
-                                    name="ollama-pull",
-                                    image="ollama/ollama:latest",
-                                    command=["/bin/sh", "-c"],
-                                    args=[
-                                        f"ollama pull {OLLAMA_MODEL_TAG}"
-                                    ],
-                                )
-                            ],
-                        ),
-                    ),
-                    backoff_limit=3,
-                ),
-            )
-            batch.create_namespaced_job(OLLAMA_NAMESPACE, job_body)
-            job_exists = False
+            svc_created = True
         else:
             raise
 
     return {
-        "namespace_created": not ns_exists,
-        "deployment_created": not dep_exists,
-        "service_created": not svc_exists,
-        "job_created": not job_exists,
-        "model_tag": OLLAMA_MODEL_TAG,
+        "namespace_created": ns_created,
+        "deployment_created": dep_created,
+        "service_created": svc_created,
     }
 
 
 @app.get("/api/admin/ollama/status")
 async def ollama_status():
     """
-    Статус Ollama и джобы pull модели.
-    Используется Settings‑страницей для отображения прогресса.
+    Статус Ollama: Namespace, Deployment, Service, Pods и наличие моделей.
+    Никаких Job'ов не учитываем — model_ready определяется по /api/tags.
     """
-    core, apps, batch = get_k8s_apis()
+    core, apps, _batch = get_k8s_apis()
 
-    status = {
+    status: Dict[str, Any] = {
         "namespace": "absent",
         "deployment": "absent",
         "pods": [],
         "service": "absent",
-        "model_pull_job": "absent",
+        "model_pull_job": "not_applicable",
         "model_ready": False,
     }
 
@@ -391,16 +362,15 @@ async def ollama_status():
             raise
 
     # Pods
-    pods = core.list_namespaced_pod(
-        OLLAMA_NAMESPACE, label_selector=f"app={OLLAMA_APP_LABEL}"
-    ).items
-    status["pods"] = [
-        {
-            "name": p.metadata.name,
-            "phase": p.status.phase,
-        }
-        for p in pods
-    ]
+    try:
+        pods = core.list_namespaced_pod(
+            OLLAMA_NAMESPACE, label_selector=f"app={OLLAMA_APP_LABEL}"
+        ).items
+        status["pods"] = [
+            {"name": p.metadata.name, "phase": p.status.phase} for p in pods
+        ]
+    except k8s_client.exceptions.ApiException:
+        pass
 
     # Service
     try:
@@ -410,24 +380,18 @@ async def ollama_status():
         if e.status != 404:
             raise
 
-    # Job
+    # Model ready: смотрим реальный список моделей в Ollama через /api/tags
     try:
-        job = batch.read_namespaced_job("ollama-model-pull", OLLAMA_NAMESPACE)
-        conds = job.status.conditions or []
-        for c in conds:
-            if c.type == "Complete" and c.status == "True":
-                status["model_pull_job"] = "completed"
-                status["model_ready"] = True
-                break
-            if c.type == "Failed" and c.status == "True":
-                status["model_pull_job"] = "failed"
-        if status["model_pull_job"] == "absent":
-            status["model_pull_job"] = "running"
-    except k8s_client.exceptions.ApiException as e:
-        if e.status == 404:
-            status["model_pull_job"] = "absent"
-        else:
-            raise
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            resp = await client.get(f"{OLLAMA_INTERNAL_URL}/api/tags")
+            if resp.status_code == 200:
+                models = resp.json().get("models", [])
+                status["model_ready"] = len(models) > 0
+            else:
+                status["model_ready"] = False
+    except Exception as e:
+        logger.warning(f"Failed to query Ollama /api/tags: {e}")
+        status["model_ready"] = False
 
     return status
 
