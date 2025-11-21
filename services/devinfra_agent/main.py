@@ -54,7 +54,7 @@ def clean_yaml_text(text: str) -> str:
     """
     s = text.strip()
     if "```" in s:
-        parts = s.split("```
+        parts = s.split("```")
         # выбираем кусок, где есть apiVersion/kind
         for part in parts:
             if "apiVersion" in part and "kind" in part:
