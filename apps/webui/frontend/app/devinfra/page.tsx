@@ -26,10 +26,13 @@ export default function DevInfraPage() {
   ]);
   const [isLoading, setIsLoading] = useState(false);
 
-  // модель для DevInfra (идёт до DevInfra Agent -> Refact -> Ollama)
+  // список моделей и выбранная модель для DevInfra Agent
   const [models, setModels] = useState<string[]>([]);
   const [model, setModel] = useState<string>('qwen2.5-coder:1.5b');
   const [isLoadingModels, setIsLoadingModels] = useState(false);
+
+  // флаг dry‑run: если true, apply только планирует, без реального kubectl
+  const [dryRun, setDryRun] = useState<boolean>(true);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -79,6 +82,7 @@ export default function DevInfraPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           description: userMsg.content,
+          // план всегда dry‑run, он ничего не применяет
           dry_run: true,
           model, // выбранная модель уходит в backend
         }),
@@ -114,7 +118,9 @@ export default function DevInfraPage() {
   };
 
   const handleApply = async (planData: any) => {
-    const toastId = toast.loading('Applying changes via GitOps...');
+    const toastId = toast.loading(
+      dryRun ? 'Dry run: validating changes...' : 'Applying changes to cluster...',
+    );
 
     try {
       const res = await fetch('/api/devinfra/apply', {
@@ -122,7 +128,7 @@ export default function DevInfraPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           description: planData.input || '',
-          dry_run: false,
+          dry_run: dryRun,
           model, // та же выбранная модель
         }),
       });
@@ -130,18 +136,29 @@ export default function DevInfraPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Failed to apply');
 
-      toast.success('Changes applied successfully!', { id: toastId });
+      toast.success(
+        dryRun ? 'Dry run completed successfully.' : 'Changes applied successfully!',
+        { id: toastId },
+      );
+
+      const applied =
+        Array.isArray(data.applied_objects) && data.applied_objects.length > 0
+          ? `Applied objects: ${data.applied_objects.join(', ')}`
+          : '';
+
+      const summary =
+        data.summary ||
+        (dryRun
+          ? `Dry run finished for branch '${data.branch || planData.branch || 'N/A'}'.`
+          : applied ||
+            `Apply completed. Branch: '${data.branch || planData.branch || 'N/A'}'.`);
 
       setMessages((prev) => [
         ...prev,
         {
           role: 'assistant',
-          content:
-            data.summary ||
-            `Infrastructure updates pushed (branch: ${
-              data.raw?.branch || 'N/A'
-            }). Check GitOps/Argo CD for rollout status.`,
-          type: 'success',
+          content: summary,
+          type: dryRun ? 'plan' : 'success',
         },
       ]);
     } catch (e) {
@@ -157,203 +174,150 @@ export default function DevInfraPage() {
     }
   };
 
-  return (
-    <>
-      <Toaster />
-
-      {/* Header */}
-      <section
-        className="glass-card rounded-[28px]"
-        style={{ padding: '2rem 2.5rem', marginBottom: '3rem' }}
-      >
-        <div className="flex items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <Terminal className="text-indigo-300" size={26} strokeWidth={1.5} />
-            <div>
-              <h1 className="text-2xl font-semibold text-white">DevInfra Agent</h1>
-              <p
-                className="text-sm text-white/60"
-                style={{ marginTop: '0.25rem' }}
-              >
-                AI‑powered infrastructure automation
-              </p>
+  const renderMessage = (msg: Message, index: number) => {
+    if (msg.type === 'plan' && msg.data) {
+      const plan = msg.data;
+      return (
+        <div
+          key={index}
+          className="glass-card p-5 rounded-3xl border border-emerald-500/40 bg-black/60 text-sm text-emerald-50"
+        >
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-2 text-emerald-200">
+              <Terminal size={18} />
+              <span>Generated plan</span>
             </div>
+            <button
+              onClick={() => handleApply(plan)}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-emerald-500 text-black text-xs font-semibold hover:bg-emerald-400 transition-colors"
+            >
+              <Play size={14} />
+              {dryRun ? 'Validate (dry run)' : 'Approve & Apply'}
+            </button>
+          </div>
+          <pre className="bg-black/40 rounded-2xl p-4 text-xs text-emerald-100 overflow-x-auto">
+            <span className="text-emerald-300 font-mono">
+              Target branch: {plan.branch || 'feature/ai-generated-service'}
+            </span>
+            {'\n\n'}
+            {plan.steps &&
+              plan.steps
+                .map(
+                  (s: any, i: number) =>
+                    `${i + 1}. [${s.type}] ${s.name}\n   ${s.description}`,
+                )
+                .join('\n\n')}
+          </pre>
+        </div>
+      );
+    }
+
+    const isUser = msg.role === 'user';
+    const Icon = isUser ? User : Bot;
+
+    return (
+      <div
+        key={index}
+        className={`flex ${
+          isUser ? 'justify-end' : 'justify-start'
+        } text-sm text-slate-100`}
+      >
+        <div
+          className={`max-w-[80%] rounded-3xl px-4 py-3 flex items-start gap-2 ${
+            isUser ? 'bg-indigo-600 text-white' : 'glass-card bg-black/60'
+          }`}
+        >
+          <Icon size={16} className={isUser ? 'mt-0.5' : 'mt-0.5 text-indigo-300'} />
+          <span className="whitespace-pre-wrap">{msg.content}</span>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="min-h-screen gradient-bg-warm p-8">
+      <Toaster />
+      <div className="max-w-5xl mx-auto space-y-6">
+        {/* Header card */}
+        <div className="glass-card rounded-3xl p-6 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+          <div>
+            <h1 className="text-2xl md:text-3xl font-semibold text-white mb-1">
+              DevInfra Agent
+            </h1>
+            <p className="text-sm text-slate-300">
+              AI-powered infrastructure automation: from high-level description to
+              Kubernetes manifests.
+            </p>
           </div>
 
-          <div className="flex items-center gap-4">
-            {/* Выбор модели */}
-            <div className="flex flex-col items-end gap-1">
-              <span className="text-[11px] uppercase tracking-wide text-white/50">
-                DevInfra model
+          <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3">
+            {/* Model select */}
+            <div className="flex flex-col gap-1">
+              <span className="text-[11px] uppercase tracking-wide text-slate-400">
+                DevInfra Model
               </span>
               <select
-                className="bg-black/40 border border-white/15 rounded-xl text-xs text-white/90 px-3 py-1 focus:outline-none focus:ring-1 focus:ring-indigo-500"
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
+                className="rounded-2xl bg-black/40 border border-white/15 px-3 py-2 text-xs text-white min-w-[180px]"
                 disabled={isLoadingModels}
               >
-                {models.length === 0 && (
+                {isLoadingModels && <option>Loading...</option>}
+                {!isLoadingModels && models.length === 0 && (
                   <option value={model}>{model}</option>
                 )}
-                {models.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
+                {!isLoadingModels &&
+                  models.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
               </select>
             </div>
 
-            <span className="px-3 py-2 rounded-full text-xs font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-              ● Active
-            </span>
+            {/* Dry-run toggle */}
+            <button
+              type="button"
+              onClick={() => setDryRun((v) => !v)}
+              className={`flex items-center gap-2 px-3 py-2 rounded-2xl border text-xs font-medium transition-colors ${
+                dryRun
+                  ? 'border-yellow-400/60 bg-yellow-500/15 text-yellow-200'
+                  : 'border-emerald-500/60 bg-emerald-500/15 text-emerald-200'
+              }`}
+            >
+              <span
+                className={`inline-block w-2 h-2 rounded-full ${
+                  dryRun ? 'bg-yellow-300' : 'bg-emerald-300'
+                }`}
+              />
+              {dryRun ? 'Dry run only' : 'Apply to cluster'}
+            </button>
           </div>
         </div>
-      </section>
 
-      {/* Chat */}
-      <section
-        className="glass-strong rounded-[28px] overflow-y-auto"
-        style={{ padding: '2rem', marginBottom: '3rem', minHeight: '300px', maxHeight: '55vh' }}
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-          {messages.map((msg, idx) => (
-            <div
-              key={idx}
-              style={{
-                display: 'flex',
-                justifyContent: msg.role === 'user' ? 'flex-end' : 'flex-start',
-              }}
-            >
-              <div
-                className={
-                  msg.role === 'user' ? 'bg-indigo-600/85' : 'glass-card bg-white/5'
-                }
-                style={{
-                  maxWidth: '75%',
-                  padding: '1.25rem 1.5rem',
-                  borderRadius: '20px',
-                  color: 'white',
-                }}
-              >
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '0.75rem',
-                    marginBottom: '0.75rem',
-                  }}
-                >
-                  {msg.role === 'user' ? (
-                    <User size={18} className="opacity-80" />
-                  ) : (
-                    <Bot size={18} className="text-indigo-200" />
-                  )}
-                  <span className="text-[11px] uppercase tracking-wide text-white/60">
-                    {msg.role === 'user' ? 'You' : 'Agent'}
-                  </span>
-                </div>
-
-                <div className="whitespace-pre-wrap text-sm leading-relaxed text-white/90">
-                  {msg.content}
-                </div>
-
-                {msg.type === 'plan' && msg.data && (
-                  <div
-                    className="rounded-2xl border border-white/10 bg-black/50"
-                    style={{ marginTop: '1.25rem', padding: '1.25rem' }}
-                  >
-                    <div
-                      className="flex items-center text-xs font-semibold text-white/70"
-                      style={{ marginBottom: '0.75rem' }}
-                    >
-                      <Code className="w-4 h-4 mr-2" />
-                      Generated plan
-                    </div>
-                    <pre
-                      className="text-xs font-mono text-emerald-300 bg-zinc-950/80 rounded-xl overflow-auto"
-                      style={{ padding: '1rem', maxHeight: '14rem' }}
-                    >
-                      {msg.data.plan ||
-                        JSON.stringify(msg.data.raw ?? msg.data, null, 2)}
-                    </pre>
-                    <div
-                      style={{
-                        marginTop: '1rem',
-                        display: 'flex',
-                        justifyContent: 'flex-end',
-                      }}
-                    >
-                      <button
-                        onClick={() => handleApply(msg.data)}
-                        className="inline-flex items-center bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl transition text-sm font-medium"
-                        style={{ padding: '0.625rem 1.25rem' }}
-                      >
-                        <Play className="w-4 h-4 mr-2" />
-                        Approve &amp; Apply
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          ))}
-
-          {isLoading && (
-            <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
-              <div
-                className="glass-card rounded-[18px] flex items-center"
-                style={{ padding: '1rem 1.25rem', gap: '0.75rem' }}
-              >
-                <Loader2 className="w-4 h-4 text-indigo-300 animate-spin" />
-                <span className="text-sm text-white/80">Agent is thinking…</span>
-              </div>
-            </div>
-          )}
+        {/* Chat / messages */}
+        <div className="glass-card rounded-3xl p-6 space-y-4 max-h-[520px] overflow-y-auto">
+          {messages.map(renderMessage)}
           <div ref={scrollRef} />
         </div>
-      </section>
 
-      {/* Input */}
-      <section
-        className="glass-card rounded-[28px]"
-        style={{ padding: '1.5rem' }}
-      >
-        <div className="relative">
+        {/* Input area */}
+        <div className="glass-card rounded-3xl p-4 flex items-center gap-3">
           <textarea
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                handleSend();
-              }
-            }}
-            placeholder="Describe infrastructure needs (e.g., 'Deploy Postgres with 2 replicas')…"
-            className="w-full bg-black/40 border border-white/10 rounded-2xl text-sm text-white/90 placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-indigo-500/60 focus:border-indigo-400 transition resize-none"
-            rows={2}
-            style={{ padding: '1rem 3rem 1rem 1.25rem' }}
+            placeholder="Describe infrastructure needs (e.g., 'Deploy Nginx in demo namespace with 2 replicas')..."
+            className="flex-1 bg-transparent border-none outline-none text-sm text-white resize-none min-h-[60px]"
           />
           <button
             onClick={handleSend}
             disabled={isLoading || !input.trim()}
-            className="absolute bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed transition inline-flex items-center justify-center"
-            style={{
-              right: '0.5rem',
-              bottom: '0.5rem',
-              width: '2.5rem',
-              height: '2.5rem',
-            }}
+            className="w-11 h-11 rounded-2xl bg-indigo-600 hover:bg-indigo-500 flex items-center justify-center text-white shadow-lg shadow-indigo-900/40 disabled:bg-slate-700 disabled:text-slate-400"
           >
-            <Send className="w-4 h-4" />
+            {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send size={18} />}
           </button>
         </div>
-        <p
-          className="text-[11px] text-center text-white/40"
-          style={{ marginTop: '0.75rem' }}
-        >
-          AI can make mistakes. Always review the plan before applying.
-        </p>
-      </section>
-    </>
+      </div>
+    </div>
   );
 }

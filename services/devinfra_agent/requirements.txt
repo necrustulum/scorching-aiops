@@ -10,3 +10,5 @@ requests==2.32.3    # если где‑то используешь sync HTTP, �
 
 # опционально для логов/структур
 python-dotenv==1.0.1
+kubernetes
+PyYAML
