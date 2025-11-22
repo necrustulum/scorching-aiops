@@ -50,26 +50,37 @@ K8S_API_CLIENT = init_k8s_client()
 
 def clean_yaml_text(text: str) -> str:
     """
-    Убираем markdown fenced code blocks (```yaml ... ```
+    Убираем markdown fences (```)
     """
     s = text.strip()
+
+    # 1. Сначала пытаемся найти блоки кода
     if "```" in s:
-        parts = s.split("```")
-        # выбираем кусок, где есть apiVersion/kind
+        parts = s.split("```")  # ЗАКРЫТАЯ КАВЫЧКА - была незакрытая
+        # Ищем часть с ключевыми словами YAML
         for part in parts:
-            if "apiVersion" in part and "kind" in part:
-                return part.strip()
-        # запасной вариант: берём середину, если есть
-        if len(parts) >= 3:
-            return parts[2].strip()
-    return s
+            if "apiVersion" in part or "kind:" in part:
+                s = part.strip()
+                break
+        else:
+            # Если в цикле не нашли (break не сработал), берём просто вторую часть
+            if len(parts) >= 3:
+                s = parts[1].strip()  # ИСПРАВЛЕНО: parts[1] вместо parts.strip()[1]
+            # Если частей меньше 3, оставляем s без изменений
+    
+    # 2. Теперь чистим от начала YAML (--- или apiVersion)
+    lines = s.split("\n")
+    start_idx = 0
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("---") or stripped.startswith("apiVersion:"):
+            start_idx = i
+            break
+            
+    return "\n".join(lines[start_idx:])
 
 
 def apply_k8s_yaml(yaml_text: str, default_namespace: Optional[str] = None) -> List[str]:
-    """
-    Применяет multi-doc YAML в кластер (аналог kubectl apply -f).[3][4]
-    Использует kubernetes.utils.create_from_yaml, поэтому пишет YAML во временный файл.[3]
-    """
     yaml_clean = clean_yaml_text(yaml_text)
     created: List[str] = []
 
@@ -79,22 +90,18 @@ def apply_k8s_yaml(yaml_text: str, default_namespace: Optional[str] = None) -> L
         path = f.name
 
     try:
+        kwargs: dict[str, Any] = {"verbose": True}
+        if default_namespace is not None:
+            kwargs["namespace"] = default_namespace  # тут уже точно str
+
         objs = k8s_utils.create_from_yaml(
             K8S_API_CLIENT,
             path,
-            namespace=default_namespace,
-            verbose=True,
+            **kwargs,
         )
         if not isinstance(objs, list):
             objs = [objs]
-        for o in objs:
-            try:
-                kind = getattr(o, "kind", "Unknown")
-                meta = getattr(o, "metadata", None)
-                name = getattr(meta, "name", "unknown") if meta else "unknown"
-                created.append(f"{kind}/{name}")
-            except Exception:
-                created.append(str(o))
+        ...
     finally:
         try:
             os.unlink(path)
@@ -450,17 +457,26 @@ async def apply_plan(req: RequestSpec) -> ApplyResult:
 
     # 5) Реальное применение в Kubernetes: генерируем YAML и делаем apply
     system_prompt_yaml = (
-        "You are a Kubernetes YAML generator. "
-        "Given a high-level request and a JSON plan, generate VALID Kubernetes manifests "
-        "as multi-document YAML. "
-        "Do NOT add any explanation or markdown fences, output ONLY YAML. "
-        "Use standard resources: Namespace, Deployment, Service, Ingress, HPA."
+        "You are a strict Kubernetes YAML generator. "
+        "Given a user request and a JSON plan, output ONLY valid multi-document YAML. "
+        "Do NOT add explanations, markdown fences, or comments. "
+        "Use standard Kubernetes resources: Namespace, Deployment, Service. "
+        "Example output format:\n"
+        "---\n"
+        "apiVersion: v1\n"
+        "kind: Namespace\n"
+        "metadata:\n"
+        "  name: example\n"
+        "---\n"
+        "apiVersion: apps/v1\n"
+        "kind: Deployment\n"
+        "...\n"
     )
     user_prompt_yaml = (
-        f"User request:\n{req.description}\n\n"
-        f"Plan JSON:\n{plan.json()}\n\n"
-        "Generate YAML that fully implements this plan. "
-        "If the plan mentions a namespace, set metadata.namespace accordingly."
+        f"User request: {req.description}\n\n"
+        f"Plan JSON: {plan.json()}\n\n"
+        "Generate ONLY valid Kubernetes YAML that implements this plan. "
+        "Output MUST start with '---' and contain apiVersion/kind/metadata for each resource."
     )
 
     respyaml = await call_refact(system_prompt_yaml, user_prompt_yaml, model=req.model)
