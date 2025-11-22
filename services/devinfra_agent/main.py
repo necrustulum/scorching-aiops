@@ -463,16 +463,27 @@ async def apply_plan(req: RequestSpec) -> ApplyResult:
         "If the plan mentions a namespace, set metadata.namespace accordingly."
     )
 
-    resp_yaml = await call_refact(system_prompt_yaml, user_prompt_yaml, model=req.model)
-    yaml_text = resp_yaml["choices"]["message"]["content"]
+    respyaml = await callrefact(systemprompt_yaml, userprompt_yaml, model=req.model)
 
-    applied_objects: List[str] = []
     try:
-        applied_objects = apply_k8s_yaml(yaml_text)
-        logger.info("Applied k8s objects: %s", applied_objects)
+        choices = respyaml.get("choices") or []
+        if not isinstance(choices, list) or not choices:
+            raise ValueError(f"Invalid YAML LLM response: {respyaml}")
+        yamltext = choices[^0].get("message", {}).get("content", "")
+        if not yamltext:
+            raise ValueError(f"Empty YAML content in LLM response: {respyaml}")
     except Exception as e:
-        logger.error(f"Failed to apply Kubernetes YAML: {e}")
-        raise HTTPException(status_code=500, detail=f"Kubernetes apply failed: {e}")
+        logger.error(f"Unexpected YAML LLM response structure: {respyaml} - {e}")
+        raise HTTPException(status_code=500, detail="Invalid YAML generator response")
+
+    appliedobjects: List[str] = []
+    try:
+        appliedobjects = applyk8syamlyamltext
+        logger.info("Applied k8s objects %s", appliedobjects)
+    except Exception as e:
+        logger.error(f"Failed to apply Kubernetes YAML {e}")
+        raise HTTPException(status_code=500, detail=f"Kubernetes apply failed {e}")
+
 
     return ApplyResult(
         branch=plan.branch,
