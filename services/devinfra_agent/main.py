@@ -61,7 +61,7 @@ def clean_yaml_text(text: str) -> str:
                 return part.strip()
         # запасной вариант: берём середину, если есть
         if len(parts) >= 3:
-            return parts.strip()[2]
+            return parts[2].strip()
     return s
 
 
@@ -384,10 +384,11 @@ async def plan_infra(req: RequestSpec) -> Plan:
 
 @app.post("/api/devinfra/apply", response_model=ApplyResult)
 async def apply_plan(req: RequestSpec) -> ApplyResult:
+    # 1) сначала строим план (Planner)
     plan = await plan_infra(req)
     tools = devinfra_tools_definitions()
 
-    # Coder + Infra‑Generator
+    # 2) Coder + Infra‑Generator
     system_prompt = (
         "You are a multi-role DevOps agent (Coder + Infra-Generator). "
         "You receive a high-level request and a JSON plan. "
@@ -403,7 +404,7 @@ async def apply_plan(req: RequestSpec) -> ApplyResult:
     resp_apply = await call_refact(system_prompt, user_prompt, model=req.model, tools=tools)
     logger.info("DevInfra apply tools result: %s", resp_apply)
 
-    # Validator
+    # 3) Validator
     system_prompt_validator = (
         "You are a Validator agent. "
         "Ensure that 'validate_k8s_yaml' and 'run_tests' tools are called "
@@ -423,7 +424,7 @@ async def apply_plan(req: RequestSpec) -> ApplyResult:
 
     validation_errors: Dict[str, Any] = {}
 
-    # Reviewer / Safety‑agent
+    # 4) Reviewer / Safety‑agent
     system_prompt_reviewer = (
         "You are a Reviewer/Safety agent. "
         "Conceptually check that no dangerous operations were introduced: "
@@ -447,8 +448,7 @@ async def apply_plan(req: RequestSpec) -> ApplyResult:
             applied_objects=None,
         )
 
-    # --- Реальное применение в Kubernetes ---
-
+    # 5) Реальное применение в Kubernetes: генерируем YAML и делаем apply
     system_prompt_yaml = (
         "You are a Kubernetes YAML generator. "
         "Given a high-level request and a JSON plan, generate VALID Kubernetes manifests "
@@ -463,27 +463,27 @@ async def apply_plan(req: RequestSpec) -> ApplyResult:
         "If the plan mentions a namespace, set metadata.namespace accordingly."
     )
 
-    respyaml = await callrefact(systemprompt_yaml, userprompt_yaml, model=req.model)
+    respyaml = await call_refact(system_prompt_yaml, user_prompt_yaml, model=req.model)
 
+    # аккуратно достаём контент из choices[^0].message.content
     try:
         choices = respyaml.get("choices") or []
         if not isinstance(choices, list) or not choices:
             raise ValueError(f"Invalid YAML LLM response: {respyaml}")
-        yamltext = choices[^0].get("message", {}).get("content", "")
-        if not yamltext:
+        yaml_text = choices[0].get("message", {}).get("content", "")
+        if not yaml_text:
             raise ValueError(f"Empty YAML content in LLM response: {respyaml}")
     except Exception as e:
         logger.error(f"Unexpected YAML LLM response structure: {respyaml} - {e}")
         raise HTTPException(status_code=500, detail="Invalid YAML generator response")
 
-    appliedobjects: List[str] = []
+    applied_objects: List[str] = []
     try:
-        appliedobjects = applyk8syamlyamltext
-        logger.info("Applied k8s objects %s", appliedobjects)
+        applied_objects = apply_k8s_yaml(yaml_text)
+        logger.info("Applied k8s objects %s", applied_objects)
     except Exception as e:
         logger.error(f"Failed to apply Kubernetes YAML {e}")
         raise HTTPException(status_code=500, detail=f"Kubernetes apply failed {e}")
-
 
     return ApplyResult(
         branch=plan.branch,
