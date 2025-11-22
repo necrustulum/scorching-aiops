@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import MetricsForecastCard from '../components/MetricsForecastCard';
+import MetricsForecastCard from './components/MetricsForecastCard';
 import { Toaster, toast } from 'react-hot-toast';
 import {
   AlertTriangle,
