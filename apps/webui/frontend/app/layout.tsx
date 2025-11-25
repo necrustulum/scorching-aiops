@@ -81,12 +81,12 @@ export default function RootLayout({
 
               {/* AIOps / Incidents */}
               <NavItem
-                href="/aiops"
+                href="/aiops/incidents"
                 icon={<Activity size={20} />}
                 label="AIOps Incidents"
               />
               <NavItem
-                href="/aiops/metrics"
+                href="/metrics"
                 icon={<BarChart3 size={20} />}
                 label="Metrics & SLOs"
               />

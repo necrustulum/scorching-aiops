@@ -12,19 +12,22 @@ export async function GET(_req: NextRequest) {
 
   try {
     const res = await fetch(url, { method: 'GET', cache: 'no-store' });
+    if (!res.ok) {
+      // Backend жив, но вернул ошибку → в UI лучше показать "пусто", чем падать
+      console.error('Backend /api/evaluation/summary error', res.status);
+      return NextResponse.json([], { status: 200 });
+    }
     const text = await res.text();
 
     return new NextResponse(text, {
-      status: res.status,
+      status: 200,
       headers: {
         'Content-Type': res.headers.get('content-type') || 'application/json',
       },
     });
   } catch (e) {
     console.error('Error calling backend /api/evaluation/summary', e);
-    return NextResponse.json(
-      { detail: 'Failed to load evaluation summary' },
-      { status: 500 },
-    );
+    // Backend совсем не доступен → тоже отдаём пустой список
+    return NextResponse.json([], { status: 200 });
   }
 }

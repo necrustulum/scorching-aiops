@@ -13,19 +13,20 @@ export async function GET(req: NextRequest) {
 
   try {
     const res = await fetch(url, { method: 'GET', cache: 'no-store' });
+    if (!res.ok) {
+      console.error('Backend /api/evaluation/runs error', res.status);
+      return NextResponse.json([], { status: 200 });
+    }
     const text = await res.text();
 
     return new NextResponse(text, {
-      status: res.status,
+      status: 200,
       headers: {
         'Content-Type': res.headers.get('content-type') || 'application/json',
       },
     });
   } catch (e) {
     console.error('Error calling backend /api/evaluation/runs', e);
-    return NextResponse.json(
-      { detail: 'Failed to load evaluation runs' },
-      { status: 500 },
-    );
+    return NextResponse.json([], { status: 200 });
   }
 }
