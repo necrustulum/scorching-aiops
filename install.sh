@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Корень репозитория (где лежит этот install.sh)
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-source "${SCRIPT_DIR}/scripts/common.sh"
-source "${SCRIPT_DIR}/scripts/setup-env.sh"
-source "${SCRIPT_DIR}/scripts/build-images.sh"
-source "${SCRIPT_DIR}/scripts/create-cluster.sh"
-source "${SCRIPT_DIR}/scripts/deploy-platform.sh"
+# Используем ROOT_DIR, чтобы не конфликтовать с SCRIPT_DIR внутри sourced-скриптов
+source "${ROOT_DIR}/scripts/common.sh"
+source "${ROOT_DIR}/scripts/setup-env.sh"
+source "${ROOT_DIR}/scripts/build-images.sh"
+source "${ROOT_DIR}/scripts/create-cluster.sh"
+source "${ROOT_DIR}/scripts/deploy-platform.sh"
 
 run_install() {
   log_info "Запуск установки AIOps Platform (Enhanced)..."
