@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Toaster, toast } from 'react-hot-toast';
-import { ArrowLeft, Activity, Clock } from 'lucide-react';
+import { ArrowLeft, Activity, Clock, Check } from 'lucide-react';
 
 interface EvaluationRun {
   scenario_id: string;
@@ -23,7 +23,7 @@ interface EvaluationSummaryItem {
   scenario_id: string;
   runs: number;
   avg_mttr_minutes: number;
-  success_rate: number; // 0..1
+  success_rate: number;
 }
 
 export default function EvaluationPage() {
@@ -68,204 +68,315 @@ export default function EvaluationPage() {
   const formatPercent = (x: number) => `${(x * 100).toFixed(0)}%`;
 
   return (
-    <div className="min-h-screen gradient-bg-warm p-16">
+    <>
       <Toaster position="top-right" />
 
-      <div className="max-w-7xl mx-auto space-y-12">
-        {/* Back */}
-        <div>
-          <Link
-            href="/aiops/incidents"
-            className="glass-interactive inline-flex items-center px-8 py-4 rounded-3xl text-white font-medium space-x-3 hover:scale-105 transition-transform backdrop-blur-xl bg-white/5 border border-white/10 shadow-2xl"
-          >
-            <ArrowLeft size={22} />
-            <span>Back to AIOps</span>
-          </Link>
-        </div>
+      {/* Header */}
+      <section
+        className="glass-card rounded-28px"
+        style={{ padding: '2rem 2.5rem', marginBottom: '3rem' }}
+      >
+        <Link
+          href="/aiops/incidents"
+          className="glass-interactive inline-flex items-center rounded-2xl text-white font-medium hover:scale-105 transition-transform"
+          style={{ padding: '0.625rem 1.25rem', marginBottom: '1.5rem' }}
+        >
+          <ArrowLeft size={20} style={{ marginRight: '0.5rem' }} />
+          <span>Back to AIOps</span>
+        </Link>
 
-        {/* Header */}
-        <section className="glass-card rounded-[40px] px-12 py-10 flex items-center justify-between">
-          <div className="flex items-center gap-8">
-            <div className="h-16 w-16 rounded-[32px] bg-gradient-to-br from-emerald-400 via-cyan-500 to-indigo-500 flex items-center justify-center shadow-2xl shadow-emerald-500/30 ring-1 ring-white/20">
-              <Activity className="text-white" size={32} />
+        <div className="flex items-center" style={{ gap: '1rem' }}>
+          <div
+            className="rounded-28px bg-gradient-to-br from-emerald-400 via-cyan-500 to-indigo-500 flex items-center justify-center shadow-xl shadow-emerald-500/40"
+            style={{ height: '56px', width: '56px' }}
+          >
+            <Activity className="text-white" size={28} strokeWidth={1.5} />
+          </div>
+          <div>
+            <h1
+              className="text-4xl font-bold text-white tracking-tight"
+              style={{ marginBottom: '0.5rem' }}
+            >
+              Evaluation & Scenarios Benchmark
+            </h1>
+            <p className="text-white/60 text-base">
+              MTTR и уровень успеха авто‑ремедиаций по сценариям нагрузок.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {loading ? (
+        <div
+          className="glass-card rounded-28px text-center"
+          style={{ padding: '4rem 2.5rem' }}
+        >
+          <div
+            className="w-14 h-14 border-4 border-white/20 border-t-indigo-400 rounded-full animate-spin mx-auto"
+            style={{ marginBottom: '1.5rem' }}
+          />
+          <p className="text-white text-lg">Loading incident analysis...</p>
+        </div>
+      ) : summary.length === 0 && runs.length === 0 ? (
+        <div
+          className="glass-card rounded-28px text-center"
+          style={{ padding: '5rem 2.5rem' }}
+        >
+          <Check
+            className="w-24 h-24 text-emerald-400 mx-auto"
+            strokeWidth={1.5}
+            style={{ marginBottom: '2rem' }}
+          />
+          <p
+            className="text-3xl font-semibold text-white"
+            style={{ marginBottom: '1rem' }}
+          >
+            All Clear
+          </p>
+          <p className="text-white/50 text-lg">
+            No evaluation runs yet. System ready for scenarios.
+          </p>
+        </div>
+      ) : (
+        <div
+          className="grid grid-cols-1 lg:grid-cols-3"
+          style={{ gap: '1.5rem', marginBottom: '3rem' }}
+        >
+          {/* Summary */}
+          <div
+            className="glass-card rounded-28px lg:col-span-1"
+            style={{ padding: '2rem' }}
+          >
+            <div
+              className="flex items-center justify-between"
+              style={{ marginBottom: '1.5rem' }}
+            >
+              <div>
+                <h2 className="text-lg font-semibold text-white">
+                  Scenario MTTR & Success
+                </h2>
+                <p className="text-sm text-white/60" style={{ marginTop: '0.25rem' }}>
+                  Среднее время восстановления и доля успешных прогонов.
+                </p>
+              </div>
+              <Clock className="text-sky-300" size={22} />
             </div>
-            <div>
-              <h1 className="text-4xl font-bold text-white tracking-tight drop-shadow-sm">
-                Evaluation & Scenarios Benchmark
-              </h1>
-              <p className="text-lg text-white/60 mt-2 font-light">
-                MTTR и уровень успеха авто‑ремедиаций по сценариям нагрузок.
+
+            <div className="overflow-x-auto">
+              <table className="min-w-full text-sm text-left text-white/80">
+                <thead>
+                  <tr className="text-xs uppercase tracking-wide text-white/40 border-b border-white/10">
+                    <th style={{ padding: '0.75rem 1rem 0.75rem 0' }}>
+                      Scenario
+                    </th>
+                    <th
+                      className="text-right"
+                      style={{ padding: '0.75rem 1rem 0.75rem 0' }}
+                    >
+                      Runs
+                    </th>
+                    <th
+                      className="text-right"
+                      style={{ padding: '0.75rem 1rem 0.75rem 0' }}
+                    >
+                      Avg MTTR
+                    </th>
+                    <th
+                      className="text-right"
+                      style={{ padding: '0.75rem 0.25rem 0.75rem 0' }}
+                    >
+                      Success
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {summary.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={4}
+                        className="text-center text-white/60"
+                        style={{ padding: '1.5rem 0' }}
+                      >
+                        No evaluation runs yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    summary.map((item) => (
+                      <tr
+                        key={item.scenario_id}
+                        className="border-b border-white/5 last:border-0 hover:bg-white/5 transition-colors"
+                      >
+                        <td
+                          className="font-mono text-xs text-emerald-300"
+                          style={{ padding: '1rem 1rem 1rem 0' }}
+                        >
+                          {item.scenario_id}
+                        </td>
+                        <td
+                          className="text-right text-white/90"
+                          style={{ padding: '1rem 1rem 1rem 0' }}
+                        >
+                          {item.runs}
+                        </td>
+                        <td
+                          className="text-right text-white/90"
+                          style={{ padding: '1rem 1rem 1rem 0' }}
+                        >
+                          {item.avg_mttr_minutes.toFixed(1)}
+                        </td>
+                        <td
+                          className="text-right"
+                          style={{ padding: '1rem 0.25rem 1rem 0' }}
+                        >
+                          <span
+                            className={`rounded-full text-xs font-mono font-medium border ${
+                              item.success_rate >= 0.8
+                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                : item.success_rate >= 0.5
+                                ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                                : 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                            }`}
+                            style={{ padding: '0.375rem 0.75rem' }}
+                          >
+                            {formatPercent(item.success_rate)}
+                          </span>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Latest runs */}
+          <div
+            className="glass-card rounded-28px lg:col-span-2"
+            style={{ padding: '2rem' }}
+          >
+            <div style={{ marginBottom: '1.5rem' }}>
+              <h2 className="text-lg font-semibold text-white">
+                Latest scenario runs
+              </h2>
+              <p className="text-sm text-white/60" style={{ marginTop: '0.25rem' }}>
+                Последние 100 прогонов с выбранными плейбуками.
               </p>
             </div>
-          </div>
-        </section>
 
-        {loading ? (
-          <div className="glass-card rounded-[40px] px-12 py-16 flex items-center justify-center text-white/60 text-lg font-medium">
-            <div className="animate-spin w-8 h-8 border-[3px] border-white/20 border-t-white rounded-full mr-5" />
-            <span>Loading incident analysis...</span>
-          </div>
-        ) : (
-          <section className="grid grid-cols-1 lg:grid-cols-3 gap-12">
-            {/* Summary per scenario */}
-            <div className="glass-card rounded-[40px] p-10 lg:col-span-1 overflow-hidden flex flex-col shadow-2xl ring-1 ring-white/10">
-              <div className="flex items-center justify-between mb-8">
-                <div>
-                  <h2 className="text-xl font-bold text-white tracking-wide">
-                    Scenario MTTR
-                  </h2>
-                  <p className="text-sm text-white/50 mt-2 leading-relaxed font-light">
-                    Среднее время восстановления и доля успешных прогонов.
-                  </p>
-                </div>
-                <div className="bg-white/5 p-3 rounded-2xl backdrop-blur-md border border-white/5">
-                  <Clock className="text-sky-300" size={24} />
-                </div>
-              </div>
-
-              <div className="overflow-x-auto flex-1 -mx-4 px-4">
-                <table className="min-w-full text-sm text-left text-white/80">
-                  <thead>
-                    <tr className="text-[11px] uppercase tracking-wider text-white/30 border-b border-white/5 font-semibold">
-                      <th className="py-4 pr-6 pl-2">Scenario</th>
-                      <th className="py-4 pr-6 text-right">Runs</th>
-                      <th className="py-4 pr-6 text-right">Avg MTTR</th>
-                      <th className="py-4 pr-2 text-right">Success</th>
+            <div className="overflow-x-auto">
+              <table className="min-w-full text-sm text-left text-white/80">
+                <thead>
+                  <tr className="text-xs uppercase tracking-wide text-white/40 border-b border-white/10">
+                    <th style={{ padding: '0.75rem 1rem 0.75rem 0' }}>
+                      Scenario
+                    </th>
+                    <th style={{ padding: '0.75rem 1rem 0.75rem 0' }}>Iter</th>
+                    <th style={{ padding: '0.75rem 1rem 0.75rem 0' }}>Mode</th>
+                    <th style={{ padding: '0.75rem 1rem 0.75rem 0' }}>
+                      Playbook
+                    </th>
+                    <th style={{ padding: '0.75rem 1rem 0.75rem 0' }}>
+                      MTTR (min)
+                    </th>
+                    <th style={{ padding: '0.75rem 1rem 0.75rem 0' }}>
+                      Detected
+                    </th>
+                    <th style={{ padding: '0.75rem 1rem 0.75rem 0' }}>
+                      Remediated
+                    </th>
+                    <th
+                      className="text-right"
+                      style={{ padding: '0.75rem 0.5rem 0.75rem 0' }}
+                    >
+                      Status
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {runs.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={8}
+                        className="text-center text-white/60"
+                        style={{ padding: '1.5rem 0' }}
+                      >
+                        No scenario runs recorded.
+                      </td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    {summary.length === 0 ? (
-                      <tr>
+                  ) : (
+                    runs.map((run, idx) => (
+                      <tr
+                        key={`${run.scenario_id}-${run.iteration}-${idx}`}
+                        className="border-b border-white/5 last:border-0 hover:bg-white/5 transition-colors"
+                      >
                         <td
-                          colSpan={4}
-                          className="py-8 text-center text-white/40 font-light italic"
+                          className="font-mono text-xs text-emerald-300"
+                          style={{ padding: '1rem 1rem 1rem 0' }}
                         >
-                          No evaluation runs yet.
+                          {run.scenario_id}
+                        </td>
+                        <td
+                          className="text-white/90"
+                          style={{ padding: '1rem 1rem 1rem 0' }}
+                        >
+                          {run.iteration}
+                        </td>
+                        <td
+                          className="text-xs text-white/70"
+                          style={{ padding: '1rem 1rem 1rem 0' }}
+                        >
+                          {run.mode || '—'}
+                        </td>
+                        <td
+                          className="text-xs text-white/70"
+                          style={{ padding: '1rem 1rem 1rem 0' }}
+                        >
+                          {run.playbook || '—'}
+                        </td>
+                        <td
+                          className="text-white/90"
+                          style={{ padding: '1rem 1rem 1rem 0' }}
+                        >
+                          {run.mttr_minutes != null
+                            ? run.mttr_minutes.toFixed(1)
+                            : '—'}
+                        </td>
+                        <td
+                          className="text-xs text-white/60 whitespace-nowrap"
+                          style={{ padding: '1rem 1rem 1rem 0' }}
+                        >
+                          {formatTime(run.detected_at)}
+                        </td>
+                        <td
+                          className="text-xs text-white/60 whitespace-nowrap"
+                          style={{ padding: '1rem 1rem 1rem 0' }}
+                        >
+                          {formatTime(run.remediated_at)}
+                        </td>
+                        <td
+                          className="text-right"
+                          style={{ padding: '1rem 0.5rem 1rem 0' }}
+                        >
+                          <span
+                            className={`rounded-full text-xs font-mono font-medium border ${
+                              run.success
+                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                : 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                            }`}
+                            style={{ padding: '0.375rem 0.75rem' }}
+                          >
+                            {run.success ? 'SUCCESS' : 'FAILED'}
+                          </span>
                         </td>
                       </tr>
-                    ) : (
-                      summary.map((item) => (
-                        <tr
-                          key={item.scenario_id}
-                          className="border-b border-white/5 last:border-0 hover:bg-white/[0.03] transition-colors group"
-                        >
-                          <td className="py-5 pl-2 pr-6 font-mono text-xs text-emerald-300 tracking-wide group-hover:text-emerald-200 transition-colors">
-                            {item.scenario_id}
-                          </td>
-                          <td className="py-5 pr-6 text-right text-white/80 font-medium">
-                            {item.runs}
-                          </td>
-                          <td className="py-5 pr-6 text-right text-white/80 font-medium">
-                            {item.avg_mttr_minutes.toFixed(1)}
-                          </td>
-                          <td className="py-5 pr-2 text-right">
-                            <span
-                              className={`px-3.5 py-1.5 rounded-xl text-[11px] font-mono font-semibold tracking-wide shadow-sm backdrop-blur-md ${
-                                item.success_rate >= 0.8
-                                  ? 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 shadow-emerald-500/5'
-                                  : item.success_rate >= 0.5
-                                  ? 'bg-amber-500/10 text-amber-300 border border-amber-500/20 shadow-amber-500/5'
-                                  : 'bg-rose-500/10 text-rose-300 border border-rose-500/20 shadow-rose-500/5'
-                              }`}
-                            >
-                              {formatPercent(item.success_rate)}
-                            </span>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                    ))
+                  )}
+                </tbody>
+              </table>
             </div>
-
-            {/* Latest runs */}
-            <div className="glass-card rounded-[40px] p-10 lg:col-span-2 overflow-hidden flex flex-col shadow-2xl ring-1 ring-white/10">
-              <div className="flex items-center justify-between mb-8">
-                <div>
-                  <h2 className="text-xl font-bold text-white tracking-wide">
-                    Latest scenario runs
-                  </h2>
-                  <p className="text-sm text-white/50 mt-2 leading-relaxed font-light">
-                    Последние 100 прогонов с выбранными плейбуками.
-                  </p>
-                </div>
-              </div>
-
-              <div className="overflow-x-auto flex-1 -mx-4 px-4">
-                <table className="min-w-full text-sm text-left text-white/80">
-                  <thead>
-                    <tr className="text-[11px] uppercase tracking-wider text-white/30 border-b border-white/5 font-semibold">
-                      <th className="py-4 pr-6 pl-2">Scenario</th>
-                      <th className="py-4 pr-6">Iter</th>
-                      <th className="py-4 pr-6">Mode</th>
-                      <th className="py-4 pr-6">Playbook</th>
-                      <th className="py-4 pr-6">MTTR (min)</th>
-                      <th className="py-4 pr-6">Detected</th>
-                      <th className="py-4 pr-6">Remediated</th>
-                      <th className="py-4 pr-2 text-right">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {runs.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={8}
-                          className="py-8 text-center text-white/40 font-light italic"
-                        >
-                          No scenario runs recorded.
-                        </td>
-                      </tr>
-                    ) : (
-                      runs.map((run, idx) => (
-                        <tr
-                          key={`${run.scenario_id}-${run.iteration}-${idx}`}
-                          className="border-b border-white/5 last:border-0 hover:bg-white/[0.03] transition-colors group"
-                        >
-                          <td className="py-5 pl-2 pr-6 font-mono text-xs text-emerald-300 tracking-wide group-hover:text-emerald-200 transition-colors">
-                            {run.scenario_id}
-                          </td>
-                          <td className="py-5 pr-6 text-white/80 font-medium">
-                            {run.iteration}
-                          </td>
-                          <td className="py-5 pr-6 text-xs text-white/50 font-medium">
-                            {run.mode || '—'}
-                          </td>
-                          <td className="py-5 pr-6 text-xs text-white/50 font-medium">
-                            {run.playbook || '—'}
-                          </td>
-                          <td className="py-5 pr-6 text-white/80 font-medium">
-                            {run.mttr_minutes != null
-                              ? run.mttr_minutes.toFixed(1)
-                              : '—'}
-                          </td>
-                          <td className="py-5 pr-6 text-xs text-white/40 whitespace-nowrap font-light">
-                            {formatTime(run.detected_at)}
-                          </td>
-                          <td className="py-5 pr-6 text-xs text-white/40 whitespace-nowrap font-light">
-                            {formatTime(run.remediated_at)}
-                          </td>
-                          <td className="py-5 pr-2 text-right">
-                            <span
-                              className={`px-3.5 py-1.5 rounded-xl text-[11px] font-mono font-semibold tracking-wide shadow-sm backdrop-blur-md ${
-                                run.success
-                                  ? 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 shadow-emerald-500/5'
-                                  : 'bg-rose-500/10 text-rose-300 border border-rose-500/20 shadow-rose-500/5'
-                              }`}
-                            >
-                              {run.success ? 'SUCCESS' : 'FAILED'}
-                            </span>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </section>
-        )}
-      </div>
-    </div>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
