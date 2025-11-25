@@ -68,32 +68,32 @@ export default function EvaluationPage() {
   const formatPercent = (x: number) => `${(x * 100).toFixed(0)}%`;
 
   return (
-    <div className="min-h-screen gradient-bg-warm p-10">
+    <div className="min-h-screen gradient-bg-warm p-12">
       <Toaster position="top-right" />
 
-      <div className="max-w-6xl mx-auto space-y-8">
+      <div className="max-w-7xl mx-auto space-y-10">
         {/* Back */}
         <div>
           <Link
             href="/aiops/incidents"
-            className="glass-interactive inline-flex items-center px-6 py-3 rounded-2xl text-white font-medium space-x-2 hover:scale-105 transition-transform"
+            className="glass-interactive inline-flex items-center px-7 py-3.5 rounded-2xl text-white font-medium space-x-3 hover:scale-105 transition-transform"
           >
-            <ArrowLeft size={20} />
+            <ArrowLeft size={22} />
             <span>Back to AIOps</span>
           </Link>
         </div>
 
         {/* Header */}
-        <section className="glass-card rounded-[26px] px-8 py-7 flex items-center justify-between">
-          <div className="flex items-center gap-4">
-            <div className="h-12 w-12 rounded-[24px] bg-gradient-to-br from-emerald-400 via-cyan-500 to-indigo-500 flex items-center justify-center shadow-lg shadow-emerald-500/40">
-              <Activity className="text-white" size={24} />
+        <section className="glass-card rounded-[32px] px-10 py-9 flex items-center justify-between">
+          <div className="flex items-center gap-6">
+            <div className="h-14 w-14 rounded-[28px] bg-gradient-to-br from-emerald-400 via-cyan-500 to-indigo-500 flex items-center justify-center shadow-xl shadow-emerald-500/40">
+              <Activity className="text-white" size={28} />
             </div>
             <div>
-              <h1 className="text-3xl font-semibold text-white">
+              <h1 className="text-3xl font-bold text-white tracking-tight">
                 Evaluation & Scenarios Benchmark
               </h1>
-              <p className="text-sm text-white/70 mt-1">
+              <p className="text-base text-white/70 mt-1.5">
                 MTTR и уровень успеха авто‑ремедиаций по сценариям нагрузок.
               </p>
             </div>
@@ -101,36 +101,38 @@ export default function EvaluationPage() {
         </section>
 
         {loading ? (
-          <div className="glass-card rounded-[26px] px-8 py-10 flex items-center justify-center text-white/70 text-sm">
-            <div className="animate-spin w-6 h-6 border-2 border-white/30 border-t-white rounded-full mr-3" />
+          <div className="glass-card rounded-[32px] px-10 py-12 flex items-center justify-center text-white/70 text-base">
+            <div className="animate-spin w-7 h-7 border-2 border-white/30 border-t-white rounded-full mr-4" />
             <span>Loading incident analysis...</span>
           </div>
         ) : (
-          <section className="grid grid-cols-1 lg:grid-cols-3 gap-7">
+          <section className="grid grid-cols-1 lg:grid-cols-3 gap-10">
             {/* Summary per scenario */}
-            <div className="glass-card rounded-[26px] px-6 pt-6 pb-5 lg:col-span-1 overflow-hidden">
-              <div className="flex items-center justify-between mb-4">
+            <div className="glass-card rounded-[32px] p-8 lg:col-span-1 overflow-hidden flex flex-col">
+              <div className="flex items-center justify-between mb-6">
                 <div>
-                  <h2 className="text-sm font-semibold text-slate-100">
+                  <h2 className="text-lg font-semibold text-slate-100">
                     Scenario MTTR &amp; Success
                   </h2>
-                  <p className="text-xs text-slate-300/80 mt-1 leading-relaxed">
+                  <p className="text-sm text-slate-300/80 mt-1.5 leading-relaxed">
                     Среднее время восстановления и доля успешных прогонов.
                   </p>
                 </div>
-                <Clock className="text-sky-300" size={18} />
+                <Clock className="text-sky-300 opacity-80" size={22} />
               </div>
 
-              <div className="overflow-x-auto pb-2">
-                <table className="min-w-full text-xs text-left text-white/80">
+              <div className="overflow-x-auto flex-1">
+                <table className="min-w-full text-sm text-left text-white/80">
                   <thead>
-                    <tr className="text-[11px] uppercase tracking-wide text-white/40 border-b border-white/10">
-                      <th className="py-2.5 pr-4">Scenario</th>
-                      <th className="py-2.5 pr-4 text-right">Runs</th>
-                      <th className="py-2.5 pr-4 text-right">
-                        Avg MTTR (min)
+                    <tr className="text-xs uppercase tracking-wide text-white/40 border-b border-white/10">
+                      <th className="py-3 pr-4 font-medium">Scenario</th>
+                      <th className="py-3 pr-4 text-right font-medium">Runs</th>
+                      <th className="py-3 pr-4 text-right font-medium">
+                        Avg MTTR
                       </th>
-                      <th className="py-2.5 pr-1 text-right">Success</th>
+                      <th className="py-3 pr-1 text-right font-medium">
+                        Success
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -138,7 +140,7 @@ export default function EvaluationPage() {
                       <tr>
                         <td
                           colSpan={4}
-                          className="py-4 text-center text-white/60"
+                          className="py-6 text-center text-white/60"
                         >
                           No evaluation runs yet.
                         </td>
@@ -149,18 +151,18 @@ export default function EvaluationPage() {
                           key={item.scenario_id}
                           className="border-b border-white/5 last:border-0 hover:bg-white/5 transition-colors"
                         >
-                          <td className="py-3 pr-4 font-mono text-[11px] text-emerald-300">
+                          <td className="py-4 pr-4 font-mono text-xs text-emerald-300 tracking-wide">
                             {item.scenario_id}
                           </td>
-                          <td className="py-3 pr-4 text-right">
+                          <td className="py-4 pr-4 text-right text-white/90">
                             {item.runs}
                           </td>
-                          <td className="py-3 pr-4 text-right">
+                          <td className="py-4 pr-4 text-right text-white/90">
                             {item.avg_mttr_minutes.toFixed(1)}
                           </td>
-                          <td className="py-3 pr-1 text-right">
+                          <td className="py-4 pr-1 text-right">
                             <span
-                              className={`px-2.5 py-1.5 rounded-full text-[10px] font-mono border ${
+                              className={`px-3 py-1 rounded-full text-[11px] font-mono font-medium border ${
                                 item.success_rate >= 0.8
                                   ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
                                   : item.success_rate >= 0.5
@@ -180,30 +182,32 @@ export default function EvaluationPage() {
             </div>
 
             {/* Latest runs */}
-            <div className="glass-card rounded-[26px] px-6 pt-6 pb-5 lg:col-span-2 overflow-hidden">
-              <div className="flex items-center justify-between mb-4">
+            <div className="glass-card rounded-[32px] p-8 lg:col-span-2 overflow-hidden flex flex-col">
+              <div className="flex items-center justify-between mb-6">
                 <div>
-                  <h2 className="text-sm font-semibold text-slate-100">
+                  <h2 className="text-lg font-semibold text-slate-100">
                     Latest scenario runs
                   </h2>
-                  <p className="text-xs text-slate-300/80 mt-1 leading-relaxed">
+                  <p className="text-sm text-slate-300/80 mt-1.5 leading-relaxed">
                     Последние 100 прогонов с выбранными плейбуками.
                   </p>
                 </div>
               </div>
 
-              <div className="overflow-x-auto pb-2">
-                <table className="min-w-full text-xs text-left text-white/80">
+              <div className="overflow-x-auto flex-1">
+                <table className="min-w-full text-sm text-left text-white/80">
                   <thead>
-                    <tr className="text-[11px] uppercase tracking-wide text-white/40 border-b border-white/10">
-                      <th className="py-2.5 pr-4">Scenario</th>
-                      <th className="py-2.5 pr-4">Iter</th>
-                      <th className="py-2.5 pr-4">Mode</th>
-                      <th className="py-2.5 pr-4">Playbook</th>
-                      <th className="py-2.5 pr-4">MTTR (min)</th>
-                      <th className="py-2.5 pr-4">Detected</th>
-                      <th className="py-2.5 pr-4">Remediated</th>
-                      <th className="py-2.5 pr-2 text-right">Status</th>
+                    <tr className="text-xs uppercase tracking-wide text-white/40 border-b border-white/10">
+                      <th className="py-3 pr-4 font-medium">Scenario</th>
+                      <th className="py-3 pr-4 font-medium">Iter</th>
+                      <th className="py-3 pr-4 font-medium">Mode</th>
+                      <th className="py-3 pr-4 font-medium">Playbook</th>
+                      <th className="py-3 pr-4 font-medium">MTTR (min)</th>
+                      <th className="py-3 pr-4 font-medium">Detected</th>
+                      <th className="py-3 pr-4 font-medium">Remediated</th>
+                      <th className="py-3 pr-2 text-right font-medium">
+                        Status
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -211,7 +215,7 @@ export default function EvaluationPage() {
                       <tr>
                         <td
                           colSpan={8}
-                          className="py-4 text-center text-white/60"
+                          className="py-6 text-center text-white/60"
                         >
                           No scenario runs recorded.
                         </td>
@@ -222,30 +226,32 @@ export default function EvaluationPage() {
                           key={`${run.scenario_id}-${run.iteration}-${idx}`}
                           className="border-b border-white/5 last:border-0 hover:bg-white/5 transition-colors"
                         >
-                          <td className="py-3 pr-4 font-mono text-[11px] text-emerald-300">
+                          <td className="py-4 pr-4 font-mono text-xs text-emerald-300 tracking-wide">
                             {run.scenario_id}
                           </td>
-                          <td className="py-3 pr-4">{run.iteration}</td>
-                          <td className="py-3 pr-4 text-[11px]">
+                          <td className="py-4 pr-4 text-white/90">
+                            {run.iteration}
+                          </td>
+                          <td className="py-4 pr-4 text-xs text-white/70">
                             {run.mode || '—'}
                           </td>
-                          <td className="py-3 pr-4 text-[11px]">
+                          <td className="py-4 pr-4 text-xs text-white/70">
                             {run.playbook || '—'}
                           </td>
-                          <td className="py-3 pr-4">
+                          <td className="py-4 pr-4 text-white/90">
                             {run.mttr_minutes != null
                               ? run.mttr_minutes.toFixed(1)
                               : '—'}
                           </td>
-                          <td className="py-3 pr-4">
+                          <td className="py-4 pr-4 text-xs text-white/60 whitespace-nowrap">
                             {formatTime(run.detected_at)}
                           </td>
-                          <td className="py-3 pr-4">
+                          <td className="py-4 pr-4 text-xs text-white/60 whitespace-nowrap">
                             {formatTime(run.remediated_at)}
                           </td>
-                          <td className="py-3 pr-2 text-right">
+                          <td className="py-4 pr-2 text-right">
                             <span
-                              className={`px-2.5 py-1.5 rounded-full text-[10px] font-mono border ${
+                              className={`px-3 py-1 rounded-full text-[11px] font-mono font-medium border ${
                                 run.success
                                   ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
                                   : 'bg-rose-500/15 text-rose-300 border-rose-500/40'
