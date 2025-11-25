@@ -136,6 +136,27 @@ class MetricsTimeSeriesResponse(BaseModel):
     forecast_mttr_next_hour: Optional[float] = None
 
 
+class EvaluationRun(BaseModel):
+    scenario_id: str
+    iteration: int
+    started_at: datetime
+    detected_at: Optional[datetime] = None
+    remediated_at: Optional[datetime] = None
+    success: bool
+    playbook: Optional[str] = None
+    mode: Optional[str] = None
+    incident_id: Optional[str] = None
+    mttr_minutes: Optional[float] = None
+    detection_delay_seconds: Optional[float] = None
+
+
+class EvaluationSummaryItem(BaseModel):
+    scenario_id: str
+    runs: int
+    avg_mttr_minutes: float
+    success_rate: float  # 0..1
+
+
 class Ticket(BaseModel):
     ticket_id: str
     incident_id: str
@@ -1987,6 +2008,118 @@ async def get_severity_distribution(
     return result
 
 
+# --- Evaluation / Scenario runs ---
+
+
+@app.get("/api/evaluation/runs", response_model=List[EvaluationRun])
+def get_evaluation_runs(
+    limit: int = Query(100, ge=1, le=1000),
+    scenario_id: Optional[str] = Query(None),
+) -> List[EvaluationRun]:
+    """
+    Возвращает последние запуски сценариев из otel.evaluation_runs
+    для вкладки Evaluation/Benchmark.
+    """
+    filters = []
+    if scenario_id:
+        # простейший фильтр по exact match
+        filters.append(f"scenario_id = '{scenario_id}'")
+
+    where_clause = ""
+    if filters:
+        where_clause = "WHERE " + " AND ".join(filters)
+
+    sql = f"""
+        SELECT
+            scenario_id,
+            iteration,
+            started_at,
+            detected_at,
+            remediated_at,
+            success,
+            playbook,
+            mode,
+            incident_id,
+            mttr_minutes,
+            detection_delay_seconds
+        FROM otel.evaluation_runs
+        {where_clause}
+        ORDER BY started_at DESC
+        LIMIT {limit}
+    """
+
+    rows = ch_query(sql)
+    runs: List[EvaluationRun] = []
+
+    for row in rows:
+        # ch_query уже возвращает словари по имени колонки
+        success_raw = row.get("success")
+        # ClickHouse UInt8 -> bool
+        if isinstance(success_raw, str):
+            success_val = success_raw == "1"
+        else:
+            success_val = bool(success_raw)
+
+        runs.append(
+            EvaluationRun(
+                scenario_id=row.get("scenario_id", ""),
+                iteration=int(row.get("iteration", 0)),
+                started_at=row.get("started_at"),
+                detected_at=row.get("detected_at"),
+                remediated_at=row.get("remediated_at"),
+                success=success_val,
+                playbook=row.get("playbook") or None,
+                mode=row.get("mode") or None,
+                incident_id=row.get("incident_id") or None,
+                mttr_minutes=(
+                    float(row["mttr_minutes"])
+                    if row.get("mttr_minutes") is not None
+                    else None
+                ),
+                detection_delay_seconds=(
+                    float(row["detection_delay_seconds"])
+                    if row.get("detection_delay_seconds") is not None
+                    else None
+                ),
+            )
+        )
+
+    return runs
+
+
+@app.get("/api/evaluation/summary", response_model=List[EvaluationSummaryItem])
+def get_evaluation_summary() -> List[EvaluationSummaryItem]:
+    """
+    Сводка по сценариям: средний MTTR и доля успешных ремедиаций.
+    Упрощённо: success_rate = AVG(success) (0..1).
+    """
+    sql = """
+        SELECT
+            scenario_id,
+            count() AS runs,
+            avg(mttr_minutes) AS avg_mttr_minutes,
+            avg(success) AS success_rate
+        FROM otel.evaluation_runs
+        GROUP BY scenario_id
+        ORDER BY scenario_id
+    """
+
+    rows = ch_query(sql)
+    items: List[EvaluationSummaryItem] = []
+
+    for row in rows:
+        items.append(
+            EvaluationSummaryItem(
+                scenario_id=row.get("scenario_id", ""),
+                runs=int(row.get("runs", 0)),
+                avg_mttr_minutes=float(row.get("avg_mttr_minutes") or 0.0),
+                success_rate=float(row.get("success_rate") or 0.0),
+            )
+        )
+
+    return items
+
+
 @app.get("/api/playbooks")
 async def get_playbooks():
     """Get available remediation playbooks."""
@@ -2140,7 +2273,6 @@ async def save_providers(cfg: ProviderConfig):
         "status": "updated",
         "active": providers_state["active"],
     }
-
 
 if __name__ == "__main__":
     import uvicorn

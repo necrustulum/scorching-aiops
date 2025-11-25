@@ -1,0 +1,80 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: remediation-playbooks
+  namespace: platform-remediation-controller
+data:
+  response_plans.yaml: |
+    plans:
+      - name: restart-pod
+        description: "Restart a failing pod"
+        type: "immediate"
+        risk_level: "low"
+        manual_approval: false
+        actions:
+          - type: "kubectl"
+            command: "delete pod {podname} -n {namespace}"
+        parameters:
+          namespace:
+            type: "string"
+            required: true
+            description: "Namespace of the pod"
+          podname:
+            type: "string"
+            required: true
+            description: "Name of the pod"
+
+      - name: scale-up
+        description: "Scale up deployment replicas"
+        type: "immediate"
+        risk_level: "medium"
+        manual_approval: false
+        actions:
+          - type: "kubectl"
+            command: "scale deployment {deployment} --replicas={replicas} -n {namespace}"
+        parameters:
+          namespace:
+            type: "string"
+            required: true
+          deployment:
+            type: "string"
+            required: true
+          replicas:
+            type: "integer"
+            required: true
+            default: 3
+
+      - name: rollback-deployment
+        description: "Rollback deployment to previous version"
+        type: "immediate"
+        risk_level: "high"
+        manual_approval: true
+        actions:
+          - type: "kubectl"
+            command: "rollout undo deployment/{deployment} -n {namespace}"
+        parameters:
+          namespace:
+            type: "string"
+            required: true
+          deployment:
+            type: "string"
+            required: true
+
+      - name: canary-rollout
+        description: "Gradual canary rollout with Argo Rollouts"
+        type: "gradual"
+        risk_level: "high"
+        manual_approval: true
+        actions:
+          - type: "argo-rollout"
+            command: "update rollout {rollout} --image {image} -n {namespace}"
+        parameters:
+          namespace:
+            type: "string"
+            required: true
+          rollout:
+            type: "string"
+            required: true
+          image:
+            type: "string"
+            required: true

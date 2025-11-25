@@ -550,63 +550,49 @@ RETURN rca.id AS id, p.name AS pod_name
 }
 
 func (s *CorrelationService) checkNetworkDegradation(ctx context.Context) {
-	retransmitThreshold := s.heuristics.Threshold("network_degradation", "retransmit_rate", 0.05)
-	latencyThreshold := s.heuristics.Threshold("network_degradation", "latency_p99", 500.0)
-	severity := s.heuristics.StrValue("network_degradation", "severity", "high")
-	confidence := s.heuristics.Threshold("network_degradation", "confidence", 0.75)
+	// Параметры берём из heuristics.yaml, но с дефолтами на случай отсутствия.
+	windowMinutes := s.heuristics.ThresholdInt("network_degradation_ebpf", "time_window_minutes", 5)
+	minEvents := s.heuristics.ThresholdInt("network_degradation_ebpf", "min_event_count", 5)
+	baseConfidence := s.heuristics.Threshold("network_degradation_ebpf", "base_confidence", 0.8)
 
-	query := fmt.Sprintf(`
-MATCH (svc:Service)
-WHERE svc.tcp_retransmit_rate > %f
-  AND svc.p99_latency > %f
-WITH svc
-WHERE NOT EXISTS {
-  MATCH (rca:RCAFinding {type: 'network_degradation'})
-  WHERE rca.root_cause_service = svc.name
-    AND datetime() - rca.timestamp < duration('PT5M')
-}
-CREATE (rca:RCAFinding {
-  id: 'network_degradation_' + toString(timestamp()),
-  type: 'network_degradation',
-  description: 'Network degradation (retransmit + latency) в ' + svc.name,
-  severity: '%s',
-  confidence: %f,
-  timestamp: datetime(),
-  status: 'new',
-  root_cause_service: svc.name,
-  affected_services: [svc.name]
+	query := `
+MATCH (e:EBPFEvent)-[:GENERATED]->(p:Pod)<-[:HAS_POD]-(svc:Service)
+WHERE e.timestamp >= datetime() - duration({minutes: $window})
+  AND e.event_type = "tcp_retransmit"
+WITH svc, count(e) AS events
+WHERE events >= $minEvents
+MERGE (rca:RCAFinding {
+  service: svc.name,
+  type:    "network_degradation_ebpf"
 })
-MERGE (rca)-[:ROOT_CAUSE]->(svc)
-RETURN rca.id AS id, svc.name as svc_name
-`, retransmitThreshold, latencyThreshold, severity, confidence)
+ON CREATE SET
+  rca.id         = coalesce(rca.id, randomUUID()),
+  rca.firstSeen  = datetime(),
+  rca.lastSeen   = datetime(),
+  rca.severity   = "high",
+  rca.events     = events,
+  rca.confidence = $confidence
+ON MATCH SET
+  rca.lastSeen   = datetime(),
+  rca.events     = events,
+  rca.confidence = $confidence
+RETURN count(rca) AS cnt
+`
 
-	result, err := neo4j.ExecuteQuery(
+	_, err := neo4j.ExecuteQuery(
 		ctx,
 		s.driver,
 		query,
-		nil,
+		map[string]any{
+			"window":     windowMinutes,
+			"minEvents":  minEvents,
+			"confidence": baseConfidence,
+		},
 		neo4j.EagerResultTransformer,
 		neo4j.ExecuteQueryWithDatabase("neo4j"),
 	)
 	if err != nil {
-		log.Printf("checkNetworkDegradation error: %v", err)
-		return
-	}
-	for _, rec := range result.Records {
-		if id, ok := rec.Get("id"); ok {
-			svcName, _ := rec.Get("svc_name")
-			log.Printf("🚨 DETECTED: RCAFinding (network_degradation): %v", id)
-
-			s.publishIncidentToKafka(Incident{
-				ID:          toString(id),
-				Type:        "network_degradation",
-				Reason:      "Network Packet Loss",
-				PodName:     toString(svcName),
-				Severity:    severity,
-				Description: "High network retransmission",
-				Timestamp:   time.Now(),
-			})
-		}
+		log.Printf("checkNetworkDegradation (eBPF) error: %v", err)
 	}
 }
 

@@ -2,6 +2,28 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: platform-tetragon
+  labels:
+    name: platform-tetragon
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tetragon
+  namespace: platform-tetragon
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tetragon-config
+  namespace: platform-tetragon
+data:
+  tetragon.yaml: |
+    # Минимальный конфиг Tetragon: включаем интеграцию с Kubernetes
+    # и базовую процессную телеметрию.
+    enable-k8s: true
+    enable-process-cred: true
 
 ---
 apiVersion: apps/v1
@@ -9,6 +31,8 @@ kind: DaemonSet
 metadata:
   name: tetragon
   namespace: platform-tetragon
+  labels:
+    app: tetragon
 spec:
   selector:
     matchLabels:
@@ -18,13 +42,15 @@ spec:
       labels:
         app: tetragon
     spec:
+      serviceAccountName: tetragon
       hostNetwork: true
       hostPID: true
       dnsPolicy: ClusterFirstWithHostNet
       containers:
         - name: tetragon
           image: quay.io/cilium/tetragon:v1.1.0
-          # Важно: без --config-file, конфиг читается из /etc/tetragon/tetragon.yaml автоматически
+          imagePullPolicy: IfNotPresent
+          # Конфиг читается из /etc/tetragon/tetragon.yaml
           securityContext:
             privileged: true
           volumeMounts:
@@ -62,11 +88,17 @@ spec:
 
 ---
 apiVersion: v1
-kind: ConfigMap
+kind: Service
 metadata:
-  name: tetragon-config
+  name: tetragon-metrics
   namespace: platform-tetragon
-data:
-  tetragon.yaml: |
-    enable-k8s: true
-    enable-process-cred: true
+  labels:
+    app: tetragon
+spec:
+  selector:
+    app: tetragon
+  ports:
+    - name: metrics
+      port: 2112
+      targetPort: 2112
+      protocol: TCP

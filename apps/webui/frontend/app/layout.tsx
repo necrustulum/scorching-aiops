@@ -2,7 +2,16 @@ import './globals.css';
 import type { Metadata } from 'next';
 import { Inter } from 'next/font/google';
 import Link from 'next/link';
-import { LayoutDashboard, Terminal, CheckSquare, Activity, Settings } from 'lucide-react';
+import {
+  LayoutDashboard,
+  Terminal,
+  CheckSquare,
+  Activity,
+  Settings,
+  BarChart3,
+  Clock,
+  FileText,
+} from 'lucide-react';
 
 const inter = Inter({ subsets: ['latin'] });
 
@@ -24,11 +33,13 @@ export default function RootLayout({
           <aside
             style={{
               width: '280px',
-              background: 'linear-gradient(180deg, rgba(255,255,255,0.08) 0%, rgba(255,255,255,0.03) 100%)',
+              background:
+                'linear-gradient(180deg, rgba(255,255,255,0.08) 0%, rgba(255,255,255,0.03) 100%)',
               backdropFilter: 'blur(40px) saturate(180%)',
               WebkitBackdropFilter: 'blur(40px) saturate(180%)',
               borderRight: '1px solid rgba(255,255,255,0.08)',
-              boxShadow: '0 8px 32px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.05)',
+              boxShadow:
+                '0 8px 32px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.05)',
               display: 'flex',
               flexDirection: 'column',
               flexShrink: 0,
@@ -52,11 +63,62 @@ export default function RootLayout({
             </div>
 
             {/* Navigation */}
-            <nav style={{ flex: 1, padding: '1.5rem 1rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-              <NavItem href="/" icon={<LayoutDashboard size={20} />} label="Dashboard" />
-              <NavItem href="/approvals" icon={<CheckSquare size={20} />} label="Approvals" />
-              <NavItem href="/devinfra" icon={<Terminal size={20} />} label="DevInfra Agent" />
-              <NavItem href="/settings" icon={<Settings size={20} />} label="Settings" /> 
+            <nav
+              style={{
+                flex: 1,
+                padding: '1.5rem 1rem',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.5rem',
+              }}
+            >
+              {/* High-level overview */}
+              <NavItem
+                href="/"
+                icon={<LayoutDashboard size={20} />}
+                label="Dashboard"
+              />
+
+              {/* AIOps / Incidents */}
+              <NavItem
+                href="/aiops"
+                icon={<Activity size={20} />}
+                label="AIOps Incidents"
+              />
+              <NavItem
+                href="/aiops/metrics"
+                icon={<BarChart3 size={20} />}
+                label="Metrics & SLOs"
+              />
+              <NavItem
+                href="/aiops/evaluation"
+                icon={<Clock size={20} />}
+                label="Evaluation (Scenarios)"
+              />
+              <NavItem
+                href="/aiops/audit"
+                icon={<FileText size={20} />}
+                label="Audit & History"
+              />
+
+              {/* Workflow / governance */}
+              <NavItem
+                href="/approvals"
+                icon={<CheckSquare size={20} />}
+                label="Approvals"
+              />
+
+              {/* DevInfra / Settings */}
+              <NavItem
+                href="/devinfra"
+                icon={<Terminal size={20} />}
+                label="DevInfra Agent"
+              />
+              <NavItem
+                href="/settings"
+                icon={<Settings size={20} />}
+                label="Settings"
+              />
             </nav>
 
             {/* Footer */}
@@ -83,10 +145,13 @@ export default function RootLayout({
                     borderRadius: '50%',
                     background: '#10b981',
                     boxShadow: '0 0 8px rgba(16,185,129,0.6)',
-                    animation: 'pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite',
+                    animation:
+                      'pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite',
                   }}
                 />
-                <span className="text-emerald-400 font-medium text-sm">Operational</span>
+                <span className="text-emerald-400 font-medium text-sm">
+                  Operational
+                </span>
               </div>
               <p className="text-zinc-600 text-xs">v1.1.0 • 2025</p>
             </div>
@@ -95,7 +160,10 @@ export default function RootLayout({
           {/* Main content */}
           <main className="flex-1 overflow-y-auto bg-black">
             <div className="w-full flex justify-center">
-              <div className="w-full max-w-6xl" style={{ padding: '4rem 2.5rem 3rem 2.5rem' }}>
+              <div
+                className="w-full max-w-6xl"
+                style={{ padding: '4rem 2.5rem 3rem 2.5rem' }}
+              >
                 {children}
               </div>
             </div>
@@ -132,7 +200,14 @@ function NavItem({
         overflow: 'hidden',
       }}
     >
-      <span className="nav-icon" style={{ marginRight: '0.875rem', color: '#a5b4fc', transition: 'all 200ms' }}>
+      <span
+        className="nav-icon"
+        style={{
+          marginRight: '0.875rem',
+          color: '#a5b4fc',
+          transition: 'all 200ms',
+        }}
+      >
         {icon}
       </span>
       <span className="font-medium text-sm">{label}</span>

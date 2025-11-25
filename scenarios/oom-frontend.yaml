@@ -1,0 +1,23 @@
+id: "oom-frontend"
+description: "Подавление памяти фронтенда (OOM) и авто-ремедиация"
+namespace: "demo-frontend"
+deployment: "frontend"
+service_url: "http://frontend.demo-frontend.svc.cluster.local/"
+
+load:
+  type: "curl"
+  concurrency: 10
+  duration_seconds: 60
+
+fault:
+  type: "delete_pod"
+  pod_label_selector: "app=frontend"
+  delay_seconds: 15
+
+expected:
+  rca_type: "oomrestartlatency"
+  max_mttr_minutes: 5.0
+
+allowed_playbooks:
+  - "restart-pod"
+  - "scale-up"

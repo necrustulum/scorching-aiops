@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aiops.local/schema/aiops.json",
+  "title": "AIOps API Schema",
+  "type": "object",
+  "definitions": {
+    "IncidentEvent": {
+      "type": "object",
+      "required": ["id", "type", "severity", "namespace"],
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "type": "string" },
+        "severity": { "type": "string", "enum": ["info", "warning", "high", "critical"] },
+        "namespace": { "type": "string" },
+        "podName": { "type": "string" },
+        "labels": { "type": "object", "additionalProperties": { "type": "string" } },
+        "timestamp": { "type": "string", "format": "date-time" }
+      }
+    },
+    "RCAFinding": {
+      "type": "object",
+      "required": ["id", "type", "severity", "confidence"],
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "type": "string" },
+        "severity": { "type": "string" },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "root_cause_service": { "type": "string" },
+        "status": { "type": "string" }
+      }
+    },
+    "RemediationRequest": {
+      "type": "object",
+      "required": ["incidentId", "playbook"],
+      "properties": {
+        "incidentId": { "type": "string" },
+        "playbook": { "type": "string" },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": {}
+        }
+      }
+    }
+  }
+}

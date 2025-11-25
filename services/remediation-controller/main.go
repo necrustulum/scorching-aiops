@@ -28,11 +28,13 @@ import (
 // --- Доменные типы ---
 
 type Playbook struct {
-	Name        string               `json:"name"`
-	Description string               `json:"description"`
-	Type        string               `json:"type"` // immediate / gradual
-	Actions     []Action             `json:"actions"`
-	Parameters  map[string]Parameter `json:"parameters"`
+	Name           string               `json:"name" yaml:"name"`
+	Description    string               `json:"description" yaml:"description"`
+	Type           string               `json:"type" yaml:"type"` // immediate / gradual
+	RiskLevel      string               `json:"risk_level" yaml:"risk_level"`
+	ManualApproval bool                 `json:"manual_approval" yaml:"manual_approval"`
+	Actions        []Action             `json:"actions" yaml:"actions"`
+	Parameters     map[string]Parameter `json:"parameters" yaml:"parameters"`
 }
 
 type Action struct {
@@ -89,6 +91,48 @@ type RemediationController struct {
 	dynamicClient dynamic.Interface
 	playbooks     map[string]Playbook
 	dryRun        bool
+}
+
+func (c *RemediationController) currentMode() string {
+	mode := getEnv("REMEDIATION_MODE", "semi-auto")
+	switch mode {
+	case "observe-only", "observe_only", "observe":
+		return "observe-only"
+	case "suggest":
+		return "suggest"
+	case "semi-auto", "semiauto":
+		return "semi-auto"
+	case "full-auto", "fullauto":
+		return "full-auto"
+	default:
+		return "semi-auto"
+	}
+}
+
+// Разрешена ли авто-ремедиация для данного плейбука в текущем режиме.
+func (c *RemediationController) isAllowedForAuto(pb Playbook) bool {
+	mode := c.currentMode()
+
+	// High-risk плейбуки с manual_approval никогда не запускаем автоматически.
+	if pb.ManualApproval {
+		return false
+	}
+
+	switch mode {
+	case "observe-only", "suggest":
+		return false
+	case "semi-auto":
+		// Разрешаем только low/medium без manual_approval.
+		if pb.RiskLevel == "" || pb.RiskLevel == "low" || pb.RiskLevel == "medium" {
+			return true
+		}
+		return false
+	case "full-auto":
+		// В full-auto пускаем всё, кроме явно помеченных manual_approval.
+		return true
+	default:
+		return false
+	}
 }
 
 func NewRemediationController(neo4jURI, neo4jUser, neo4jPassword string) (*RemediationController, error) {
@@ -155,35 +199,44 @@ func NewRemediationController(neo4jURI, neo4jUser, neo4jPassword string) (*Remed
 		log.Printf("Warning: failed to connect ClickHouse (%s): %v", chAddr, err)
 	} else {
 		err = chConn.Exec(context.Background(), `
-			CREATE TABLE IF NOT EXISTS otel.audit_logs (
-				timestamp   DateTime64(3),
-				incident_id String,
-				actor       String,
-				action      String,
-				target      String,
-				status      String,
-				details     String
-			) ENGINE = MergeTree()
-			ORDER BY (timestamp, incident_id)
-		`)
+CREATE TABLE IF NOT EXISTS otel.auditlogs
+(
+    timestamp   DateTime64(3, 'UTC'),
+    incidentid  String,
+    actor       String,
+    action      String,
+    target      String,
+    status      String,
+    details     String
+)
+ENGINE = MergeTree
+PARTITION BY toDate(timestamp)
+ORDER BY (timestamp, incidentid)
+TTL timestamp + INTERVAL 90 DAY
+SETTINGS index_granularity = 8192
+`)
 		if err != nil {
-			log.Printf("Warning: failed to create ClickHouse table otel.audit_logs: %v", err)
+			log.Printf("Warning: failed to create ClickHouse table otel.auditlogs: %v", err)
 		} else {
 			controller.clickhouseDB = chConn
-			log.Printf("ClickHouse audit logging enabled (addr=%s db=%s)", chAddr, chDB)
+			log.Printf("ClickHouse audit logging enabled (addr=%s db=%s, table=otel.auditlogs)", chAddr, chDB)
 		}
 	}
 
 	return controller, nil
 }
 
+// --- Playbooks: built-in + external YAML ---
+
 func loadPlaybooks() map[string]Playbook {
-	// 1. Дефолтные плейбуки (Fallback)
+	// 1. Дефолтные плейбуки (fallback)
 	playbooks := map[string]Playbook{
 		"restart-pod": {
-			Name:        "restart-pod",
-			Description: "Restart a failing pod",
-			Type:        "immediate",
+			Name:           "restart-pod",
+			Description:    "Restart a failing pod",
+			Type:           "immediate",
+			RiskLevel:      "low",
+			ManualApproval: false,
 			Actions: []Action{
 				{
 					Type:        "kubectl",
@@ -192,22 +245,16 @@ func loadPlaybooks() map[string]Playbook {
 				},
 			},
 			Parameters: map[string]Parameter{
-				"namespace": {
-					Type:        "string",
-					Required:    true,
-					Description: "Namespace of the pod",
-				},
-				"pod_name": {
-					Type:        "string",
-					Required:    true,
-					Description: "Name of the pod to restart",
-				},
+				"namespace": {Type: "string", Required: true, Description: "Namespace of the pod"},
+				"pod_name":  {Type: "string", Required: true, Description: "Name of the pod to restart"},
 			},
 		},
 		"scale-up": {
-			Name:        "scale-up",
-			Description: "Scale up deployment replicas",
-			Type:        "immediate",
+			Name:           "scale-up",
+			Description:    "Scale up deployment replicas",
+			Type:           "immediate",
+			RiskLevel:      "medium",
+			ManualApproval: false,
 			Actions: []Action{
 				{
 					Type:        "kubectl",
@@ -216,28 +263,17 @@ func loadPlaybooks() map[string]Playbook {
 				},
 			},
 			Parameters: map[string]Parameter{
-				"namespace": {
-					Type:        "string",
-					Required:    true,
-					Description: "Namespace of the deployment",
-				},
-				"deployment": {
-					Type:        "string",
-					Required:    true,
-					Description: "Name of the deployment",
-				},
-				"replicas": {
-					Type:        "integer",
-					Required:    true,
-					Default:     3,
-					Description: "Number of replicas",
-				},
+				"namespace":  {Type: "string", Required: true, Description: "Namespace of the deployment"},
+				"deployment": {Type: "string", Required: true, Description: "Name of the deployment"},
+				"replicas":   {Type: "integer", Required: true, Default: 3, Description: "Number of replicas"},
 			},
 		},
 		"rollback-deployment": {
-			Name:        "rollback-deployment",
-			Description: "Rollback deployment to previous version",
-			Type:        "immediate",
+			Name:           "rollback-deployment",
+			Description:    "Rollback deployment to previous version",
+			Type:           "immediate",
+			RiskLevel:      "high",
+			ManualApproval: true,
 			Actions: []Action{
 				{
 					Type:        "kubectl",
@@ -246,22 +282,16 @@ func loadPlaybooks() map[string]Playbook {
 				},
 			},
 			Parameters: map[string]Parameter{
-				"namespace": {
-					Type:        "string",
-					Required:    true,
-					Description: "Namespace of the deployment",
-				},
-				"deployment": {
-					Type:        "string",
-					Required:    true,
-					Description: "Name of the deployment",
-				},
+				"namespace":  {Type: "string", Required: true, Description: "Namespace of the deployment"},
+				"deployment": {Type: "string", Required: true, Description: "Name of the deployment"},
 			},
 		},
 		"canary-rollout": {
-			Name:        "canary-rollout",
-			Description: "Gradual canary rollout with Argo Rollouts",
-			Type:        "gradual",
+			Name:           "canary-rollout",
+			Description:    "Gradual canary rollout with Argo Rollouts",
+			Type:           "gradual",
+			RiskLevel:      "high",
+			ManualApproval: true,
 			Actions: []Action{
 				{
 					Type:        "argo-rollout",
@@ -270,21 +300,9 @@ func loadPlaybooks() map[string]Playbook {
 				},
 			},
 			Parameters: map[string]Parameter{
-				"namespace": {
-					Type:        "string",
-					Required:    true,
-					Description: "Namespace of the rollout",
-				},
-				"rollout": {
-					Type:        "string",
-					Required:    true,
-					Description: "Name of the Argo Rollout",
-				},
-				"image": {
-					Type:        "string",
-					Required:    true,
-					Description: "New container image",
-				},
+				"namespace": {Type: "string", Required: true, Description: "Namespace of the rollout"},
+				"rollout":   {Type: "string", Required: true, Description: "Name of the Argo Rollout"},
+				"image":     {Type: "string", Required: true, Description: "New container image"},
 			},
 		},
 	}
@@ -321,9 +339,9 @@ func (c *RemediationController) audit(ctx context.Context, incidentID, actor, ac
 	go func() {
 		err := c.clickhouseDB.AsyncInsert(
 			context.Background(),
-			`INSERT INTO otel.audit_logs VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO otel.auditlogs (timestamp, incidentid, actor, action, target, status, details) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			false,
-			time.Now(),
+			time.Now().UTC(),
 			incidentID,
 			actor,
 			action,
@@ -382,25 +400,58 @@ func (c *RemediationController) StartKafkaConsumer(brokers []string) {
 }
 
 func (c *RemediationController) handleIncidentEvent(incident IncidentEvent) {
-	// Конвертируем в rcaProps для reuse логики
+	// Собираем минимальный набор RCA-свойств.
 	rcaProps := map[string]interface{}{
 		"id":         incident.ID,
 		"type":       incident.Type,
 		"severity":   incident.Severity,
 		"confidence": 0.95,
-		"pod_name":   incident.PodName,
-		"affected_services": []interface{}{
-			map[string]interface{}{"name": incident.PodName},
+		"podname":    incident.PodName,
+		"affectedservices": []map[string]interface{}{
+			{"name": incident.PodName},
 		},
 	}
 
 	playbookName := c.determinePlaybook(rcaProps)
 	if playbookName == "" {
-		log.Printf("No playbook found for incident type: %s", incident.Type)
+		log.Printf("No playbook found for incident type %s", incident.Type)
 		return
 	}
 
-	log.Printf("Auto-Remediating Incident %s with Playbook %s", incident.ID, playbookName)
+	pb, exists := c.playbooks[playbookName]
+	if !exists {
+		log.Printf("Playbook %s not found in controller map", playbookName)
+		return
+	}
+
+	// Проверка режима и риска для авто-ремедиации
+	if !c.isAllowedForAuto(pb) {
+		log.Printf("Auto-remediation skipped for incident %s with playbook %s (mode=%s, risk=%s, manual=%v)",
+			incident.ID, playbookName, c.currentMode(), pb.RiskLevel, pb.ManualApproval)
+
+		// Обновляем статус инцидента как pending_approval, чтобы WebUI/ITSM могли подсветить рекомендацию.
+		ctx := context.Background()
+		_, err := neo4j.ExecuteQuery(
+			ctx,
+			c.neo4jDriver,
+			`
+MATCH (rca:RCAFinding {id: $id})
+SET rca.status = "pending_approval",
+    rca.recommended_playbook = $playbook
+RETURN rca
+`,
+			map[string]any{"id": incident.ID, "playbook": playbookName},
+			neo4j.EagerResultTransformer,
+			neo4j.ExecuteQueryWithDatabase("neo4j"),
+		)
+		if err != nil {
+			log.Printf("Failed to mark incident %s as pending_approval: %v", incident.ID, err)
+		}
+		return
+	}
+
+	log.Printf("Auto-Remediating Incident %s with Playbook %s (mode=%s, risk=%s)",
+		incident.ID, playbookName, c.currentMode(), pb.RiskLevel)
 
 	ctx := context.Background()
 	if err := c.ExecuteRemediation(ctx, incident.ID, playbookName, rcaProps); err != nil {
@@ -480,7 +531,7 @@ LIMIT 1
 	rcaNode, _ := result.Records[0].Get("rca")
 	rcaProps := rcaNode.(neo4j.Node).Props
 
-	// Пробрасываем параметры из команды, чтобы extractParameters их увидел
+	// Переопределяем параметры плейбука параметрами команды
 	if len(cmd.Parameters) > 0 {
 		rcaProps["manual_parameters"] = cmd.Parameters
 	}
@@ -508,7 +559,7 @@ LIMIT 1
 	}
 }
 
-// --- Основной цикл: выбор инцидентов и ремедиация (Legacy Polling + Fallback) ---
+// --- Основной цикл: выбор инцидентов и ремедиация (polling fallback) ---
 
 func (c *RemediationController) EvaluateAndRemediate() {
 	ctx := context.Background()
@@ -545,6 +596,19 @@ LIMIT 10
 			continue
 		}
 
+		pb, exists := c.playbooks[playbookName]
+		if !exists {
+			log.Printf("Playbook %s not found in controller map", playbookName)
+			continue
+		}
+
+		// Проверка режима и риска для авто-ремедиации
+		if !c.isAllowedForAuto(pb) {
+			log.Printf("Auto-remediation skipped in EvaluateAndRemediate for %s with playbook %s (mode=%s, risk=%s, manual=%v)",
+				incidentID, playbookName, c.currentMode(), pb.RiskLevel, pb.ManualApproval)
+			continue
+		}
+
 		if err := c.ExecuteRemediation(ctx, incidentID, playbookName, rca); err != nil {
 			log.Printf("Failed to remediate incident %s: %v", incidentID, err)
 		} else {
@@ -562,7 +626,6 @@ func (c *RemediationController) determinePlaybook(rca map[string]interface{}) st
 	ctx := context.Background()
 
 	// Strategy 0: веса :REMEDIATED_BY (feedback loop)
-	// Ищем плейбук с максимальным суммарным весом по инцидентам этого типа.
 	weightedQuery := `
 MATCH (r:RCAFinding {type: $type})-[rel:REMEDIATED_BY]->(pb:Playbook)
 RETURN pb.name AS playbook,
@@ -698,6 +761,9 @@ SET rel.weight = coalesce(rel.weight, 0) - 1,
 				neo4j.EagerResultTransformer,
 				neo4j.ExecuteQueryWithDatabase("neo4j"),
 			)
+
+			// ITSM issue и для неуспешной ремедиации
+			go c.createIssue(incidentID, playbookName, rca)
 
 			c.audit(ctx, incidentID, "system", "remediation_failed", playbookName, "failed", err.Error())
 			return err
@@ -838,7 +904,6 @@ func (c *RemediationController) executeKubernetesAction(
 		if namespace == "" || deploymentName == "" {
 			return fmt.Errorf("missing namespace or deployment for scale-up playbook")
 		}
-
 		replicasAny, ok := parameters["replicas"]
 		if !ok {
 			replicasAny = 3
@@ -1015,6 +1080,7 @@ func (c *RemediationController) createIssue(incidentID, playbookName string, rca
 	}
 
 	title := fmt.Sprintf("AIOps: %s resolved with %s", rca["type"], playbookName)
+	conf, _ := rca["confidence"].(float64)
 	description := fmt.Sprintf(`
 Incident ID: %s
 Type: %s
@@ -1023,8 +1089,8 @@ Confidence: %.2f
 Playbook: %s
 Status: Remediation completed
 
-Root cause: %s
-`, incidentID, rca["type"], rca["severity"], rca["confidence"], playbookName, rca["root_cause_service"])
+Root cause: %v
+`, incidentID, rca["type"], rca["severity"], conf, playbookName, rca["root_cause_service"])
 
 	var apiURL string
 	if platform == "gitflic" {
@@ -1208,7 +1274,7 @@ func main() {
 		go controller.StartRemediationCommandConsumer(brokers)
 	}
 
-	// Start Polling Loop (Backup mechanism)
+	// Start Polling Loop (backup mechanism)
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()

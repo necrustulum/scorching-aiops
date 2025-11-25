@@ -1,0 +1,54 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-ebpf-bridge
+  labels:
+    kubernetes.io/metadata.name: platform-ebpf-bridge
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ebpf-metrics-bridge
+  namespace: platform-ebpf-bridge
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ebpf-metrics-bridge
+  namespace: platform-ebpf-bridge
+  labels:
+    app: ebpf-metrics-bridge
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ebpf-metrics-bridge
+  template:
+    metadata:
+      labels:
+        app: ebpf-metrics-bridge
+    spec:
+      serviceAccountName: ebpf-metrics-bridge
+      containers:
+        - name: ebpf-metrics-bridge
+          image: ghcr.io/your-org/ebpf-metrics-bridge:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            # URL Prometheus (подставь реальный сервис, если отличается)
+            - name: PROMETHEUS_URL
+              value: "http://prometheus-server.platform-observability.svc.cluster.local:80"
+            # HTTP endpoint твоего aiops-correlator (он уже слушает /v1/ebpf-event на :8080)
+            - name: CORRELATOR_URL
+              value: "http://aiops-correlator.platform-aiops-correlator.svc.cluster.local:8080/v1/ebpf-event"
+            # Период опроса Prometheus
+            - name: POLL_INTERVAL_SECONDS
+              value: "30"
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi

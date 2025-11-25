@@ -5,7 +5,28 @@ metadata:
   namespace: platform-correlator
 data:
   heuristics.yaml: |
+    # High-level declarative rules (для будущего rule-engine, сейчас не парсятся кодом)
     rules:
+      # ============================================================
+      # 1. Advanced Analytics (Statistical Anomaly Detection)
+      # ============================================================
+      - name: "latency_anomaly_zscore"
+        description: "Latency deviation > 3 sigma from baseline (Adaptive Threshold)"
+        conditions:
+          - metric: "service_p99_latency_zscore"
+            operator: ">"
+            threshold: 3.0
+            duration: "2m"
+          - metric: "request_rate"
+            operator: ">"
+            threshold: 10
+            duration: "2m"
+        confidence: 0.85
+        severity: "warning"
+
+      # ============================================================
+      # 2. Golden Signals: Latency & Errors (Cascading Failure)
+      # ============================================================
       - name: "latency_cascade"
         description: "DB latency causing API timeouts and frontend errors"
         conditions:
@@ -13,7 +34,7 @@ data:
             operator: ">"
             threshold: 1000
             duration: "2m"
-          - metric: "api_p99_latency" 
+          - metric: "api_p99_latency"
             operator: ">"
             threshold: 2000
             duration: "1m"
@@ -21,11 +42,14 @@ data:
             operator: ">"
             threshold: 0.05
             duration: "1m"
-        confidence: 0.85
-        severity: "high"
-        
+        confidence: 0.95
+        severity: "critical"
+
+      # ============================================================
+      # 3. Golden Signals: Saturation (OOM & CrashLoop)
+      # ============================================================
       - name: "oom_restart_cascade"
-        description: "Pod OOM causing restarts and latency degradation"
+        description: "Pod OOM (Out of Memory) causing CrashLoopBackOff and service degradation"
         conditions:
           - metric: "pod_oom_events"
             operator: ">"
@@ -35,37 +59,100 @@ data:
             operator: ">"
             threshold: 3
             duration: "5m"
-          - metric: "service_p99_latency"
-            operator: ">"
-            threshold: 5000
+          - metric: "service_availability"
+            operator: "<"
+            threshold: 0.99
             duration: "2m"
         confidence: 0.90
         severity: "high"
-        
+
+      # ============================================================
+      # 4. Golden Signals: Traffic & Network Saturation
+      # ============================================================
       - name: "network_degradation"
-        description: "Network issues causing service disruptions"
+        description: "Network packet loss or saturation causing retransmits"
         conditions:
           - metric: "tcp_retransmit_rate"
             operator: ">"
-            threshold: 0.1
+            threshold: 0.02
             duration: "3m"
           - metric: "service_timeout_rate"
             operator: ">"
-            threshold: 0.2
+            threshold: 0.10
             duration: "2m"
         confidence: 0.75
         severity: "medium"
-        
+
+      # ============================================================
+      # 5. Golden Signals: Resource Saturation (CPU)
+      # ============================================================
       - name: "cpu_saturation"
-        description: "CPU saturation causing request queueing"
+        description: "CPU throttling causing request queueing"
         conditions:
-          - metric: "container_cpu_usage"
+          - metric: "container_cpu_usage_ratio"
             operator: ">"
-            threshold: 0.9
+            threshold: 0.95
             duration: "3m"
-          - metric: "request_queue_length"
+          - metric: "container_cpu_throttled_seconds"
+            operator: ">"
+            threshold: 10
+            duration: "2m"
+        confidence: 0.80
+        severity: "medium"
+
+      # ============================================================
+      # 6. Golden Signals: Saturation (DB Connections)
+      # ============================================================
+      - name: "db_pool_exhaustion"
+        description: "Database connection pool saturation leading to extensive waits"
+        conditions:
+          - metric: "db_pool_usage_ratio"
+            operator: ">"
+            threshold: 0.90
+            duration: "2m"
+          - metric: "db_pool_wait_count"
             operator: ">"
             threshold: 100
             duration: "1m"
-        confidence: 0.80
-        severity: "medium"
+        confidence: 0.90
+        severity: "high"
+
+      # ============================================================
+      # 7. Security / Compliance (eBPF based)
+      # ============================================================
+      - name: "critical_process_termination"
+        description: "Unexpected termination of critical PID (detected via eBPF/Tetragon)"
+        conditions:
+          - metric: "process_kprobe_exit_code"
+            operator: "!="
+            threshold: 0
+            duration: "0s"
+          - metric: "process_name"
+            operator: "in"
+            value: ["postgres", "nginx", "java"]
+        confidence: 0.99
+        severity: "critical"
+
+    # ==================================================================
+    # Low-level thresholds map, которое реально использует CorrelationService
+    # ==================================================================
+    heuristics:
+      # Используется в checkOOMRestartLatency()
+      oomrestartlatency:
+        restartcount: 3          # s.heuristics.ThresholdInt("oomrestartlatency","restartcount",3)
+        latencyincrease: 0.3     # s.heuristics.Threshold("oomrestartlatency","latencyincrease",0.3)
+        severity: "high"         # s.heuristics.StrValue("oomrestartlatency","severity","high")
+        confidence: 0.80         # s.heuristics.Threshold("oomrestartlatency","confidence",0.80)
+
+      # Используется в checkNetworkDegradation() (метрики уровня Service)
+      networkdegradation:
+        retransmitrate: 0.02     # s.heuristics.Threshold("networkdegradation","retransmitrate",0.05)
+        latencyp99: 500.0        # s.heuristics.Threshold("networkdegradation","latencyp99",500.0)
+        severity: "medium"       # s.heuristics.StrValue("networkdegradation","severity","high")
+        confidence: 0.75         # s.heuristics.Threshold("networkdegradation","confidence",0.75)
+
+      # НОВАЯ эвристика: network_degradation_ebpf → eBPF события (tcp_retransmit)
+      network_degradation_ebpf:
+        time_window_minutes: 5   # s.heuristics.ThresholdInt("network_degradation_ebpf","time_window_minutes",5)
+        min_event_count: 5       # s.heuristics.ThresholdInt("network_degradation_ebpf","min_event_count",5)
+        base_confidence: 0.85    # s.heuristics.Threshold("network_degradation_ebpf","base_confidence",0.8)

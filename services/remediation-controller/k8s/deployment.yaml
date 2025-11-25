@@ -108,6 +108,9 @@ spec:
             - name: REMEDIATION_DRY_RUN
               value: "false"
 
+            - name: REMEDIATION_MODE
+              value: "semi-auto"   # или поменяешь на prod-значение через values
+
           resources:
             requests:
               cpu: "100m"

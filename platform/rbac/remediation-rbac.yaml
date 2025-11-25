@@ -1,0 +1,57 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: remediation-sa
+  namespace: platform-remediation
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aiops-remediation
+  namespace: platform-remediation
+rules:
+  # Полный контроль над Pod-ами в своём namespace:
+  # чтение, наблюдение, патч, обновление и удаление для рестартов/evict/kill.
+  - apiGroups: [""]
+    resources: ["pods", "pods/status", "pods/log"]
+    verbs: ["get", "list", "watch", "patch", "update", "delete"]
+
+  # Работа с сервисами и эндпоинтами (на случай traffic-shifting, смены selector-ов и т.п.).
+  - apiGroups: [""]
+    resources: ["services", "endpoints"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+
+  # Полный контроль над deployments/replicasets/statefulsets в своём namespace
+  # для rollout, rollback, масштабирования и починки.
+  - apiGroups: ["apps"]
+    resources: ["deployments", "deployments/scale", "replicasets", "statefulsets"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+
+  # Управление canary/blue-green через Argo Rollouts.
+  - apiGroups: ["argoproj.io"]
+    resources: ["rollouts"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+
+  # Масштабирование через HPA, если remediation захочет трогать автоскейлинг.
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+
+  # Создание событий для трассируемости (kubectl describe покажет действия AIOps).
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: remediation-binding
+  namespace: platform-remediation
+subjects:
+  - kind: ServiceAccount
+    name: remediation-sa
+    namespace: platform-remediation
+roleRef:
+  kind: Role
+  name: aiops-remediation
+  apiGroup: rbac.authorization.k8s.io
