@@ -2,7 +2,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: rca-heuristics
-  namespace: platform-correlator
+  namespace: platform-aiops-correlator
 data:
   heuristics.yaml: |
     # High-level declarative rules (для будущего rule-engine, сейчас не парсятся кодом)
