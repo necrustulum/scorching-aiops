@@ -11,9 +11,10 @@ import {
   Server,
   RefreshCw,
 } from "lucide-react";
+import VllmRuntimeCard from '../components/VllmRuntimeCard';
 import axios from "axios";
 
-type Provider = "ollama" | "openai" | "anthropic" | "local";
+type Provider = "vllm" | "ollama" | "openai" | "anthropic" | "local";
 
 interface OllamaPodInfo {
   name: string;
@@ -100,7 +101,7 @@ export default function SettingsPage() {
 
   // Providers
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
-  const [activeProvider, setActiveProvider] = useState<Provider>("ollama");
+  const [activeProvider, setActiveProvider] = useState<Provider>("vllm");
   const [baseUrl, setBaseUrl] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [savingProvider, setSavingProvider] = useState(false);
@@ -273,7 +274,7 @@ export default function SettingsPage() {
       }
       const data: ProvidersResponse = await res.json();
       setProviders(data.providers || []);
-      setActiveProvider(data.active || "ollama");
+      setActiveProvider((data.active as Provider) || "vllm");
 
       const current =
         data.providers.find((p) => p.name === data.active) ??
@@ -294,14 +295,20 @@ export default function SettingsPage() {
   const handleProviderChange = (p: Provider) => {
     setActiveProvider(p);
     const info = providers.find((x) => x.name === p);
-    setBaseUrl(
-      info?.base_url ||
-        (p === "ollama"
-          ? "http://ollama.platform-ollama.svc:11434"
-          : p === "openai"
-          ? "https://api.openai.com/v1"
-          : ""),
-    );
+
+    if (info?.base_url) {
+      setBaseUrl(info.base_url);
+    } else if (p === "vllm") {
+      // OpenAI-совместимый endpoint vLLM
+      setBaseUrl("http://vllm.platform-vllm.svc:8000/v1");
+    } else if (p === "ollama") {
+      setBaseUrl("http://ollama.platform-ollama.svc:11434");
+    } else if (p === "openai") {
+      setBaseUrl("https://api.openai.com/v1");
+    } else {
+      setBaseUrl("");
+    }
+
     setApiKey("");
   };
 
@@ -589,6 +596,7 @@ export default function SettingsPage() {
                     </div>
                   </GlassCard>
                 </div>
+                <VllmRuntimeCard />
               </motion.div>
             )}
 
@@ -617,7 +625,7 @@ export default function SettingsPage() {
                         LLM Provider
                       </div>
                       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                        {(["ollama", "openai", "anthropic", "local"] as Provider[]).map(
+                        {(["vllm", "ollama", "openai", "anthropic", "local"] as Provider[]).map(
                           (p) => (
                             <button
                               key={p}
@@ -645,7 +653,9 @@ export default function SettingsPage() {
                           value={baseUrl}
                           onChange={(e) => setBaseUrl(e.target.value)}
                           placeholder={
-                            activeProvider === "ollama"
+                            activeProvider === "vllm"
+                              ? "http://vllm.platform-vllm.svc.cluster.local:8000/v1 "
+                              : activeProvider === "ollama"
                               ? "http://ollama.platform-ollama.svc:11434"
                               : "https://api.openai.com/v1"
                           }
@@ -719,7 +729,7 @@ export default function SettingsPage() {
                           2025-11-21
                         </span>
                       </div>
-                      <div className="flex items-center justify_between border-b border-white/8 pb-2">
+                      <div className="flex items-center justify-between border-b border-white/8 pb-2">
                         <span className="text-slate-400">Environment</span>
                         <span className="font-mono text-emerald-400">
                           Demo / Lab

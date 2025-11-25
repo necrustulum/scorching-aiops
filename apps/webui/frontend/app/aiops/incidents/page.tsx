@@ -102,19 +102,25 @@ export default function IncidentDetailPage() {
       });
   }, [id]);
 
-  // загрузка списка моделей для DevInfra
+    // DevInfra: vLLM primary, Ollama fallback
   useEffect(() => {
     const loadDevinfraModels = async () => {
       setDevinfraLoadingModels(true);
       try {
         const res = await fetch('/api/providers');
         if (!res.ok) throw new Error('Failed to load providers');
-        const data = (await res.json()) as { providers: { name: string; models: string[] }[] };
-        const ollama = data.providers.find((p) => p.name === 'ollama');
-        if (ollama && ollama.models.length > 0) {
-          setDevinfraModels(ollama.models);
-          if (!ollama.models.includes(devinfraModel)) {
-            setDevinfraModel(ollama.models[0]);
+        const data = (await res.json()) as {
+          providers: { name: string; models: string[] }[];
+        };
+
+        const primary =
+          data.providers.find((p) => p.name === 'vllm') ||
+          data.providers.find((p) => p.name === 'ollama');
+
+        if (primary && primary.models.length > 0) {
+          setDevinfraModels(primary.models);
+          if (!primary.models.includes(devinfraModel)) {
+            setDevinfraModel(primary.models[0]);
           }
         }
       } catch (e) {

@@ -260,6 +260,16 @@ OLLAMA_INTERNAL_URL = os.getenv(
     "http://ollama.platform-ollama.svc.cluster.local:11434",
 )
 
+# --- vLLM on Kubernetes ---
+
+VLLM_NAMESPACE = os.getenv("VLLM_NAMESPACE", "platform-vllm")
+VLLM_APP_LABEL = "vllm"
+VLLM_INTERNAL_URL = os.getenv(
+    "VLLM_INTERNAL_URL",
+    "http://vllm.platform-vllm.svc.cluster.local:8000",
+)
+VLLM_OPENAI_URL = f"{VLLM_INTERNAL_URL}/v1"
+
 
 @app.post("/api/admin/ollama/install")
 async def install_ollama():
@@ -370,6 +380,439 @@ async def install_ollama():
         "service_created": svc_created,
     }
 
+# --- vLLM install / uninstall ---
+
+@app.post("/api/admin/vllm/install")
+async def install_vllm():
+    """
+    Установка vLLM в кластер: Namespace, PVC для моделей, Deployment и Service.
+    Подход: 1 vLLM‑инстанс с GPU и общим каталогом моделей (PVC),
+    как рекомендует официальная документация и Helm‑chart. [web:155][web:161]
+    """
+    core, apps, _batch = get_k8s_apis()
+
+    # Namespace
+    try:
+        core.read_namespace(VLLM_NAMESPACE)
+    except k8s_client.exceptions.ApiException as e:
+        if e.status == 404:
+            ns_body = k8s_client.V1Namespace(
+                metadata=k8s_client.V1ObjectMeta(name=VLLM_NAMESPACE)
+            )
+            core.create_namespace(ns_body)
+        else:
+            raise
+
+    # PVC для моделей
+    pvc_name = "vllm-models"
+    try:
+        core.read_namespaced_persistent_volume_claim(
+            pvc_name, VLLM_NAMESPACE
+        )
+    except k8s_client.exceptions.ApiException as e:
+        if e.status == 404:
+            pvc = k8s_client.V1PersistentVolumeClaim(
+                metadata=k8s_client.V1ObjectMeta(name=pvc_name),
+                spec=k8s_client.V1PersistentVolumeClaimSpec(
+                    access_modes=["ReadWriteOnce"],
+                    resources=k8s_client.V1ResourceRequirements(
+                        requests={"storage": "200Gi"}
+                    ),
+                ),
+            )
+            core.create_namespaced_persistent_volume_claim(
+                VLLM_NAMESPACE, pvc
+            )
+        else:
+            raise
+
+    # Deployment
+    dep_spec = k8s_client.V1Deployment(
+        metadata=k8s_client.V1ObjectMeta(
+            name="vllm",
+            labels={"app": VLLM_APP_LABEL},
+        ),
+        spec=k8s_client.V1DeploymentSpec(
+            replicas=1,
+            selector=k8s_client.V1LabelSelector(
+                match_labels={"app": VLLM_APP_LABEL}
+            ),
+            template=k8s_client.V1PodTemplateSpec(
+                metadata=k8s_client.V1ObjectMeta(
+                    labels={"app": VLLM_APP_LABEL}
+                ),
+                spec=k8s_client.V1PodSpec(
+                    containers=[
+                        k8s_client.V1Container(
+                            name="vllm",
+                            image=os.getenv(
+                                "VLLM_IMAGE",
+                                "vllm/vllm-openai:latest",
+                            ),
+                            args=[
+                                "--host",
+                                "0.0.0.0",
+                                "--port",
+                                "8000",
+                                # модель по умолчанию, можно поменять через env/ConfigMap
+                                "--model",
+                                os.getenv(
+                                    "VLLM_DEFAULT_MODEL",
+                                    "meta-llama/Meta-Llama-3-8B-Instruct",
+                                ),
+                                "--download-dir",
+                                "/models",
+                            ],
+                            ports=[
+                                k8s_client.V1ContainerPort(
+                                    container_port=8000,
+                                    name="http",
+                                )
+                            ],
+                            volume_mounts=[
+                                k8s_client.V1VolumeMount(
+                                    name="models", mount_path="/models"
+                                )
+                            ],
+                            resources=k8s_client.V1ResourceRequirements(
+                                requests={
+                                    "cpu": "1",
+                                    "memory": "16Gi",
+                                    "nvidia.com/gpu": "1",
+                                },
+                                limits={
+                                    "cpu": "4",
+                                    "memory": "32Gi",
+                                    "nvidia.com/gpu": "1",
+                                },
+                            ),
+                            readiness_probe=k8s_client.V1Probe(
+                                http_get=k8s_client.V1HTTPGetAction(
+                                    path="/health",
+                                    port=8000,
+                                ),
+                                initial_delay_seconds=20,
+                                period_seconds=10,
+                            ),
+                            liveness_probe=k8s_client.V1Probe(
+                                http_get=k8s_client.V1HTTPGetAction(
+                                    path="/health",
+                                    port=8000,
+                                ),
+                                initial_delay_seconds=60,
+                                period_seconds=20,
+                            ),
+                        )
+                    ],
+                    volumes=[
+                        k8s_client.V1Volume(
+                            name="models",
+                            persistent_volume_claim=k8s_client.V1PersistentVolumeClaimVolumeSource(
+                                claim_name=pvc_name
+                            ),
+                        )
+                    ],
+                ),
+            ),
+        ),
+    )
+
+    try:
+        apps.create_namespaced_deployment(VLLM_NAMESPACE, dep_spec)
+    except k8s_client.exceptions.ApiException as e:
+        if e.status == 409:
+            # Уже есть — можно считать это успешной установкой
+            pass
+        else:
+            raise
+
+    # Service
+    svc_spec = k8s_client.V1Service(
+        metadata=k8s_client.V1ObjectMeta(
+            name="vllm",
+            labels={"app": VLLM_APP_LABEL},
+        ),
+        spec=k8s_client.V1ServiceSpec(
+            selector={"app": VLLM_APP_LABEL},
+            ports=[
+                k8s_client.V1ServicePort(
+                    name="http", port=8000, target_port=8000
+                )
+            ],
+            type="ClusterIP",
+        ),
+    )
+
+    try:
+        core.create_namespaced_service(VLLM_NAMESPACE, svc_spec)
+    except k8s_client.exceptions.ApiException as e:
+        if e.status != 409:
+            raise
+
+    return {"status": "ok", "namespace": VLLM_NAMESPACE}
+
+@app.delete("/api/admin/vllm/uninstall")
+async def uninstall_vllm():
+    """
+    Удаление vLLM Deployment и Service.
+    PVC с моделями по умолчанию сохраняем (чтобы можно было
+    переустановить без повторной скачки весов). [web:161]
+    """
+    core, apps, _batch = get_k8s_apis()
+
+    # Deployment
+    try:
+        apps.delete_namespaced_deployment(
+            name="vllm",
+            namespace=VLLM_NAMESPACE,
+            body=k8s_client.V1DeleteOptions(),
+        )
+    except k8s_client.exceptions.ApiException as e:
+        if e.status != 404:
+            raise
+
+    # Service
+    try:
+        core.delete_namespaced_service(
+            name="vllm",
+            namespace=VLLM_NAMESPACE,
+            body=k8s_client.V1DeleteOptions(),
+        )
+    except k8s_client.exceptions.ApiException as e:
+        if e.status != 404:
+            raise
+
+    return {"status": "deleted", "namespace": VLLM_NAMESPACE}
+
+@app.get("/api/admin/vllm/status")
+async def vllm_status():
+    """
+    Статус vLLM: namespace, deployment, pods, service и факт наличия моделей.
+    """
+    core, apps, _batch = get_k8s_apis()
+
+    status: Dict[str, Any] = {
+        "namespace": "absent",
+        "deployment": "absent",
+        "pods": [],
+        "service": "absent",
+        "models": [],
+    }
+
+    # Namespace
+    try:
+        core.read_namespace(VLLM_NAMESPACE)
+        status["namespace"] = "present"
+    except k8s_client.exceptions.ApiException as e:
+        if e.status == 404:
+            return status
+        raise
+
+    # Deployment
+    try:
+        dep = apps.read_namespaced_deployment("vllm", VLLM_NAMESPACE)
+        ready = dep.status.ready_replicas or 0
+        desired = dep.spec.replicas or 0
+        status["deployment"] = f"ready {ready}/{desired}"
+    except k8s_client.exceptions.ApiException as e:
+        if e.status != 404:
+            raise
+
+    # Pods
+    try:
+        pods = core.list_namespaced_pod(
+            VLLM_NAMESPACE, label_selector=f"app={VLLM_APP_LABEL}"
+        ).items
+        status["pods"] = [
+            {"name": p.metadata.name, "phase": p.status.phase}
+            for p in pods
+        ]
+    except k8s_client.exceptions.ApiException:
+        pass
+
+    # Service
+    try:
+        core.read_namespaced_service("vllm", VLLM_NAMESPACE)
+        status["service"] = "present"
+    except k8s_client.exceptions.ApiException as e:
+        if e.status != 404:
+            raise
+
+    # Models (через OpenAI‑совместимый /v1/models)
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            resp = await client.get(f"{VLLM_OPENAI_URL}/models")
+        if resp.status_code == 200:
+            data = resp.json()
+            status["models"] = [m.get("id") for m in data.get("data", [])]
+    except Exception as e:
+        logger.warning(f"Failed to query vLLM /v1/models: {e}")
+
+    return status
+
+@app.get("/api/vllm/models")
+async def list_vllm_models():
+    """
+    Список моделей, видимых vLLM через OpenAI‑совместимое API.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.get(f"{VLLM_OPENAI_URL}/models")
+        if resp.status_code != 200:
+            return {"models": []}
+        data = resp.json()
+        return {
+            "models": [
+                {"name": m.get("id", ""), "raw": m}
+                for m in data.get("data", [])
+            ]
+        }
+    except Exception as e:
+        logger.warning(f"list_vllm_models error: {e}")
+        return {"models": []}
+    
+@app.post("/api/vllm/models")
+async def pull_vllm_model(payload: Dict[str, Any]):
+    """
+    Pull модели для vLLM: создаёт Job, который скачивает веса в PVC /models.
+    В простом варианте Job просто вызывает huggingface hub / transformers. [web:161][web:171]
+    """
+    model = payload.get("model")
+    if not model:
+        raise HTTPException(status_code=400, detail="model is required")
+
+    core, _apps, batch = get_k8s_apis()
+
+    job_name = f"vllm-pull-{model.lower().replace('/', '-').replace('_', '-')[:40]}"
+
+    job = k8s_client.V1Job(
+        metadata=k8s_client.V1ObjectMeta(
+            name=job_name,
+            namespace=VLLM_NAMESPACE,
+        ),
+        spec=k8s_client.V1JobSpec(
+            backoff_limit=1,
+            template=k8s_client.V1PodTemplateSpec(
+                metadata=k8s_client.V1ObjectMeta(
+                    labels={"job": job_name},
+                ),
+                spec=k8s_client.V1PodSpec(
+                    restart_policy="Never",
+                    containers=[
+                        k8s_client.V1Container(
+                            name="pull-model",
+                            image=os.getenv(
+                                "VLLM_PULL_IMAGE",
+                                "python:3.11-slim",
+                            ),
+                            command=[
+                                "bash",
+                                "-lc",
+                                # простой скрипт: ставим transformers+hf, качаем веса
+                                (
+                                    "pip install --no-cache-dir 'transformers>=4.40.0' 'huggingface_hub>=0.23.0' && "
+                                    "python - << 'PY'\n"
+                                    "from huggingface_hub import snapshot_download\n"
+                                    "import os\n"
+                                    f"model_id = '{model}'\n"
+                                    "target_dir = os.path.join('/models', model_id.replace('/', '__'))\n"
+                                    "os.makedirs(target_dir, exist_ok=True)\n"
+                                    "snapshot_download(repo_id=model_id, local_dir=target_dir, local_dir_use_symlinks=False)\n"
+                                    "print('Downloaded', model_id, 'to', target_dir)\n"
+                                    "PY\n"
+                                ),
+                            ],
+                            volume_mounts=[
+                                k8s_client.V1VolumeMount(
+                                    name="models", mount_path="/models"
+                                )
+                            ],
+                            resources=k8s_client.V1ResourceRequirements(
+                                requests={"cpu": "500m", "memory": "2Gi"},
+                                limits={"cpu": "1", "memory": "4Gi"},
+                            ),
+                        )
+                    ],
+                    volumes=[
+                        k8s_client.V1Volume(
+                            name="models",
+                            persistent_volume_claim=k8s_client.V1PersistentVolumeClaimVolumeSource(
+                                claim_name="vllm-models"
+                            ),
+                        )
+                    ],
+                ),
+            ),
+        ),
+    )
+
+    try:
+        batch.create_namespaced_job(VLLM_NAMESPACE, job)
+    except k8s_client.exceptions.ApiException as e:
+        if e.status != 409:
+            raise
+
+    return {"status": "pull_started", "job": job_name}
+
+@app.delete("/api/vllm/models")
+async def delete_vllm_model(model: str):
+    """
+    Удаление модели из PVC: запускаем Job, который удаляет каталог /models/<model>.
+    Имя каталога должно совпадать с тем, что использовалось при скачке. [web:161]
+    """
+    if not model:
+        raise HTTPException(status_code=400, detail="model is required")
+
+    core, _apps, batch = get_k8s_apis()
+    job_name = f"vllm-delete-{model.lower().replace('/', '-').replace('_', '-')[:40]}"
+
+    job = k8s_client.V1Job(
+        metadata=k8s_client.V1ObjectMeta(
+            name=job_name,
+            namespace=VLLM_NAMESPACE,
+        ),
+        spec=k8s_client.V1JobSpec(
+            backoff_limit=1,
+            template=k8s_client.V1PodTemplateSpec(
+                metadata=k8s_client.V1ObjectMeta(labels={"job": job_name}),
+                spec=k8s_client.V1PodSpec(
+                    restart_policy="Never",
+                    containers=[
+                        k8s_client.V1Container(
+                            name="delete-model",
+                            image="busybox:1.36",
+                            command=[
+                                "sh",
+                                "-c",
+                                f"rm -rf /models/{model.replace('/', '__')}"
+                            ],
+                            volume_mounts=[
+                                k8s_client.V1VolumeMount(
+                                    name="models", mount_path="/models"
+                                )
+                            ],
+                        )
+                    ],
+                    volumes=[
+                        k8s_client.V1Volume(
+                            name="models",
+                            persistent_volume_claim=k8s_client.V1PersistentVolumeClaimVolumeSource(
+                                claim_name="vllm-models"
+                            ),
+                        )
+                    ],
+                ),
+            ),
+        ),
+    )
+
+    try:
+        batch.create_namespaced_job(VLLM_NAMESPACE, job)
+    except k8s_client.exceptions.ApiException as e:
+        if e.status != 409:
+            raise
+
+    return {"status": "delete_started", "job": job_name}
 
 @app.get("/api/admin/ollama/status")
 async def ollama_status():
@@ -1532,8 +1975,14 @@ class ProviderConfig(BaseModel):
     api_key: Optional[str] = None
 
 
-# Базовый список провайдеров (URL можно переопределить через API / Settings)
+# --- LLM Providers state (vLLM primary, Ollama optional) ---
+
 BASE_PROVIDERS: List[Dict[str, Any]] = [
+    {
+        "name": "vllm",
+        "base_url": VLLM_OPENAI_URL,
+        "has_api_key": False,
+    },
     {
         "name": "ollama",
         "base_url": OLLAMA_INTERNAL_URL,
@@ -1549,17 +1998,12 @@ BASE_PROVIDERS: List[Dict[str, Any]] = [
         "base_url": "https://api.anthropic.com/v1",
         "has_api_key": True,
     },
-    {
-        "name": "local",
-        "base_url": "http://host.docker.internal:11434",
-        "has_api_key": False,
-    },
 ]
 
-# Текущее состояние (active + список провайдеров); в демо‑режиме храним в памяти
 providers_state: Dict[str, Any] = {
-    "active": "ollama",
-    "providers": BASE_PROVIDERS.copy(),
+    # по умолчанию платформа использует vLLM как основной рантайм
+    "active": "vllm",
+    "providers": [p.copy() for p in BASE_PROVIDERS],
 }
 
 # apps/webui/backend/main.py
@@ -2221,7 +2665,7 @@ async def get_providers():
         models: List[str] = []
 
         if p["name"] == "ollama":
-            # Достаём реальный список установленных моделей из Ollama /api/tags
+            # реальные модели из Ollama /api/tags
             try:
                 async with httpx.AsyncClient(timeout=3.0) as client:
                     resp = await client.get(f"{OLLAMA_INTERNAL_URL}/api/tags")
@@ -2235,13 +2679,27 @@ async def get_providers():
                 logger.warning(f"Failed to query Ollama /api/tags: {e}")
                 models = []
 
+        elif p["name"] == "vllm":
+            # vLLM: список активных моделей через OpenAI‑совместимое /v1/models
+            try:
+                async with httpx.AsyncClient(timeout=3.0) as client:
+                    resp = await client.get(f"{VLLM_OPENAI_URL}/models")
+                if resp.status_code == 200:
+                    data = resp.json()
+                    for m in data.get("data", []):
+                        mid = m.get("id")
+                        if isinstance(mid, str) and mid:
+                            models.append(mid)
+            except Exception as e:
+                logger.warning(f"Failed to query vLLM /v1/models: {e}")
+                models = []
+
         result_providers.append(
             {
                 "name": p["name"],
                 "base_url": p.get("base_url"),
                 "has_api_key": p.get("has_api_key", False),
-                # только для ollama заполняем реальными моделями; у остальных []
-                "models": models if p["name"] == "ollama" else [],
+                "models": models,
             }
         )
 
