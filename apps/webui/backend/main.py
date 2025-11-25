@@ -478,12 +478,12 @@ async def install_vllm():
                                 requests={
                                     "cpu": "1",
                                     "memory": "16Gi",
-                                    "nvidia.com/gpu": "1",
+                                    # "nvidia.com/gpu": "1",
                                 },
                                 limits={
                                     "cpu": "4",
                                     "memory": "32Gi",
-                                    "nvidia.com/gpu": "1",
+                                    # "nvidia.com/gpu": "1",
                                 },
                             ),
                             readiness_probe=k8s_client.V1Probe(
