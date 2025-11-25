@@ -29,7 +29,7 @@ WORKDIR /app
 
 # Копируем бинарник и конфиги с правильными правами
 COPY --from=builder --chown=appuser:appgroup /app/aiops-correlator /app/aiops-correlator
-COPY --from=builder --chown=appuser:appgroup /app/rca_heuristics.yaml /app/heuristics.yaml
+# COPY --from=builder --chown=appuser:appgroup /app/rca_heuristics.yaml /app/heuristics.yaml
 
 # Устанавливаем переменные окружения (до USER)
 ENV HEURISTICS_PATH=/app/heuristics.yaml
