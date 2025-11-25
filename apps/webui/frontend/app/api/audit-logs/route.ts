@@ -1,31 +1,33 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 
 const BACKEND_URL =
   process.env.BACKEND_API_URL ||
-  process.env.BACKENDAPIURL ||
-  'http://webui-backend.platform-webui.svc:8000';
+  'http://aiops-webui-backend.platform-webui.svc:8000';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET(req: NextRequest) {
-  const search = req.nextUrl.searchParams.toString();
-  const url = `${BACKEND_URL}/api/audit-logs${search ? `?${search}` : ''}`;
+export async function GET(request: Request) {
+  const url = new URL(request.url);
+  const search = url.searchParams.toString();
+  const backendUrl = `${BACKEND_URL}/api/audit-logs${
+    search ? `?${search}` : ''
+  }`;
 
   try {
-    const res = await fetch(url, { method: 'GET', cache: 'no-store' });
-    if (!res.ok) {
-      console.error('Backend /api/audit-logs error', res.status);
-      return NextResponse.json([], { status: 200 });
-    }
-    const text = await res.text();
-    return new NextResponse(text, {
-      status: 200,
-      headers: {
-        'Content-Type': res.headers.get('content-type') || 'application/json',
-      },
+    const res = await fetch(backendUrl, {
+      cache: 'no-store',
     });
+
+    if (!res.ok) {
+      const text = await res.text();
+      console.error('Backend /api/audit-logs failed', res.status, text);
+      return NextResponse.json([], { status: res.status });
+    }
+
+    const data = await res.json();
+    return NextResponse.json(data);
   } catch (e) {
     console.error('Error calling backend /api/audit-logs', e);
-    return NextResponse.json([], { status: 200 });
+    return NextResponse.json([], { status: 500 });
   }
 }
