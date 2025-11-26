@@ -1379,23 +1379,23 @@ async def get_incidents(
             where_clauses: list[str] = []
             params: Dict[str, Any] = {"limit": limit}
 
-            # Статус: special‑case для status=active (UI дергает именно так)
-            # active = все, что ещё не resolved
-            if status:
-                if status == "active":
-                    where_clauses.append(
-                        "coalesce(rca.status, 'new') <> 'resolved'"
-                    )
-                else:
+            # --- Статус ---
+            # UI дергает status=active -> трактуем как "все, что не resolved"
+            if status == "active":
+                where_clauses.append(
+                    "coalesce(rca.status, 'new') <> 'resolved'"
+                )
+                # severity при этом рассматриваем только как "UI-хинт", а не фильтр,
+                # поэтому НE добавляем отдельное условие по rca.severity
+            else:
+                if status:
                     where_clauses.append("rca.status = $status")
                     params["status"] = status
+                if severity:
+                    where_clauses.append("rca.severity = $severity")
+                    params["severity"] = severity
 
-            # Severity (точное совпадение)
-            if severity:
-                where_clauses.append("rca.severity = $severity")
-                params["severity"] = severity
-
-            # Tenant / namespace
+            # --- Tenant / namespace ---
             if tenant:
                 where_clauses.append(
                     "(rca.tenant = $tenant OR rca.namespace = $tenant)"
@@ -1429,10 +1429,7 @@ async def get_incidents(
                 root_causes = record["root_causes"]
 
                 ts = rca.get("timestamp")
-                if hasattr(ts, "isoformat"):
-                    ts_str = ts.isoformat()
-                else:
-                    ts_str = str(ts)
+                ts_str = ts.isoformat() if hasattr(ts, "isoformat") else str(ts)
 
                 incident_id = rca.get("id")
                 agent_status = await get_agent_status_for_incident(incident_id)
@@ -1461,7 +1458,7 @@ async def get_incidents(
                     "agent_status": agent_status,
                 }
 
-                # Назад‑совместимость с фронтом
+                # Назад‑совместимость с фронтом (старые ключи)
                 incident["affectedservices"] = incident["affected_services"]
                 incident["rootcauses"] = incident["root_causes"]
 
