@@ -476,7 +476,7 @@ export default function IncidentDetailPage() {
                 </div>
               ) : (
                 <div className="bg-black/40 rounded-3xl border border-white/10 p-6">
-                  <RCAGraph data={rcaGraph} />
+                  <RCAGraph nodes={rcaGraph.nodes} relationships={rcaGraph.relationships} />
                 </div>
               )}
             </div>
