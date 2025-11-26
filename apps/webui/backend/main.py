@@ -1376,16 +1376,26 @@ async def get_incidents(
     """
     try:
         with neo4j_conn.get_session() as session:
-            # динамический WHERE
-            where_clauses = []
+            where_clauses: list[str] = []
             params: Dict[str, Any] = {"limit": limit}
 
+            # Статус: special‑case для status=active (UI дергает именно так)
+            # active = все, что ещё не resolved
             if status:
-                where_clauses.append("rca.status = $status")
-                params["status"] = status
+                if status == "active":
+                    where_clauses.append(
+                        "coalesce(rca.status, 'new') <> 'resolved'"
+                    )
+                else:
+                    where_clauses.append("rca.status = $status")
+                    params["status"] = status
+
+            # Severity (точное совпадение)
             if severity:
                 where_clauses.append("rca.severity = $severity")
                 params["severity"] = severity
+
+            # Tenant / namespace
             if tenant:
                 where_clauses.append(
                     "(rca.tenant = $tenant OR rca.namespace = $tenant)"
@@ -1410,16 +1420,14 @@ async def get_incidents(
             """
 
             result = session.run(query, params)
-
             incidents: List[Dict[str, Any]] = []
 
             for record in result:
                 rca = record["rca"]
                 cause = record["cause"]
-                affected_services = record["affected_services"]  # <‑ ИМЯ С АЛИАСА
+                affected_services = record["affected_services"]
                 root_causes = record["root_causes"]
 
-                # безопасное время
                 ts = rca.get("timestamp")
                 if hasattr(ts, "isoformat"):
                     ts_str = ts.isoformat()
@@ -1427,8 +1435,6 @@ async def get_incidents(
                     ts_str = str(ts)
 
                 incident_id = rca.get("id")
-
-                # статус AIOps‑агента из ClickHouse
                 agent_status = await get_agent_status_for_incident(incident_id)
 
                 incident: Dict[str, Any] = {
@@ -1455,8 +1461,7 @@ async def get_incidents(
                     "agent_status": agent_status,
                 }
 
-                # НАЗАД‑СОВМЕСТИМОСТЬ С ФРОНТОМ:
-                # старый код ожидал keys affectedservices/rootcauses без подчёркиваний
+                # Назад‑совместимость с фронтом
                 incident["affectedservices"] = incident["affected_services"]
                 incident["rootcauses"] = incident["root_causes"]
 
