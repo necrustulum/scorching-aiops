@@ -2687,41 +2687,38 @@ async def get_severity_distribution(
 
 # --- Evaluation / Scenario runs ---
 
-
 @app.get("/api/evaluation/runs", response_model=List[EvaluationRun])
 def get_evaluation_runs(
     limit: int = Query(100, ge=1, le=1000),
     scenario_id: Optional[str] = Query(None),
 ) -> List[EvaluationRun]:
     """
-    Возвращает последние запуски сценариев из otel.evaluation_runs
-    для вкладки Evaluation/Benchmark.
+    Возвращает последние запуски сценариев из ClickHouse (otel.evaluationruns)
+    для вкладки Evaluation / Scenarios Benchmark.
     """
     filters: List[str] = []
     if scenario_id:
-        # простейший фильтр по exact match
-        filters.append(f"scenario_id = '{scenario_id}'")
+        # фильтр по exact match сценария
+        filters.append(f"scenarioid = '{scenario_id}'")
 
-    where_clause = ""
-    if filters:
-        where_clause = "WHERE " + " AND ".join(filters)
+    where_clause = "WHERE " + " AND ".join(filters) if filters else ""
 
     sql = f"""
         SELECT
-            scenario_id,
+            scenarioid              AS scenario_id,
             iteration,
-            started_at,
-            detected_at,
-            remediated_at,
+            startedat               AS started_at,
+            detectedat              AS detected_at,
+            remediatedat            AS remediated_at,
             success,
             playbook,
             mode,
-            incident_id,
-            mttr_minutes,
-            detection_delay_seconds
-        FROM otel.evaluation_runs
+            incidentid              AS incident_id,
+            mttrminutes             AS mttr_minutes,
+            detectiondelayseconds   AS detection_delay_seconds
+        FROM otel.evaluationruns
         {where_clause}
-        ORDER BY started_at DESC
+        ORDER BY startedat DESC
         LIMIT {limit}
     """
 
@@ -2729,8 +2726,8 @@ def get_evaluation_runs(
     runs: List[EvaluationRun] = []
 
     for row in rows:
+        # ClickHouse UInt8 → bool
         success_raw = row.get("success")
-        # ClickHouse UInt8 -> bool
         if isinstance(success_raw, str):
             success_val = success_raw == "1"
         else:
@@ -2766,15 +2763,16 @@ def get_evaluation_runs(
 @app.get("/api/evaluation/summary", response_model=List[EvaluationSummaryItem])
 def get_evaluation_summary() -> List[EvaluationSummaryItem]:
     """
-    Сводка по сценариям: средний MTTR и доля успешных ремедиаций (0..1).
+    Сводка по сценариям: количество прогонов, средний MTTR и доля успешных ремедиаций (0..1)
+    на основе таблицы otel.evaluationruns в ClickHouse.
     """
     sql = """
         SELECT
-            scenario_id,
-            count() AS runs,
-            avg(mttr_minutes) AS avg_mttr_minutes,
-            avg(success) AS success_rate
-        FROM otel.evaluation_runs
+            scenarioid          AS scenario_id,
+            count()             AS runs,
+            avg(mttrminutes)    AS avg_mttr_minutes,
+            avg(success)        AS success_rate
+        FROM otel.evaluationruns
         GROUP BY scenario_id
         ORDER BY scenario_id
     """
