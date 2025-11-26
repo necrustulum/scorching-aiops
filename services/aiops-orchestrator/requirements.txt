@@ -1,0 +1,5 @@
+# services/aiops-orchestrator/requirements.txt
+fastapi
+uvicorn[standard]
+httpx
+langgraph

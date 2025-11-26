@@ -1,0 +1,61 @@
+# services/aiops-orchestrator/k8s/deployment.yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-aiops-orchestrator
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aiops-orchestrator
+  namespace: platform-aiops-orchestrator
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: aiops-orchestrator
+  template:
+    metadata:
+      labels:
+        app: aiops-orchestrator
+    spec:
+      containers:
+        - name: aiops-orchestrator
+          image: ghcr.io/your-org/aiops-orchestrator:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: AIOPS_BACKEND_URL
+              value: "http://webui-backend.platform-webui.svc:8000"
+            - name: K8SGPT_URL
+              value: "http://k8sgpt.kube-system.svc:8080"
+            - name: LLM_MODEL_NAME
+              value: "Qwen/Qwen2.5-Coder-3B-Instruct"
+            - name: HEADLESS_ENABLED
+              value: "true"
+            - name: HEADLESS_POLL_INTERVAL
+              value: "60"
+          ports:
+            - name: http
+              containerPort: 8001
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aiops-orchestrator
+  namespace: platform-aiops-orchestrator
+spec:
+  selector:
+    app: aiops-orchestrator
+  ports:
+    - name: http
+      port: 8001
+      targetPort: 8001
+      protocol: TCP
+  type: ClusterIP
