@@ -125,6 +125,7 @@ async def analyze_with_k8sgpt(state: IncidentState) -> IncidentState:
 
 
 # 3. Plan: просим DevInfra (твой агент) сгенерировать безопасный план remediation
+# 3. Plan: просим DevInfra (твой агент) сгенерировать безопасный план remediation
 async def plan_devinfra(state: IncidentState) -> IncidentState:
     if state.get("status") == "failed":
         return state
@@ -149,10 +150,11 @@ async def plan_devinfra(state: IncidentState) -> IncidentState:
             new_state["status"] = "planned"
             return append_audit(new_state, "plan", "ok", "DevInfra plan generated via LangChain")
         except Exception as e:
-            new_state = dict(state)
-            new_state["status"] = "failed"
+            # не валим весь граф, а логируем и откатываемся на старый REST-вызов
+            new_state = append_audit(dict(state), "plan", "error", f"LangChain plan failed: {e}")
             new_state["error"] = f"plan_devinfra_chain: {e}"
-            return append_audit(new_state, "plan", "error", str(e))
+            # ниже попробуем REST-фоллбек
+            state = new_state
 
     # 2) Fallback — старый REST-вызов DevInfra (как было раньше)
     body = {
@@ -206,6 +208,10 @@ async def apply_devinfra(state: IncidentState, dryrun_only: bool = False) -> Inc
         new_state["status"] = "failed"
         new_state["error"] = f"apply_devinfra: {e}"
         return append_audit(new_state, "apply", "error", str(e))
+
+
+async def apply_node(state: IncidentState, dryrun_only: bool) -> IncidentState:
+    return await apply_devinfra(state, dryrun_only=dryrun_only)
 
 
 # 5. Verify: проверяем статус инцидента в Neo4j через backend
@@ -264,7 +270,7 @@ def build_incident_graph(dryrun_only: bool = True):
     graph.add_node("observe", observe_incident)
     graph.add_node("analyze", analyze_with_k8sgpt)
     graph.add_node("plan", plan_devinfra)
-    graph.add_node("apply", lambda s: apply_devinfra(s, dryrun_only=dryrun_only))
+    graph.add_node("apply", lambda s: apply_node(s, dryrun_only=dryrun_only))
     graph.add_node("verify", verify_incident)
     graph.add_node("end_ok", noop)
     graph.add_node("end_fail", noop)

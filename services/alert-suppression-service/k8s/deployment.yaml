@@ -1,0 +1,47 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-alert-suppression
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alert-suppression
+  namespace: platform-alert-suppression
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: alert-suppression
+  template:
+    metadata:
+      labels:
+        app: alert-suppression
+    spec:
+      containers:
+        - name: alert-suppression
+          image: ghcr.io/your-org/alert-suppression-service:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: CLICKHOUSE_HOST
+              value: "clickhouse.platform-clickhouse.svc.cluster.local"
+            - name: CLICKHOUSE_PORT
+              value: "9000"
+            - name: CLICKHOUSE_DB
+              value: "otel"
+          ports:
+            - containerPort: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: alert-suppression
+  namespace: platform-alert-suppression
+spec:
+  selector:
+    app: alert-suppression
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+  type: ClusterIP

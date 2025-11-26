@@ -1,0 +1,68 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-model-maintenance
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: model-maintenance
+  namespace: platform-model-maintenance
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: model-maintenance
+  template:
+    metadata:
+      labels:
+        app: model-maintenance
+    spec:
+      containers:
+        - name: model-maintenance
+          image: ghcr.io/your-org/model-maintenance-service:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: CLICKHOUSE_HOST
+              value: "clickhouse.platform-clickhouse.svc.cluster.local"
+            - name: CLICKHOUSE_PORT
+              value: "9000"
+            - name: CLICKHOUSE_DB
+              value: "otel"
+          ports:
+            - containerPort: 8081
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: model-maintenance
+  namespace: platform-model-maintenance
+spec:
+  selector:
+    app: model-maintenance
+  ports:
+    - name: http
+      port: 8081
+      targetPort: 8081
+  type: ClusterIP
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: model-drift-scan
+  namespace: platform-model-maintenance
+spec:
+  schedule: "0 */6 * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+            - name: drift-scanner
+              image: curlimages/curl:latest
+              command:
+                - sh
+                - -c
+                - |
+                  curl -sS http://model-maintenance.platform-model-maintenance.svc.cluster.local:8081/api/maintenance/scan
+          restartPolicy: OnFailure

@@ -14,6 +14,10 @@ spec:
       labels:
         app: clickhouse
     spec:
+      securityContext:
+        fsGroup: 101
+        runAsUser: 101
+        runAsGroup: 101
       containers:
         - name: clickhouse
           image: clickhouse/clickhouse-server:25.10
@@ -38,8 +42,14 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /var/lib/clickhouse
+            # config.xml как фрагмент конфигурации
             - name: config
-              mountPath: /etc/clickhouse-server/config.d
+              mountPath: /etc/clickhouse-server/config.d/config.xml
+              subPath: config.xml
+            # init.sql как скрипт инициализации (будет выполнен при первом старте)
+            - name: config
+              mountPath: /docker-entrypoint-initdb.d/init.sql
+              subPath: init.sql
           resources:
             requests:
               cpu: "200m"
@@ -102,8 +112,10 @@ data:
       <listen_host>0.0.0.0</listen_host>
     </yandex>
   init.sql: |
+    -- База под наблюдаемость/AIOps
     CREATE DATABASE IF NOT EXISTS otel;
 
+    -- Метрики (как у тебя было)
     CREATE TABLE IF NOT EXISTS otel.metrics (
       timestamp    DateTime64(9),
       service_name LowCardinality(String),
@@ -115,6 +127,7 @@ data:
     PARTITION BY toYYYYMM(timestamp)
     ORDER BY (service_name, metric_name, timestamp);
 
+    -- Инциденты (как у тебя было; можно потом расширить под новую схему)
     CREATE TABLE IF NOT EXISTS otel.incidents (
       id          String,
       type        String,
@@ -127,3 +140,25 @@ data:
     )
     ENGINE = MergeTree()
     ORDER BY (timestamp, id);
+
+    -- История алертов для alert-suppression-service
+    CREATE TABLE IF NOT EXISTS otel.alerts_history (
+      alert_id    String,
+      alert_name  String,
+      severity    String,
+      timestamp   DateTime,
+      labels      Map(String, String)
+    )
+    ENGINE = MergeTree()
+    PARTITION BY toYYYYMM(timestamp)
+    ORDER BY (alert_name, timestamp);
+
+    -- Пороги моделей для model-maintenance-service
+    CREATE TABLE IF NOT EXISTS otel.model_thresholds (
+      metric_name String,
+      threshold   Float64,
+      percentile  Float64,
+      updated_at  DateTime
+    )
+    ENGINE = ReplacingMergeTree(updated_at)
+    ORDER BY (metric_name);

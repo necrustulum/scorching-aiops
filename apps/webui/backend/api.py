@@ -922,6 +922,93 @@ async def process_approval(incident_id: str, body: ApprovalDecision):
         "incident_id": incident_id,
     }
 
+# ==== CloudEvents-compatible Incident Export ====
+from pydantic import BaseModel as PydanticBase, Field
+from typing import Optional, Dict, Any
+
+class CloudEvent(PydanticBase):
+    specversion: str = Field(default="1.0")
+    type: str
+    source: str
+    id: str
+    time: Optional[str] = None
+    datacontenttype: Optional[str] = "application/json"
+    data: Optional[Dict[str, Any]] = None
+
+
+@app.get("/api/incidents/export/cloudevents")
+def export_incidents_cloudevents(limit: int = 100):
+    """
+    Экспортирует последние инциденты в формате CloudEvents v1.0.
+    Можно использовать в бенчмарках/других платформах.
+    """
+    query = f"""
+        SELECT incident_id, title, severity, status, started_at, resolved_at,
+               affected_services, root_cause
+        FROM otel.incidents
+        ORDER BY started_at DESC
+        LIMIT {limit}
+    """
+    try:
+        rows = clickhouse.execute(query)
+        events = []
+        for (
+            incident_id,
+            title,
+            severity,
+            status,
+            started_at,
+            resolved_at,
+            affected_services,
+            root_cause,
+        ) in rows:
+            data = {
+                "incident_id": incident_id,
+                "title": title,
+                "severity": severity,
+                "status": status,
+                "started_at": started_at.isoformat() if started_at else None,
+                "resolved_at": resolved_at.isoformat() if resolved_at else None,
+                "affected_services": affected_services,
+                "root_cause": root_cause,
+            }
+            ce = CloudEvent(
+                type="dev.aiops.incident",
+                source="https://aiops.local/incidents",
+                id=incident_id,
+                time=data["started_at"],
+                data=data,
+            )
+            events.append(ce.model_dump(exclude_none=True))
+        return {"specversion": "1.0", "count": len(events), "events": events}
+    except Exception as e:
+        logger.error("CloudEvents export error: %s", e)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/incidents/schema")
+def get_incident_schema():
+    """
+    Возвращает JSON Schema для инцидентов (для валидации и обмена данными).
+    """
+    schema = {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "title": "AIOps Incident",
+        "type": "object",
+        "properties": {
+            "incident_id": {"type": "string"},
+            "title": {"type": "string"},
+            "severity": {"type": "string", "enum": ["critical", "high", "medium", "low"]},
+            "status": {"type": "string", "enum": ["open", "investigating", "resolved", "closed"]},
+            "started_at": {"type": "string", "format": "date-time"},
+            "resolved_at": {"type": ["string", "null"], "format": "date-time"},
+            "affected_services": {"type": "array", "items": {"type": "string"}},
+            "root_cause": {"type": ["string", "null"]},
+        },
+        "required": ["incident_id", "title", "severity", "status", "started_at"],
+    }
+    return schema
+
 
 if __name__ == "__main__":
     import uvicorn

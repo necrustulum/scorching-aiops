@@ -1,17 +1,20 @@
 # Contributing to Refact AIOps Platform
 
-Thank you for your interest in contributing to Refact AIOps Platform!
+Thank you for your interest in contributing to Refact AIOps Platform.
 
-This project is an experimental AIOps stack built on top of Refact Agent, eBPF, OpenTelemetry, Neo4j, and GitOps. We welcome contributions in the form of bug reports, feature suggestions, code improvements, documentation updates, and infrastructure enhancements.
+This project is a research‑grade AIOps stack built on top of Refact Agent, eBPF, OpenTelemetry, Neo4j, ClickHouse and GitOps. We welcome contributions in the form of bug reports, feature suggestions, code improvements, documentation updates, and infrastructure enhancements. 
+
+---
 
 ## Quick Start for Contributors
 
-**Prerequisites:**
-- Linux or WSL2 environment
-- Docker, kind, kubectl, helm
+**Prerequisites**
+
+- Linux or WSL2 environment  
+- Docker, kind, kubectl, helm  
 - Go 1.23.x, Python 3.11, Node.js LTS
 
-**Setting up development environment:**
+**Setting up development environment**
 
 ```
 git clone <your-gitverse-or-gitflic-repo-url> refact-agent
@@ -20,79 +23,81 @@ chmod +x install.sh
 ./install.sh
 ```
 
-This will deploy the full AIOps stack locally on kind, including Kafka (Strimzi), Neo4j, ClickHouse, Grafana, and all AIOps services.
+This will deploy the full AIOps stack locally on kind, including Kafka (Strimzi), Neo4j, ClickHouse, Grafana, Refact Agent and all AIOps services. 
 
-**Making changes:**
+**Making changes**
 
-1. Create a feature branch: `git checkout -b feature/your-feature-name`
-2. Make your changes (code, tests, docs)
-3. Test locally with `./install.sh` or service-specific tests
-4. Commit with clear messages: `feat: add X` or `fix: resolve Y`
-5. Push and create a Merge Request on Gitverse/Gitflic
+1. Create a feature branch:  
+   `git checkout -b feature/your-feature-name`  
+2. Make your changes (code, tests, docs).  
+3. Test locally with `./install.sh` or service‑specific tests.  
+4. Commit with clear messages, for example: `feat: add X` or `fix: resolve Y`.  
+5. Push and create a Merge Request / Pull Request on Gitverse/Gitflic (or GitHub mirror).
 
-**Where to contribute:**
+**Where to contribute**
 
-- **Go services:** `services/aiops-correlator`, `services/remediation-controller`
-- **Python services:** `services/ml-anomaly-detector`, `services/mcp-aiops-server`, `apps/webui/backend`
-- **Frontend:** `apps/webui/frontend` (Next.js)
-- **Infrastructure:** Kubernetes manifests, Argo CD configs, install script
-- **Documentation:** README, guides, examples (EN/RU)
+- Go services:  
+  - `services/aiops-correlator`  
+  - `services/remediation-controller`  
+- Python services:  
+  - `services/aiops-orchestrator`  
+  - `services/alert-suppression-service`  
+  - `services/model-maintenance-service`  
+  - `services/ebpf-metrics-bridge` (if present in your tree)  
+  - `services/ml-anomaly-detector` (optional ML detectors)  
+  - `apps/webui/backend`  
+  - `mcp/server`  
+- Frontend: `apps/webui/frontend` (Next.js)  
+- Infrastructure: Kubernetes manifests under `apps/`, `platform/`, `k8s/`, install scripts under `hack/` and root `install.sh` / `install.ps1`.  
+- Documentation: `README.md`, `README-platform.md`, `docs/` site, examples (EN/RU). 
 
-**Need help?** Open an issue on Gitverse/Gitflic with your question or proposal.
+If you are unsure where a change should go, open an issue and describe your idea.
 
 ---
 
-## Detailed Guidelines (Russian / Подробное руководство на русском)
-
-Спасибо за интерес к развитию Refact AIOps Platform!
-
-Проект задуман как учебная и исследовательская платформа для AIOps, поэтому любые улучшения — от багфиксов до экспериментов с ML и RCA — очень ценны.
-
----
-
-### Область проекта
+## Project Scope (Russian / Область проекта)
 
 В этом репозитории живут:
 
-- **Go‑сервисы:** `aiops-correlator` (корреляция eBPF/OTel → Neo4j RCA), `remediation-controller` (автоматическая ремедиация через Argo Rollouts и playbooks)
-- **Python‑сервисы:** `ml-anomaly-detector` (FastAPI + Isolation Forest), `mcp-aiops-server` (MCP‑интеграция с Refact Agent), Web UI backend (FastAPI)
-- **Next.js фронтенд:** Web UI для инцидентов, RCA‑графов и метрик
-- **Kubernetes‑манифесты:** Argo CD, Argo Rollouts, HPAs, Strimzi Kafka, observability stack, namespaces
-- **Сборочный скрипт:** `install.sh` для локального развертывания на kind
+- Go‑сервисы: `aiops-correlator` (корреляция eBPF/OTel → Neo4j RCA), `remediation-controller` (авто‑ремедиация через Kubernetes и Argo Rollouts).  
+- Python‑сервисы: `aiops-orchestrator` (LangGraph агент для инцидентов), `alert-suppression-service`, `model-maintenance-service`, возможно `ml-anomaly-detector` и различные мосты/шлюзы.  
+- Web UI: Next.js фронтенд и FastAPI backend для инцидентов, RCA, метрик и DevInfra‑действий.  
+- Kubernetes‑манифесты: Argo CD, Argo Rollouts, HPAs, Strimzi Kafka, ClickHouse, Neo4j, observability stack, eBPF/Tetragon.  
+- Инфраструктура GitOps: ApplicationSet, RBAC, сетевые политики, платформенные секреты и конфигурации. 
 
-Вклады могут касаться любой части стека: кода, инфраструктуры, документации, примеров и CI/CD.
-
----
-
-### Как можно помочь
-
-**Типы вкладов:**
-
-- 🐛 **Сообщать об ошибках** через issues в Gitverse/Gitflic
-- 💡 **Предлагать улучшения:** новые фичи, оптимизации, идеи по архитектуре
-- 🧠 **Улучшать RCA и ML:** новые правила корреляции, эвристики, пороговые схемы, causal‑графы в Neo4j
-- 🛠️ **Добавлять remediation playbooks:** новые сценарии автоматического реагирования, интеграции с внешними системами (ITSM, ChatOps)
-- 🎨 **Расширять Web UI:** новые экраны, метрики, улучшение UX/UI
-- 📖 **Улучшать документацию:** README, примеры, диаграммы, переводы EN/RU
-- ⚙️ **Совершенствовать инфраструктуру:** GitOps‑манифесты, CI/CD, оптимизация Kafka/Neo4j
-
-**Перед крупными изменениями** лучше кратко обсудить идею в issue, чтобы подтвердить направление и избежать дублирования работы.
+Любые улучшения кода, инфраструктуры, документации и примеров приветствуются.
 
 ---
 
-### Среда разработки
+## How You Can Help
 
-**Рекомендуемая конфигурация:**
+Types of contributions:
 
-- **ОС:** Linux или WSL2
-- **Контейнеризация:** Docker Engine или Docker Desktop (доступ к Docker daemon из shell)
-- **Kubernetes:** kind, kubectl, helm (устанавливаются автоматически через `install.sh`)
-- **Языки:** Go 1.23.x, Python 3.11+, Node.js LTS
-- **Редактор:** любой с поддержкой Go, Python, TypeScript (VS Code, GoLand, PyCharm)
+- Report bugs via issues (describe environment, steps, expected vs actual behavior).  
+- Propose improvements: new AIOps features, optimizations, architectural changes.  
+- Improve RCA/ML logic: new correlation rules, heuristics, thresholding schemes, causal graph patterns in Neo4j.  
+- Add remediation playbooks: new SOP flows, ITSM / ChatOps integrations (GitLab Issues, Slack, etc.).  
+- Extend Web UI: new views, metrics, UX improvements, incident evaluation dashboards.  
+- Improve documentation: README, walkthroughs, diagrams, translations EN/RU.  
+- Enhance infrastructure: Helm/Argo manifests, CI/CD workflows, performance tuning for Kafka, ClickHouse, Neo4j. 
 
-**Локальное развертывание (kind):**
+Before starting a large change, open an issue to agree on direction and avoid duplicated work.
 
-Для разработки удобно поднимать полный стек локально:
+---
+
+## Development Environment
+
+**Recommended setup**
+
+- OS: Linux or WSL2  
+- Containers: Docker Engine or Docker Desktop with CLI access  
+- Kubernetes: kind, kubectl, helm (installed automatically via `install.sh` if missing)  
+- Languages: Go 1.23.x, Python 3.11+, Node.js LTS  
+- Editor: any with Go/Python/TS support (VS Code, GoLand, PyCharm, etc.)
+
+**Local deployment on kind**
+
+For realistic development, run the full stack locally:
 
 ```
 git clone <your-gitverse-or-gitflic-repo-url> refact-agent
@@ -101,55 +106,51 @@ chmod +x install.sh
 ./install.sh
 ```
 
-Скрипт:
-- создаст kind‑кластер `aiops-platform`
-- установит metrics-server, Strimzi Kafka Operator, Kafka (KRaft mode), KafkaNodePool
-- развернёт Neo4j, ClickHouse, Prometheus, Grafana
-- соберёт и загрузит Docker‑образы всех сервисов
-- применит Argo CD ApplicationSet для bootstrap платформы
-- создаст HPA для всех компонентов
+The script will:
 
-После завершения (10–15 минут):
+- create a kind cluster `aiops-platform`;  
+- install metrics‑server, Strimzi Kafka Operator and Kafka (KRaft mode);  
+- deploy Neo4j, ClickHouse, Prometheus, Grafana;  
+- build and load Docker images for all services;  
+- apply Argo CD ApplicationSet and bootstrap the platform;  
+- create HPAs and apply RBAC / NetworkPolicies. 
+
+After 10–15 minutes:
 
 ```
-# Проверить состояние
 kubectl get pods -A
 kubectl get hpa -A
 kubectl -n kafka get kafka
-
-# Port-forward для доступа к UI
-kubectl port-forward -n argocd svc/argocd-server 8080:443
-kubectl port-forward -n platform-webui svc/webui-frontend 3000:3000
-kubectl port-forward -n platform-observability svc/grafana 3001:80
 ```
+
+Use `kubectl port-forward` to access Argo CD, Web UI and Grafana (see README).
 
 ---
 
-### Работа над сервисами
+## Working on Services
 
-#### Go‑сервисы (correlator, remediation-controller)
+### Go services (correlator, remediation-controller)
 
-**Расположение:**
-- `services/aiops-correlator/` — корреляция eBPF/OTel, Kafka consumers, Neo4j RCA, ML‑интеграция
-- `services/remediation-controller/` — автоматическая ремедиация, Argo Rollouts, GitLab Issues ITSM
+Location:
 
-**Локальная разработка:**
+- `services/aiops-correlator`  
+- `services/remediation-controller`
+
+Basic workflow:
 
 ```
-# Correlator
 cd services/aiops-correlator
 go mod download
 go test ./...
 go build -o aiops-correlator main.go
 
-# Remediation Controller
 cd ../remediation-controller
 go mod download
 go test ./...
 go build -o remediation-controller main.go
 ```
 
-**Сборка Docker‑образа:**
+Build and load Docker image:
 
 ```
 cd services/aiops-correlator
@@ -158,61 +159,65 @@ kind load docker-image ghcr.io/your-org/aiops-correlator:latest --name aiops-pla
 kubectl rollout restart deployment -n platform-aiops-correlator aiops-correlator
 ```
 
-**Best practices:**
-- Покрывай новые функции юнит‑тестами
-- Избегай ломающих изменений в HTTP‑эндпоинтах без обновления Web UI и MCP
-- Используй structured logging (zerolog, logrus)
-- Следуй Go code style: `gofmt`, `golangci-lint`
+Best practices:
 
----
+- Add unit tests for new logic.  
+- Avoid breaking HTTP/JSON contracts without updating Web UI and MCP tools.  
+- Use structured logging and clear error messages.  
+- Run `gofmt` and static analysis before committing.
 
-#### Python‑сервисы (ML, MCP, backend)
+### Python services (orchestrator, suppression, maintenance, backend, MCP)
 
-**Расположение:**
-- `services/ml-anomaly-detector/` — FastAPI + scikit-learn Isolation Forest
-- `services/mcp-aiops-server/` — MCP сервер для Refact Agent
-- `apps/webui/backend/` — FastAPI backend для Web UI
+Location:
 
-**Локальная разработка:**
+- `services/aiops-orchestrator`  
+- `services/alert-suppression-service`  
+- `services/model-maintenance-service`  
+- `services/ml-anomaly-detector` (if used)  
+- `apps/webui/backend`  
+- `mcp/server`  
+
+Example workflow:
 
 ```
-# ML Anomaly Detector
-cd services/ml-anomaly-detector
+cd services/aiops-orchestrator
 python -m venv venv
-source venv/bin/activate  # или venv\Scripts\activate на Windows
+source venv/bin/activate
 pip install -r requirements.txt
-python main.py  # тестирование локально
-
-# Сборка образа
-docker build -t ghcr.io/your-org/ml-anomaly-detector:latest .
-kind load docker-image ghcr.io/your-org/ml-anomaly-detector:latest --name aiops-platform
-kubectl rollout restart deployment -n platform-ml ml-anomaly-detector
+pytest  # if tests are present
+python main.py  # or uvicorn server:app --reload for local runs
 ```
 
-**Best practices:**
-- Фиксируй зависимости в `requirements.txt` с точными версиями
-- Используй виртуальные окружения (venv, poetry)
-- Добавляй type hints (mypy)
-- Форматирование: `black`, `isort`
-- Тесты: `pytest`
+Build image and roll out:
 
----
+```
+docker build -t ghcr.io/your-org/aiops-orchestrator:latest .
+kind load docker-image ghcr.io/your-org/aiops-orchestrator:latest --name aiops-platform
+kubectl rollout restart deployment -n platform-aiops-orchestrator aiops-orchestrator
+```
 
-#### Frontend (Next.js)
+Best practices:
 
-**Расположение:** `apps/webui/frontend/`
+- Pin versions in `requirements.txt`.  
+- Use type hints and `mypy` where possible.  
+- Format code with `black` and `isort`.  
+- Add tests with `pytest` for non‑trivial logic.
 
-**Локальная разработка:**
+### Frontend (Next.js)
+
+Location: `apps/webui/frontend`
+
+Development:
 
 ```
 cd apps/webui/frontend
 npm ci
-npm run dev  # запустит dev-сервер на http://localhost:3000
+npm run dev  # dev server on http://localhost:3000
 ```
 
-Backend API должен быть доступен на порту 8000 (или настроен через переменные окружения в `.env.local`).
+Ensure backend API is reachable (e.g. `http://localhost:8000` via port‑forward or `.env.local` configuration).
 
-**Сборка production‑образа:**
+Build image:
 
 ```
 npm run build
@@ -221,248 +226,159 @@ kind load docker-image ghcr.io/your-org/aiops-webui:latest --name aiops-platform
 kubectl rollout restart deployment -n platform-webui webui-frontend
 ```
 
-**Best practices:**
-- Фавикон и бренд‑ресурсы в `public/favicon.ico` — следи за консистентностью
-- Используй TypeScript для type safety
-- Линтинг: `npm run lint`
-- Тесты: `npm test` (если настроены Jest/React Testing Library)
-- Следуй UI/UX паттернам из существующих компонентов
+Best practices:
+
+- Use TypeScript and strict typing.  
+- Run `npm run lint` before committing.  
+- Keep UI consistent with existing glass‑style components.  
+- Avoid hard‑coding backend URLs; use environment variables.
 
 ---
 
-### Git‑процесс
+## Git Workflow
 
-**Основная ветка:** `main` (или `master`, в зависимости от настройки Gitverse/Gitflic)
+- Main branch: `main` (or `master`, depending on hosting).  
+- Use feature branches for changes: `feature/...` or `fix/...`.
 
-**Workflow:**
+Typical flow:
 
-1. **Форкни или создай feature‑ветку:**
-   ```
-   git checkout -b feature/kafka-integration
-   # или
-   git checkout -b fix/correlator-memory-leak
-   ```
+1. Create a feature branch  
+   `git checkout -b feature/add-alert-suppression`  
+2. Implement changes + tests + docs.  
+3. Run tests (Go, Python, frontend) and, if relevant, a local `./install.sh`.  
+4. Push and open MR/PR with a clear description.  
 
-2. **Делай небольшие, осмысленные коммиты:**
-   - ✅ `feat: add Kafka consumer for eBPF events`
-   - ✅ `fix: resolve Neo4j connection timeout in correlator`
-   - ✅ `docs: update README with Strimzi setup`
-   - ❌ `update stuff` (слишком общее)
-   - ❌ `wip` (незаконченная работа в коммите)
+Good commit messages:
 
-3. **Тестирование перед пушем:**
-   ```
-   # Go
-   go test ./...
-   
-   # Python
-   pytest
-   
-   # Frontend
-   npm run lint
-   npm test
-   
-   # Полная установка
-   ./install.sh
-   ```
-
-4. **Пуш и создание MR/PR:**
-   ```
-   git push origin feature/kafka-integration
-   ```
-   Создай Merge Request на Gitverse/Gitflic с описанием:
-   - Что изменилось
-   - Зачем (issue, use case)
-   - Как тестировать
-
-5. **Code Review:** Дождись ревью, ответь на комментарии, внеси правки при необходимости
+- `feat: add Kafka consumer for eBPF events`  
+- `fix: handle Neo4j connection timeout in correlator`  
+- `docs: update README with ClickHouse schema`
 
 ---
 
-### Pull Requests / Merge Requests
+## Pull Requests / Merge Requests
 
-**Структура хорошего MR:**
+A good MR includes:
 
-- **Заголовок:** краткое описание (например, `feat: add ML anomaly detector with Isolation Forest`)
-- **Описание:**
-  - Мотивация (зачем это нужно)
-  - Список изменений
-  - Влияние на установку / breaking changes
-  - Ссылки на связанные issues
-- **Тесты:** добавлены или обновлены (если применимо)
-- **Документация:** обновлена (README, комментарии в коде)
+- Clear title (`feat: add LangGraph orchestrator for incidents`).  
+- Description: motivation, list of changes, impact on installation, references to issues.  
+- Tests: added/updated where appropriate.  
+- Documentation: updated for new behavior.
 
-**Чек‑лист перед созданием MR:**
+Checklist before opening MR:
 
-- [ ] Код следует стилю проекта (Go fmt, Python black, TypeScript eslint)
-- [ ] Добавлены/обновлены тесты
-- [ ] Документация актуальна
-- [ ] Локальная установка `./install.sh` проходит успешно
-- [ ] Нет хардкоженных секретов и чувствительных данных
-- [ ] Коммиты имеют осмысленные сообщения
+- [ ] Code formatted (Go/Python/TS).  
+- [ ] Tests pass locally.  
+- [ ] README / docs updated if behavior changed.  
+- [ ] No secrets or credentials committed.  
+- [ ] Local `./install.sh` still succeeds (for infra‑wide changes).
 
 ---
 
-### Стиль и лучшие практики
+## Style and Best Practices
 
-**Go:**
-- Следуй [Effective Go](https://go.dev/doc/effective_go)
-- Форматирование: `gofmt`, `goimports`
-- Линтинг: `golangci-lint run`
-- Обработка ошибок: всегда проверяй `err != nil`
+- **Go**: follow Effective Go; run `gofmt`; handle errors explicitly.  
+- **Python**: PEP 8, type hints, `black`, `isort`, `flake8`/`mypy`.  
+- **TypeScript/JS**: ESLint, Prettier, async/await style.  
+- **Kubernetes manifests**: validate with `kubectl apply --dry-run=client` and `yamllint`; keep secrets in `Secret` resources, not in plain YAML. 
 
-**Python:**
-- PEP 8, type hints
-- Форматирование: `black`, `isort`
-- Линтинг: `flake8`, `mypy`
-- Docstrings: используй Google/NumPy style
+Documentation:
 
-**TypeScript/JavaScript:**
-- ES6+, async/await
-- Форматирование: Prettier
-- Линтинг: ESLint
-- Типизация: строгая проверка TypeScript
-
-**Kubernetes manifests:**
-- YAML lint: `yamllint`
-- Используй `kubectl apply --dry-run=client` для валидации
-- Секреты — через Secret ресурсы, не хардкодь в манифестах
-
-**Документация:**
-- README должен быть актуальным
-- Комментарии в коде — только там, где логика неочевидна
-- Примеры и диаграммы приветствуются
+- Keep README and `README-platform.md` up to date.  
+- Add comments only where logic is non‑obvious.  
+- Diagrams and examples are welcome (place in `docs/`).
 
 ---
 
-### Тестирование
+## Testing
 
-**Unit tests:**
+Unit tests:
 
 ```
 # Go
 cd services/aiops-correlator
-go test -v ./...
+go test ./...
 
 # Python
-cd services/ml-anomaly-detector
+cd services/aiops-orchestrator
 pytest -v
 
-# Frontend (если настроены)
+# Frontend
 cd apps/webui/frontend
 npm test
 ```
 
-**Integration tests:**
-
-Полная установка на kind:
+Integration tests:
 
 ```
 ./install.sh
 
-# Проверка здоровья компонентов
 kubectl get pods -A
 kubectl get hpa -A
-kubectl -n kafka get kafka
 kubectl logs -n platform-aiops-correlator -l app=aiops-correlator --tail=50
 ```
 
-**Manual testing checklist:**
+Manual checklist:
 
-- [ ] Kafka‑кластер Ready, топики созданы
-- [ ] Correlator читает из Kafka, пишет в Neo4j
-- [ ] ML‑детектор возвращает аномалии через `/predict`
-- [ ] Web UI показывает инциденты и метрики
-- [ ] HPA корректно масштабирует реплики при нагрузке
-- [ ] Remediation controller выполняет playbooks
-
----
-
-### Обратная совместимость
-
-Старайся делать изменения обратносовместимыми:
-
-- **HTTP API:** добавление новых полей — ок, удаление/переименование — breaking change
-- **Kafka message format:** новые поля в JSON — ок, изменение структуры — breaking change
-- **Kubernetes manifests:** новые ресурсы — ок, удаление required полей — breaking change
-
-Если breaking change неизбежен:
-1. Обсуди в issue
-2. Обнови документацию с migration guide
-3. Обнови CHANGELOG (если есть)
-4. Обнови версию сервиса/образа
+- Kafka cluster is Ready, topics exist.  
+- Correlator reads from Kafka and writes incidents/RCA to ClickHouse/Neo4j.  
+- Alert suppression and model maintenance endpoints respond.  
+- Web UI shows incidents, RCA graphs and metrics.  
+- Remediation controller executes playbooks as expected. 
 
 ---
 
-### Code of Conduct
+## Backwards Compatibility
 
-Базовые принципы:
-- Уважение к другим участникам
-- Конструктивная критика
-- Отсутствие токсичности, харассмента, дискриминации
+Try to keep changes backwards‑compatible:
 
-Мы следуем духу открытого сотрудничества. Если нужен формальный Code of Conduct, можем добавить [Contributor Covenant](https://www.contributor-covenant.org/).
+- HTTP APIs: adding fields is fine; removing or renaming is breaking.  
+- Kafka messages: adding fields is fine; changing structure is breaking.  
+- Schemas (ClickHouse, Neo4j): if you change them, provide migration guidance.
 
----
+If a breaking change is necessary:
 
-### Вопросы и помощь
-
-**Где задавать вопросы:**
-
-- **Issues на Gitverse/Gitflic:** для багов, feature requests, обсуждений
-- **Draft MR/PR:** для экспериментальных изменений, требующих обсуждения
-- **README:** проверь документацию и примеры сначала
-
-**Полезные ресурсы:**
-
-- [README.md](./README.md) — обзор проекта, quick start
-- [README-platform.md](./README-platform.md) — краткий обзор платформы на русском
-- [Официальная документация Strimzi](https://strimzi.io/docs/)
-- [Argo CD Documentation](https://argo-cd.readthedocs.io/)
-- [Neo4j Graph Database](https://neo4j.com/docs/)
+1. Discuss it in an issue.  
+2. Document migration steps.  
+3. Update version / changelog if applicable.  
 
 ---
 
-## Примеры вкладов
+## Code of Conduct
 
-### Пример 1: Добавление нового ML‑алгоритма
+Basic principles:
 
-1. Форк и feature‑ветка: `feature/add-lstm-anomaly-detector`
-2. Код: `services/ml-anomaly-detector/models/lstm.py`
-3. Тесты: `services/ml-anomaly-detector/tests/test_lstm.py`
-4. Endpoint: обновить `main.py` с новым route `/predict/lstm`
-5. Документация: обновить README с описанием LSTM‑модели
-6. MR с описанием: зачем LSTM, какие метрики улучшились, как тестировать
+- Be respectful and constructive.  
+- No harassment or discrimination.  
+- Focus on technical arguments, not personal attacks.
 
-### Пример 2: Улучшение Web UI
-
-1. Feature‑ветка: `feature/add-rca-graph-zoom`
-2. Код: `apps/webui/frontend/components/RCAGraph.tsx`
-3. Зависимости: `npm install react-zoom-pan-pinch`
-4. Тесты: обновить snapshot tests
-5. Screenshot: добавить в MR пример нового UI
-6. Документация: обновить README‑platform с новой фичей
-
-### Пример 3: Оптимизация Kafka
-
-1. Feature‑ветка: `fix/kafka-consumer-lag`
-2. Изменения:
-   - `services/aiops-correlator/main.go`: batch processing
-   - `platform-aiops-correlator/hpa.yaml`: обновить metrics
-3. Тесты: load testing скрипт для Kafka throughput
-4. Документация: добавить раздел "Performance Tuning" в README
-5. MR: показать до/после метрики (messages/sec, lag)
+If needed, a formal Code of Conduct (for example, Contributor Covenant) can be added later.
 
 ---
 
-## Благодарности
+## Questions and Support
 
-Спасибо всем контрибьюторам, которые помогают развивать Refact AIOps Platform!
+Where to ask:
 
-Каждый вклад — от исправления опечатки до реализации нового ML‑алгоритма — делает проект лучше и помогает сообществу осваивать AIOps на практике.
+- Issues on Gitverse/Gitflic (or GitHub mirror) for bugs, feature requests, questions.  
+- Draft MR/PR for experimental changes that need discussion.  
+- Existing docs: always check `README.md`, `README-platform.md` and `docs/` first. 
 
-**Добро пожаловать в команду! 🚀**
+Useful external resources:
+
+- Strimzi Kafka Operator docs  
+- Argo CD and Argo Rollouts docs  
+- ClickHouse observability schema design and OpenTelemetry integration guides 
 
 ---
 
-**Made with ❤️ by the Refact community**
+## Examples of Contributions
+
+- Add a new ML anomaly detector and integrate it with `aiops-correlator` and ClickHouse.  
+- Extend the Web UI with an RCA graph zoom/inspect tool.  
+- Optimize Kafka consumer throughput and tune HPAs for AIOps services.  
+- Add new SOP playbooks for specific incident patterns (OOMKilled, high latency, error‑rate spikes).
+
+---
+
+Thank you for helping improve Refact AIOps Platform.
