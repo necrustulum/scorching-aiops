@@ -23,6 +23,7 @@ spec:
           ports:
             - containerPort: 8000
           env:
+            # Neo4j
             - name: NEO4J_URI
               value: "bolt://neo4j.platform-neo4j.svc:7687"
             - name: NEO4J_USER
@@ -35,6 +36,23 @@ spec:
                 secretKeyRef:
                   name: neo4j-auth
                   key: password
+
+            # LLM backend: по умолчанию Ollama (OpenAI-совместимый endpoint)
+            - name: LLM_PROVIDER
+              value: "ollama-openai"
+            - name: OLLAMA_OPENAI_BASE_URL
+              value: "http://ollama.platform-ollama.svc.cluster.local:11434/v1"
+            - name: OLLAMA_MODEL_NAME
+              value: "qwen2.5-coder:3b"
+
+            # Если захочешь переключиться на vLLM, достаточно поменять эти три переменные:
+            # - name: LLM_PROVIDER
+            #   value: "vllm"
+            # - name: VLLM_BASE_URL
+            #   value: "http://vllm.platform-vllm.svc:8000/v1"
+            # - name: LLM_MODEL_NAME
+            #   value: "Qwen/Qwen2.5-Coder-3B-Instruct"
+
           readinessProbe:
             httpGet:
               path: /api/health

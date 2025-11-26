@@ -5,12 +5,8 @@ from typing import Any, Dict
 
 import httpx
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_openai import ChatOpenAI
 
-VLLM_BASE_URL = os.getenv("VLLM_BASE_URL", "http://vllm.platform-vllm.svc:8000/v1")
-LLM_MODEL = os.getenv("LLM_MODEL_NAME", "Qwen/Qwen2.5-Coder-3B-Instruct")
-LLM_TEMPERATURE = float(os.getenv("EXPLAIN_LLM_TEMPERATURE", "0.2"))
-LLM_MAX_TOKENS = int(os.getenv("EXPLAIN_LLM_MAX_TOKENS", "768"))
+from .llm_factory import build_chat_llm
 
 AIOPS_ORCH_URL = os.getenv(
     "AIOPS_ORCH_URL",
@@ -21,7 +17,9 @@ AIOPS_ORCH_URL = os.getenv(
 async def _get_docs_snippet(url: str) -> str:
     async with httpx.AsyncClient() as client:
         resp = await client.get(
-            f"{AIOPS_ORCH_URL}/api/aiops/docs", params={"url": url}, timeout=15.0
+            f"{AIOPS_ORCH_URL}/api/aiops/docs",
+            params={"url": url},
+            timeout=15.0,
         )
         resp.raise_for_status()
         data = resp.json()
@@ -53,16 +51,7 @@ def build_explain_chain():
         ]
     )
 
-    # Локальный vLLM через OpenAI‑совместимый API: нужен api_key, даже если он фиктивный.
-    # Это соответствует требованиям клиента OpenAI / langchain-openai. [web:15][web:22][web:25]
-    llm = ChatOpenAI(
-        model=LLM_MODEL,
-        base_url=VLLM_BASE_URL,
-        api_key=os.getenv("OPENAI_API_KEY", "local-vllm-dummy"),
-        temperature=LLM_TEMPERATURE,
-        max_tokens=LLM_MAX_TOKENS,
-    )
-
+    llm = build_chat_llm()
     return prompt | llm
 
 
@@ -78,7 +67,6 @@ async def run_explain_chain(
             if snippet:
                 docs_snippets.append(f"{url}\n{snippet}")
         except Exception:
-            # не роняем цепочку, если один из доков не загрузился
             continue
 
     chain = build_explain_chain()
