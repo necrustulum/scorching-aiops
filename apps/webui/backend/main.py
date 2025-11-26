@@ -677,7 +677,7 @@ async def install_vllm():
                                 "--model",
                                 os.getenv(
                                     "VLLM_DEFAULT_MODEL",
-                                    "meta-llama/Meta-Llama-3-8B-Instruct",
+                                    "Qwen/Qwen2.5-3B-Instruct",
                                 ),
                                 "--download-dir",
                                 "/models",
@@ -696,12 +696,12 @@ async def install_vllm():
                             resources=k8s_client.V1ResourceRequirements(
                                 requests={
                                     "cpu": "1",
-                                    "memory": "16Gi",
+                                    "memory": "8Gi",
                                     # "nvidia.com/gpu": "1",
                                 },
                                 limits={
-                                    "cpu": "4",
-                                    "memory": "32Gi",
+                                    "cpu": "2",
+                                    "memory": "12Gi",
                                     # "nvidia.com/gpu": "1",
                                 },
                             ),
