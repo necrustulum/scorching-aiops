@@ -14,7 +14,7 @@ import {
   Zap,
   Play,
 } from 'lucide-react';
-import RCAGraph from '../../components/RCAGraph';
+import RCAGraph from "../../../components/RCAGraph";
 
 interface IncidentDetails {
   id: string;
