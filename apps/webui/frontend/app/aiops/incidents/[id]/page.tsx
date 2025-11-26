@@ -14,7 +14,7 @@ import {
   Zap,
   Play,
 } from 'lucide-react';
-import RCAGraph from "../../../components/RCAGraph";
+import RCAGraph from '../../../components/RCAGraph';
 
 interface IncidentDetails {
   id: string;
@@ -150,7 +150,7 @@ export default function IncidentDetailPage() {
     };
 
     loadDevinfraModels().catch(console.error);
-  }, []);
+  }, [devinfraModel]);
 
   // Загрузка Agent Timeline
   const loadAgentAudit = useCallback(async () => {
@@ -360,7 +360,8 @@ export default function IncidentDetailPage() {
               <div className="flex items-center gap-4 mt-4">
                 <span
                   className={`px-4 py-2 rounded-full text-sm font-bold border ${
-                    severityColors[incident.severity] || severityColors.low
+                    severityColors[incident.severity as keyof typeof severityColors] ||
+                    severityColors.low
                   }`}
                 >
                   {incident.severity.toUpperCase()}
@@ -448,23 +449,72 @@ export default function IncidentDetailPage() {
             </div>
 
             {/* AI Analysis */}
-            <div className="glass-strong p-8 rounded-3xl">
-              <div className="flex items-center text-white mb-6">
-                <Bot className="mr-3 text-blue-400" size={28} />
-                <h2 className="text-2xl font-semibold">AI-Generated Explanation</h2>
+            <div className="glass-strong rounded-3xl" style={{ padding: '2.5rem' }}>
+              <div
+                className="flex items-center gap-3"
+                style={{ marginBottom: '2rem' }}
+              >
+                <div
+                  className="rounded-3xl bg-gradient-to-br from-cyan-400 via-blue-500 to-indigo-600 flex items-center justify-center shadow-xl shadow-blue-500/40"
+                  style={{ height: '56px', width: '56px' }}
+                >
+                  <Bot className="text-white" size={28} strokeWidth={1.5} />
+                </div>
+                <div>
+                  <h2 className="text-2xl font-bold text-white">AI-Generated Explanation</h2>
+                  <p className="text-white/60 text-sm">LLM-powered root cause summary</p>
+                </div>
               </div>
-              {explanation ? (
-                <>
-                  <p className="text-white/90 whitespace-pre-wrap leading-relaxed">
-                    {explanation.explanation}
-                  </p>
-                  <p className="text-white/50 text-xs mt-4">
-                    Powered by {explanation.model}
-                  </p>
 
-                  {/* Docs consulted */}
+              {!explanation ? (
+                <div
+                  className="text-center"
+                  style={{ paddingTop: '4rem', paddingBottom: '4rem' }}
+                >
+                  <Bot
+                    className="w-20 h-20 text-indigo-400/70 mx-auto"
+                    strokeWidth={1.5}
+                    style={{ marginBottom: '2rem' }}
+                  />
+                  <p
+                    className="text-white text-2xl font-semibold"
+                    style={{ marginBottom: '0.75rem' }}
+                  >
+                    No AI explanation available
+                  </p>
+                  <p className="text-white/55 text-sm">
+                    Explanation will appear once RCA graph and diagnostics are available
+                    for this incident.
+                  </p>
+                </div>
+              ) : (
+                <div
+                  className="glass-dark rounded-3xl border-2 border-indigo-500/30"
+                  style={{ padding: '2rem' }}
+                >
+                  <div className="flex items-start gap-4">
+                    <div className="bg-gradient-to-br from-indigo-500 to-purple-600 p-3 rounded-2xl shrink-0">
+                      <Bot size={24} className="text-white" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <p className="text-white/90 whitespace-pre-wrap leading-relaxed">
+                        {explanation.explanation}
+                      </p>
+                      <div className="mt-4 pt-4 border-t border-white/10 flex items-center justify-between">
+                        <span className="text-white/40 text-xs font-mono">
+                          Model: {explanation.model}
+                        </span>
+                        {explanation.docs_urls && explanation.docs_urls.length > 0 && (
+                          <span className="text-white/40 text-[11px]">
+                            Docs: {explanation.docs_urls.length}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
                   {explanation.docs_urls && explanation.docs_urls.length > 0 && (
-                    <div className="mt-4">
+                    <div className="mt-3 border-t border-white/10 pt-3">
                       <p className="text-white/60 text-xs mb-1">Docs consulted</p>
                       <ul className="list-disc list-inside text-xs text-blue-200 space-y-1">
                         {explanation.docs_urls.map((u) => (
@@ -482,11 +532,7 @@ export default function IncidentDetailPage() {
                       </ul>
                     </div>
                   )}
-                </>
-              ) : (
-                <p className="text-white/60">
-                  No AI explanation available for this incident.
-                </p>
+                </div>
               )}
             </div>
           </div>
@@ -494,28 +540,52 @@ export default function IncidentDetailPage() {
           {/* Sidebar */}
           <div className="space-y-6">
             {/* RCA Graph */}
-            <div className="glass-card p-6 rounded-3xl">
-              <div className="flex items-center text-white mb-4">
-                <Share2 className="mr-2 text-purple-400" />
-                <h3 className="font-semibold">Root Cause Graph</h3>
+            <div
+              className="glass-card rounded-3xl"
+              style={{ padding: '2.25rem' }}
+            >
+              <div
+                className="flex items-center justify-between"
+                style={{ marginBottom: '1.75rem' }}
+              >
+                <div className="flex items-center gap-3">
+                  <div
+                    className="rounded-3xl bg-gradient-to-br from-purple-400 via-pink-500 to-rose-500 flex items-center justify-center shadow-xl shadow-purple-500/40"
+                    style={{ height: '48px', width: '48px' }}
+                  >
+                    <Share2 className="text-white" size={24} strokeWidth={1.5} />
+                  </div>
+                  <div>
+                    <h3 className="text-lg font-semibold text-white">Root Cause Graph</h3>
+                    <p className="text-white/60 text-xs">
+                      Causal dependencies from Neo4j
+                    </p>
+                  </div>
+                </div>
               </div>
 
               {rcaLoading ? (
                 <div className="bg-white/5 rounded-xl p-8 text-center border border-white/10">
                   <div className="animate-spin w-8 h-8 border-2 border-white/30 border-t-white rounded-full mx-auto mb-3" />
-                  <p className="text-white/70 text-sm">Loading RCA graph…</p>
+                  <p className="text-white/70 text-sm">Building RCA graph…</p>
                 </div>
-              ) : rcaGraph ? (
-                <RCAGraph
-                  nodes={rcaGraph.nodes}
-                  relationships={rcaGraph.relationships}
-                  height="260px"
-                />
-              ) : (
+              ) : !rcaGraph || rcaGraph.nodes.length === 0 ? (
                 <div className="bg-white/5 rounded-xl p-8 text-center border border-white/10">
-                  <p className="text-white/60 text-sm">
-                    No RCA graph available for this incident.
+                  <AlertCircle className="w-10 h-10 text-amber-400 mx-auto mb-3" />
+                  <p className="text-white text-sm font-medium mb-1">
+                    No RCA graph available
                   </p>
+                  <p className="text-white/55 text-xs">
+                    Correlator has not produced a causal graph for this incident yet.
+                  </p>
+                </div>
+              ) : (
+                <div className="bg-black/40 rounded-2xl border border-white/10 p-3">
+                  <RCAGraph
+                    nodes={rcaGraph.nodes}
+                    relationships={rcaGraph.relationships}
+                    height="260px"
+                  />
                 </div>
               )}
             </div>

@@ -158,7 +158,16 @@ a:hover {
   background: rgba(79, 70, 229, 0.7);
 }
 
-/* ... (весь предыдущий код остаётся) ... */
+.glass-dark {
+  position: relative;
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.06) 0%,
+    rgba(255, 255, 255, 0.02) 100%
+  );
+  backdrop-filter: blur(40px) saturate(180%);
+  -webkit-backdrop-filter: blur(40px) saturate(180%);
+}
 
 /* Apple-style Navigation Item Hover */
 .nav-item-glass:hover {

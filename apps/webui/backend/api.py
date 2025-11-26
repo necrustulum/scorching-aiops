@@ -258,9 +258,7 @@ async def get_incidents(
 # ------------------------------
 @app.get("/api/incidents/{incident_id}/rca")
 async def get_incident_rca(incident_id: str):
-    """
-    Детальный граф RCA для инцидента.
-    """
+    """RCA граф. Возвращает пустой граф если данных нет."""
     try:
         with neo4j_conn.get_session() as session:
             query = """
@@ -268,46 +266,37 @@ async def get_incident_rca(incident_id: str):
             OPTIONAL MATCH path = (rca)-[rels*1..3]-(node)
             WITH rca, collect(DISTINCT nodes(path)) AS nsets, collect(DISTINCT rels) AS rsets
             WITH rca, reduce(ns = [], n IN nsets | ns + n) AS nodes,
-                   reduce(rs = [], r IN rsets | rs + r) AS relationships
+                 reduce(rs = [], r IN rsets | rs + r) AS relationships
             RETURN nodes, relationships
             """
-
             result = session.run(query, incident_id=incident_id)
             record = result.single()
-
-            if not record:
-                raise HTTPException(status_code=404, detail="Incident not found")
-
+            
+            # Если инцидента нет в Neo4j, возвращаем пустой граф
+            if not record or not record["nodes"]:
+                return {"nodes": [], "relationships": []}
+            
             nodes = []
             relationships = []
-
             for node in record["nodes"]:
-                nodes.append(
-                    {
-                        "id": str(node.id),
-                        "labels": list(node.labels),
-                        "properties": dict(node),
-                    }
-                )
-
+                nodes.append({
+                    "id": str(node.id),
+                    "labels": list(node.labels),
+                    "properties": dict(node),
+                })
             for rel in record["relationships"]:
-                relationships.append(
-                    {
-                        "id": str(rel.id),
-                        "type": rel.type,
-                        "start": str(rel.start_node.id),
-                        "end": str(rel.end_node.id),
-                        "properties": dict(rel),
-                    }
-                )
-
-            return {
-                "nodes": nodes,
-                "relationships": relationships,
-            }
+                relationships.append({
+                    "id": str(rel.id),
+                    "type": rel.type,
+                    "start": str(rel.start_node.id),
+                    "end": str(rel.end_node.id),
+                    "properties": dict(rel),
+                })
+            return {"nodes": nodes, "relationships": relationships}
     except Exception as e:
         logger.error(f"Error fetching RCA: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        # Возвращаем пустой граф вместо 500
+        return {"nodes": [], "relationships": []}
 
 
 # ------------------------------
@@ -360,61 +349,78 @@ def build_rca_subgraph_json(incident_id: str) -> Dict[str, Any]:
 
 @app.get("/api/incidents/{incident_id}/explanation", response_model=IncidentExplanation)
 async def explain_incident_rca(incident_id: str):
-    """
-    LLM‑объяснение RCA по графу Neo4j через Refact (OpenAI‑совместимый API).
-    """
-    graph_json = build_rca_subgraph_json(incident_id)
-    if not graph_json:
-        raise HTTPException(status_code=404, detail="Incident graph not found")
-
-    prompt = (
-        "Ты — AIOps‑ассистент для Kubernetes‑платформы.\n"
-        "Ниже дан JSON‑фрагмент графа инцидента из Neo4j (узлы и связи).\n"
-        "Объясни, какой узел является корневой причиной инцидента, почему, "
-        "какие зависимости привели к инциденту и какие шаги ремедиации уже выполнены или требуются.\n\n"
-        f"{graph_json}\n"
-    )
-
-    headers = {"Content-Type": "application/json"}
-    if REFACT_API_KEY:
-        headers["Authorization"] = f"Bearer {REFACT_API_KEY}"
-
-    payload = {
-        "model": REFACT_MODEL,
-        "messages": [
-            {
-                "role": "system",
-                "content": "Ты помогаешь SRE‑инженеру разбирать инциденты в AIOps‑платформе.",
-            },
-            {"role": "user", "content": prompt},
-        ],
-        "temperature": 0.2,
-        "max_tokens": 400,
-    }
-
+    """LLM объяснение RCA. Возвращает заглушку если данных нет."""
     try:
-        resp = requests.post(
-            f"{REFACT_URL.rstrip('/')}/v1/chat/completions",
-            json=payload,
-            headers=headers,
-            timeout=30,
+        graph_json = build_rca_subgraph_json(incident_id)
+        
+        # Если графа нет, возвращаем заглушку
+        if not graph_json or not graph_json.get("nodes"):
+            return IncidentExplanation(
+                incident_id=incident_id,
+                explanation="RCA граф для этого инцидента пока не построен. Возможно, aiops-correlator ещё не обработал телеметрию или инцидент был создан вручную.",
+                model="N/A"
+            )
+        
+        prompt = f"""AIOps анализ Kubernetes инцидента. 
+Вот JSON граф из Neo4j с узлами и связями. Кратко объясни:
+1) Что пошло не так (root cause)
+2) Какие сервисы затронуты
+3) Какую ремедиацию предлагаешь
+
+{graph_json}
+"""
+        
+        headers = {"Content-Type": "application/json"}
+        if REFACT_API_KEY:
+            headers["Authorization"] = f"Bearer {REFACT_API_KEY}"
+        
+        payload = {
+            "model": REFACT_MODEL,
+            "messages": [
+                {"role": "system", "content": "SRE AIOps ассистент."},
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.2,
+            "max_tokens": 400,
+        }
+        
+        try:
+            resp = requests.post(
+                f"{REFACT_URL.rstrip('/')}/v1/chat/completions",
+                json=payload,
+                headers=headers,
+                timeout=30,
+            )
+            resp.raise_for_status()
+        except Exception as e:
+            logger.error(f"Refact error: {e}")
+            # Возвращаем fallback вместо 502
+            return IncidentExplanation(
+                incident_id=incident_id,
+                explanation=f"LLM недоступен ({e}). RCA граф содержит {len(graph_json.get('nodes', []))} узлов.",
+                model=REFACT_MODEL
+            )
+        
+        data = resp.json()
+        try:
+            explanation_text = data["choices"][0]["message"]["content"]
+        except Exception:
+            raise HTTPException(status_code=500, detail="Invalid LLM response")
+        
+        return IncidentExplanation(
+            incident_id=incident_id,
+            explanation=explanation_text,
+            model=REFACT_MODEL,
         )
-        resp.raise_for_status()
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Refact error: {e}")
-        raise HTTPException(status_code=502, detail=f"Refact error: {e}")
-
-    data = resp.json()
-    try:
-        explanation_text = data["choices"][0]["message"]["content"]
-    except Exception:
-        raise HTTPException(status_code=500, detail="Invalid LLM response")
-
-    return IncidentExplanation(
-        incident_id=incident_id,
-        explanation=explanation_text,
-        model=REFACT_MODEL,
-    )
+        logger.error(f"Explanation error: {e}")
+        return IncidentExplanation(
+            incident_id=incident_id,
+            explanation=f"Не удалось сгенерировать объяснение: {str(e)}",
+            model="error"
+        )
 
 
 # ------------------------------
