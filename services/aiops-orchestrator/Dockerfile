@@ -1,13 +1,14 @@
-# services/aiops-orchestrator/Dockerfile
 FROM python:3.11-slim
 
 ENV PYTHONUNBUFFERED=1
 WORKDIR /app
 
+# Зависимости
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY flow.py server.py docs_tool.py ./
+# ВАЖНО: копируем весь код, чтобы был devinfra_chain.py
+COPY . .
 
 EXPOSE 8001
 
