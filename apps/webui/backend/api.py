@@ -940,49 +940,55 @@ class CloudEvent(PydanticBase):
 def export_incidents_cloudevents(limit: int = 100):
     """
     Экспортирует последние инциденты в формате CloudEvents v1.0.
-    Можно использовать в бенчмарках/других платформах.
+    Работает с текущей схемой otel.incidents: id, type, severity, status, confidence, timestamp, resolved_at, description.
     """
-    query = f"""
-        SELECT incident_id, title, severity, status, started_at, resolved_at,
-               affected_services, root_cause
+    sql = f"""
+        SELECT
+          id,
+          description,
+          severity,
+          status,
+          timestamp,
+          resolved_at
         FROM otel.incidents
-        ORDER BY started_at DESC
+        ORDER BY timestamp DESC
         LIMIT {limit}
+        FORMAT JSON
     """
     try:
-        rows = clickhouse.execute(query)
+        rows = ch_query(sql)
         events = []
-        for (
-            incident_id,
-            title,
-            severity,
-            status,
-            started_at,
-            resolved_at,
-            affected_services,
-            root_cause,
-        ) in rows:
+        for row in rows:
+            incident_id = row["id"]
+            title = row["description"]
+            severity = row["severity"]
+            status = row["status"]
+            started_at = row["timestamp"]
+            resolved_at = row.get("resolved_at")
+
             data = {
                 "incident_id": incident_id,
                 "title": title,
                 "severity": severity,
                 "status": status,
-                "started_at": started_at.isoformat() if started_at else None,
-                "resolved_at": resolved_at.isoformat() if resolved_at else None,
-                "affected_services": affected_services,
-                "root_cause": root_cause,
+                "started_at": started_at,
+                "resolved_at": resolved_at,
+                "affected_services": [],
+                "root_cause": None,
             }
+
             ce = CloudEvent(
                 type="dev.aiops.incident",
                 source="https://aiops.local/incidents",
                 id=incident_id,
-                time=data["started_at"],
+                time=str(started_at),
                 data=data,
             )
             events.append(ce.model_dump(exclude_none=True))
+
         return {"specversion": "1.0", "count": len(events), "events": events}
     except Exception as e:
-        logger.error("CloudEvents export error: %s", e)
+        logger.error(f"CloudEvents export error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
