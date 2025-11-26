@@ -1,7 +1,7 @@
 <a name="readme-top"></a>
 
 <div align="center">
-  <img src="apps/webui/frontend/public/favicon.ico" alt="AIOps favicon" width="96">
+  <img src="apps/webui/frontend/app/favicon.ico" alt="AIOps favicon" width="96">
   <h1 align="center">Refact AIOps Platform</h1>
   <p align="center">
     Autonomous AIOps platform on top of Refact Agent, eBPF, OpenTelemetry, Neo4j and GitOps.
