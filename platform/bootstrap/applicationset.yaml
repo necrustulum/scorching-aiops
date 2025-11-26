@@ -48,13 +48,34 @@ spec:
             project: platform-production
             syncWave: "3"
             namespace: platform-aiops-correlator
-          
+
           # 6.1. ML anomaly detector (FastAPI + Isolation Forest)
           - name: ml-anomaly-detector
             path: services/ml-anomaly-detector
             project: platform-production
             syncWave: "3"
             namespace: platform-ml
+
+          # 6.2. AIOps orchestrator (LangGraph-агент)
+          - name: aiops-orchestrator
+            path: services/aiops-orchestrator/k8s
+            project: platform-production
+            syncWave: "3"
+            namespace: platform-aiops-orchestrator
+
+          # 6.3. Alert suppression service (динамическое подавление шума)
+          - name: alert-suppression
+            path: services/alert-suppression-service/k8s
+            project: platform-production
+            syncWave: "3"
+            namespace: platform-alert-suppression
+
+          # 6.4. Model maintenance service (drift + thresholds)
+          - name: model-maintenance
+            path: services/model-maintenance-service/k8s
+            project: platform-production
+            syncWave: "3"
+            namespace: platform-model-maintenance
 
           # 7. Remediation controller (авто-ремедиация по RCA)
           - name: remediation-controller
@@ -105,8 +126,6 @@ spec:
         syncOptions:
           - "CreateNamespace=true"
           - "ApplyOutOfSyncOnly=true"
-      # Игнорируем статус у TracingPolicy, который мутирует Tetragon,
-      # чтобы Argo CD не помечал app как OutOfSync/Degraded из-за поля status.
       ignoreDifferences:
         - group: "cilium.io"
           kind: "TracingPolicy"
