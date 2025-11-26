@@ -435,12 +435,12 @@ export default function IncidentDetailPage() {
               </div>
             </div>
 
-            {/* Root Cause Graph - UPDATED STYLING */}
-            <div className="glass-card rounded-28px" style={{ padding: '2.5rem' }}>
+            {/* Root Cause Graph - с правильными отступами */}
+            <div className="glass-card rounded-[28px]" style={{ padding: '2.5rem', marginBottom: '1.5rem' }}>
               <div className="flex items-center gap-3" style={{ marginBottom: '2rem' }}>
                 <div
-                  className="rounded-28px bg-gradient-to-br from-purple-400 via-pink-500 to-rose-500 flex items-center justify-center shadow-xl shadow-purple-500/40"
-                  style={{ height: '56px', width: '56px' }}
+                  className="rounded-[28px] bg-gradient-to-br from-purple-400 via-pink-500 to-rose-500 flex items-center justify-center shadow-xl shadow-purple-500/40"
+                  style={{ height: '56px', width: '56px', minWidth: '56px' }}
                 >
                   <Share2 className="text-white" size={28} strokeWidth={1.5} />
                 </div>
@@ -481,12 +481,12 @@ export default function IncidentDetailPage() {
               )}
             </div>
 
-            {/* AI-Generated Explanation - UPDATED STYLING */}
-            <div className="glass-card rounded-28px" style={{ padding: '2.5rem' }}>
+            {/* AI-Generated Explanation - с правильными отступами */}
+            <div className="glass-card rounded-[28px]" style={{ padding: '2.5rem', marginBottom: '1.5rem' }}>
               <div className="flex items-center gap-3" style={{ marginBottom: '2rem' }}>
                 <div
-                  className="rounded-28px bg-gradient-to-br from-cyan-400 via-blue-500 to-indigo-600 flex items-center justify-center shadow-xl shadow-blue-500/40"
-                  style={{ height: '56px', width: '56px' }}
+                  className="rounded-[28px] bg-gradient-to-br from-cyan-400 via-blue-500 to-indigo-600 flex items-center justify-center shadow-xl shadow-blue-500/40"
+                  style={{ height: '56px', width: '56px', minWidth: '56px' }}
                 >
                   <Bot className="text-white" size={28} strokeWidth={1.5} />
                 </div>
