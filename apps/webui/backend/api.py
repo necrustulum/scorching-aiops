@@ -1,10 +1,11 @@
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Query
 from fastapi.middleware.cors import CORSMiddleware
 from neo4j import GraphDatabase
+from neo4j.time import DateTime
 from typing import List, Dict, Optional, Any, Literal
 import os
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import requests
 from pydantic import BaseModel
@@ -63,6 +64,21 @@ REMEDIATION_URL = os.getenv(
     "REMEDIATION_URL",
     "http://remediation-controller.platform-remediation.svc:8080",
 )
+
+# ------------------------------
+# Helper: normalize Neo4j types (DateTime, etc.)
+# ------------------------------
+def _normalize_value(val):
+    """
+    Конвертирует Neo4j специфичные типы (DateTime) в JSON-сериализуемые.
+    """
+    if isinstance(val, DateTime):
+        return val.to_native().isoformat()
+    if isinstance(val, list):
+        return [_normalize_value(v) for v in val]
+    if isinstance(val, dict):
+        return {k: _normalize_value(v) for k, v in val.items()}
+    return val
 
 
 def ch_query(sql: str) -> List[Dict[str, Any]]:
@@ -158,7 +174,6 @@ class IncidentExplanation(BaseModel):
 
 
 # --- NEW: Approvals models ---
-
 class ApprovalItem(BaseModel):
     incident_id: str
     type: str
@@ -234,13 +249,13 @@ async def get_incidents(
                     "id": rca.get("id", ""),
                     "type": rca.get("type", "unknown"),
                     "confidence": rca.get("confidence", 0.0),
-                    "timestamp": rca.get("timestamp", ""),
+                    "timestamp": str(rca.get("timestamp", "")),
                     "description": rca.get("description", ""),
                     "severity": rca.get("severity", "medium"),
                     "status": rca.get("status", "new"),
                     "remediation_playbook": rca.get("remediation_playbook"),
                     "remediation_success": rca.get("remediation_success"),
-                    "remediation_timestamp": rca.get("remediation_timestamp"),
+                    "remediation_timestamp": str(rca.get("remediation_timestamp", "")) if rca.get("remediation_timestamp") else None,
                     "tenant": rca.get("tenant"),
                     "root_cause": dict(record["cause"]) if record["cause"] else None,
                     "affected_services": [dict(node) for node in affected_nodes],
@@ -258,44 +273,55 @@ async def get_incidents(
 # ------------------------------
 @app.get("/api/incidents/{incident_id}/rca")
 async def get_incident_rca(incident_id: str):
-    """RCA граф. Возвращает пустой граф если данных нет."""
+    """
+    RCA-граф для WebUI.
+    Возвращает пустой граф, если данных нет или произошла ошибка.
+    """
     try:
         with neo4j_conn.get_session() as session:
             query = """
             MATCH (rca:RCAFinding {id: $incident_id})
             OPTIONAL MATCH path = (rca)-[rels*1..3]-(node)
-            WITH rca, collect(DISTINCT nodes(path)) AS nsets, collect(DISTINCT rels) AS rsets
-            WITH rca, reduce(ns = [], n IN nsets | ns + n) AS nodes,
+            WITH rca,
+                 collect(DISTINCT nodes(path)) AS nsets,
+                 collect(DISTINCT rels) AS rsets
+            WITH rca,
+                 reduce(ns = [], n IN nsets | ns + n) AS nodes,
                  reduce(rs = [], r IN rsets | rs + r) AS relationships
             RETURN nodes, relationships
             """
             result = session.run(query, incident_id=incident_id)
             record = result.single()
-            
-            # Если инцидента нет в Neo4j, возвращаем пустой граф
+
             if not record or not record["nodes"]:
                 return {"nodes": [], "relationships": []}
-            
-            nodes = []
-            relationships = []
+
+            nodes_out: List[Dict[str, Any]] = []
+            rels_out: List[Dict[str, Any]] = []
+
             for node in record["nodes"]:
-                nodes.append({
-                    "id": str(node.id),
-                    "labels": list(node.labels),
-                    "properties": dict(node),
-                })
+                nodes_out.append(
+                    {
+                        "id": str(node.id),
+                        "labels": list(node.labels),
+                        "properties": _normalize_value(dict(node)),
+                    }
+                )
+
             for rel in record["relationships"]:
-                relationships.append({
-                    "id": str(rel.id),
-                    "type": rel.type,
-                    "start": str(rel.start_node.id),
-                    "end": str(rel.end_node.id),
-                    "properties": dict(rel),
-                })
-            return {"nodes": nodes, "relationships": relationships}
+                rels_out.append(
+                    {
+                        "id": str(rel.id),
+                        "type": rel.type,
+                        "start": str(rel.start_node.id),
+                        "end": str(rel.end_node.id),
+                        "properties": _normalize_value(dict(rel)),
+                    }
+                )
+
+            return {"nodes": nodes_out, "relationships": rels_out}
     except Exception as e:
-        logger.error(f"Error fetching RCA: {e}")
-        # Возвращаем пустой граф вместо 500
+        logger.error(f"Error fetching RCA for {incident_id}: {e}")
         return {"nodes": [], "relationships": []}
 
 
@@ -308,11 +334,13 @@ def build_rca_subgraph_json(incident_id: str) -> Dict[str, Any]:
     """
     cypher = """
     MATCH (i:RCAFinding {id: $id})
-    OPTIONAL MATCH path = (i)-[*1..3]-(n)
-    WITH i, nodes(path) AS ns, relationships(path) AS rs
-    UNWIND ns AS n
-    UNWIND rs AS r
-    WITH i, collect(DISTINCT n) AS nodes, collect(DISTINCT r) AS rels
+    OPTIONAL MATCH path = (i)-[rels*1..3]-(n)
+    WITH i,
+         collect(DISTINCT nodes(path)) AS nsets,
+         collect(DISTINCT rels) AS rsets
+    WITH i,
+         reduce(ns = [], n IN nsets | ns + n) AS nodes,
+         reduce(rs = [], r IN rsets | rs + r) AS rels
     RETURN i, nodes, rels
     """
     with neo4j_conn.get_session() as session:
@@ -321,14 +349,14 @@ def build_rca_subgraph_json(incident_id: str) -> Dict[str, Any]:
             return {}
 
         i = rec["i"]
-        nodes = rec["nodes"]
-        rels = rec["rels"]
+        nodes = rec["nodes"] or []
+        rels = rec["rels"] or []
 
     def serialize_node(n):
         return {
             "id": str(n.id),
             "labels": list(n.labels),
-            "properties": dict(n),
+            "properties": _normalize_value(dict(n)),
         }
 
     def serialize_rel(r):
@@ -337,7 +365,7 @@ def build_rca_subgraph_json(incident_id: str) -> Dict[str, Any]:
             "type": r.type,
             "start": str(r.start_node.id),
             "end": str(r.end_node.id),
-            "properties": dict(r),
+            "properties": _normalize_value(dict(r)),
         }
 
     return {
@@ -349,31 +377,40 @@ def build_rca_subgraph_json(incident_id: str) -> Dict[str, Any]:
 
 @app.get("/api/incidents/{incident_id}/explanation", response_model=IncidentExplanation)
 async def explain_incident_rca(incident_id: str):
-    """LLM объяснение RCA. Возвращает заглушку если данных нет."""
+    """
+    LLM‑объяснение RCA. Возвращает заглушку если данных нет
+    или сервис Refact недоступен.
+    """
     try:
         graph_json = build_rca_subgraph_json(incident_id)
-        
-        # Если графа нет, возвращаем заглушку
+
         if not graph_json or not graph_json.get("nodes"):
             return IncidentExplanation(
                 incident_id=incident_id,
-                explanation="RCA граф для этого инцидента пока не построен. Возможно, aiops-correlator ещё не обработал телеметрию или инцидент был создан вручную.",
-                model="N/A"
+                explanation=(
+                    "RCA граф для этого инцидента пока не построен. "
+                    "Возможно, aiops-correlator ещё не обработал телеметрию "
+                    "или инцидент был создан вручную."
+                ),
+                model="N/A",
             )
-        
-        prompt = f"""AIOps анализ Kubernetes инцидента. 
-Вот JSON граф из Neo4j с узлами и связями. Кратко объясни:
-1) Что пошло не так (root cause)
-2) Какие сервисы затронуты
-3) Какую ремедиацию предлагаешь
 
-{graph_json}
-"""
-        
+        import json
+        graph_str = json.dumps(graph_json, ensure_ascii=False, indent=2)
+
+        prompt = (
+            "AIOps анализ Kubernetes инцидента.\n"
+            "Вот JSON граф из Neo4j с узлами и связями. Кратко объясни:\n"
+            "1) Что пошло не так (root cause)\n"
+            "2) Какие сервисы затронуты\n"
+            "3) Какую ремедиацию предлагаешь\n\n"
+            f"{graph_str}\n"
+        )
+
         headers = {"Content-Type": "application/json"}
         if REFACT_API_KEY:
             headers["Authorization"] = f"Bearer {REFACT_API_KEY}"
-        
+
         payload = {
             "model": REFACT_MODEL,
             "messages": [
@@ -383,7 +420,7 @@ async def explain_incident_rca(incident_id: str):
             "temperature": 0.2,
             "max_tokens": 400,
         }
-        
+
         try:
             resp = requests.post(
                 f"{REFACT_URL.rstrip('/')}/v1/chat/completions",
@@ -394,19 +431,21 @@ async def explain_incident_rca(incident_id: str):
             resp.raise_for_status()
         except Exception as e:
             logger.error(f"Refact error: {e}")
-            # Возвращаем fallback вместо 502
             return IncidentExplanation(
                 incident_id=incident_id,
-                explanation=f"LLM недоступен ({e}). RCA граф содержит {len(graph_json.get('nodes', []))} узлов.",
-                model=REFACT_MODEL
+                explanation=(
+                    f"LLM недоступен ({e}). "
+                    f"RCA граф содержит {len(graph_json.get('nodes', []))} узлов."
+                ),
+                model=REFACT_MODEL,
             )
-        
+
         data = resp.json()
         try:
             explanation_text = data["choices"][0]["message"]["content"]
         except Exception:
             raise HTTPException(status_code=500, detail="Invalid LLM response")
-        
+
         return IncidentExplanation(
             incident_id=incident_id,
             explanation=explanation_text,
@@ -419,7 +458,7 @@ async def explain_incident_rca(incident_id: str):
         return IncidentExplanation(
             incident_id=incident_id,
             explanation=f"Не удалось сгенерировать объяснение: {str(e)}",
-            model="error"
+            model="error",
         )
 
 
@@ -473,17 +512,11 @@ async def create_ticket_for_incident(
     incident_id: str,
     owner: Optional[str] = Query(None),
 ):
-    """
-    Явно создать/обновить тикет для инцидента.
-    """
     return ensure_ticket_for_incident(incident_id, owner=owner, status="open")
 
 
 @app.get("/api/incidents/{incident_id}/tickets", response_model=List[Ticket])
 async def list_tickets_for_incident(incident_id: str):
-    """
-    Все тикеты, связанные с инцидентом.
-    """
     cypher = """
     MATCH (t:Ticket)-[:FOR_INCIDENT]->(i:RCAFinding {id: $incident_id})
     RETURN t.ticket_id AS ticket_id, i.id AS incident_id,
@@ -505,18 +538,12 @@ async def list_tickets_for_incident(incident_id: str):
     return tickets
 
 
-# ------------------------------
-# Remediation endpoints (обновлены: статус тикета)
-# ------------------------------
 @app.post("/api/remediate/{incident_id}")
 async def trigger_remediation(
     incident_id: str,
     request: RemediationRequest,
     background_tasks: BackgroundTasks,
 ):
-    """
-    Запуск авто‑ремедиации для инцидента.
-    """
     try:
         with neo4j_conn.get_session() as session:
             session.run(
@@ -530,7 +557,6 @@ async def trigger_remediation(
                 playbook=request.playbook,
             )
 
-        # тикет в статус in_progress
         ensure_ticket_for_incident(
             incident_id=incident_id, owner=None, status="in_progress"
         )
@@ -549,13 +575,9 @@ async def trigger_remediation(
 
 
 async def execute_remediation(incident_id: str, playbook: str):
-    """
-    Выполнение ремедиации в фоне (здесь можно вызывать Ansible/Argo Rollouts и т.п.).
-    """
     try:
         import asyncio
-
-        await asyncio.sleep(10)  # эмуляция работы
+        await asyncio.sleep(10)
 
         with neo4j_conn.get_session() as session:
             session.run(
@@ -568,7 +590,6 @@ async def execute_remediation(incident_id: str, playbook: str):
                 id=incident_id,
             )
 
-        # тикет в статус resolved
         ensure_ticket_for_incident(
             incident_id=incident_id, owner=None, status="resolved"
         )
@@ -595,14 +616,8 @@ async def execute_remediation(incident_id: str, playbook: str):
         )
 
 
-# ------------------------------
-# Metrics & KPIs (ClickHouse)
-# ------------------------------
 @app.get("/api/metrics", response_model=PlatformMetrics)
 def get_platform_metrics(tenant: Optional[str] = Query(None)) -> PlatformMetrics:
-    """
-    Агрегированные метрики платформы за последние 24 часа из otel.incidents.
-    """
     tenant_filter = ""
     if tenant:
         tenant_filter = f" AND labels['tenant'] = '{tenant}'"
@@ -655,9 +670,6 @@ def get_metrics_timeseries(
     window_hours: int = 4,
     step_minutes: int = 10,
 ) -> MetricsTimeSeriesResponse:
-    """
-    Тайм‑серия MTTR/incident volume/accuracy + простой линейный прогноз на следующее окно.
-    """
     tenant_filter = ""
     if tenant:
         tenant_filter = f" AND labels['tenant'] = '{tenant}'"
@@ -719,9 +731,6 @@ def get_severity_distribution(
     tenant: Optional[str] = Query(None),
     window_hours: int = 24,
 ) -> List[SeverityPoint]:
-    """
-    Распределение инцидентов по severity за окно времени.
-    """
     tenant_filter = ""
     if tenant:
         tenant_filter = f" AND labels['tenant'] = '{tenant}'"
@@ -748,14 +757,8 @@ def get_severity_distribution(
     return result
 
 
-# ------------------------------
-# Static playbooks list
-# ------------------------------
 @app.get("/api/playbooks")
 async def get_playbooks():
-    """
-    Справочник доступных playbook'ов для ремедиации.
-    """
     return {
         "playbooks": [
             {
@@ -798,15 +801,8 @@ async def get_playbooks():
     }
 
 
-# ------------------------------
-# NEW: Approvals API (Human-in-the-loop)
-# ------------------------------
 @app.get("/api/approvals", response_model=List[ApprovalItem])
 async def get_pending_approvals() -> List[ApprovalItem]:
-    """
-    Список инцидентов, которые находятся в статусе 'pending_approval'
-    и ждут решения SRE.
-    """
     cypher = """
     MATCH (rca:RCAFinding)
     WHERE rca.status = 'pending_approval'
@@ -834,12 +830,6 @@ async def get_pending_approvals() -> List[ApprovalItem]:
 
 @app.post("/api/approvals/{incident_id}")
 async def process_approval(incident_id: str, body: ApprovalDecision):
-    """
-    Принять решение по инциденту, требующему manual_approval.
-    - approve: дергаем Remediation Controller /api/remediate
-    - reject: помечаем инцидент как 'rejected'
-    """
-    # 1. Проверяем, что инцидент существует и достаём playbook
     with neo4j_conn.get_session() as session:
         rec = session.run(
             """
@@ -856,7 +846,6 @@ async def process_approval(incident_id: str, body: ApprovalDecision):
         raise HTTPException(status_code=404, detail="Incident not found")
 
     playbook = rec["playbook"]
-    status = rec["status"]
 
     if body.decision == "approve":
         if not playbook:
@@ -865,14 +854,13 @@ async def process_approval(incident_id: str, body: ApprovalDecision):
                 detail="Incident has no remediation_playbook configured",
             )
 
-        # 2. Отправляем запрос в Remediation Controller
         try:
             resp = requests.post(
                 f"{REMEDIATION_URL.rstrip('/')}/api/remediate",
                 json={"incident_id": incident_id, "playbook": playbook},
                 headers={
-                    "X-Role": "sre",        # проходит RBAC в Go сервисе
-                    "X-User-ID": "webui",   # можно расширить до реального пользователя
+                    "X-Role": "sre",
+                    "X-User-ID": "webui",
                 },
                 timeout=10,
             )
@@ -890,7 +878,6 @@ async def process_approval(incident_id: str, body: ApprovalDecision):
                 detail=f"Remediation controller error: {resp.text}",
             )
 
-        # Optionally можно обновить статус в Neo4j сразу:
         with neo4j_conn.get_session() as session:
             session.run(
                 """
@@ -907,10 +894,11 @@ async def process_approval(incident_id: str, body: ApprovalDecision):
             "status": "approved",
             "incident_id": incident_id,
             "playbook": playbook,
-            "controller_response": resp.json() if resp.headers.get("content-type", "").startswith("application/json") else resp.text,
+            "controller_response": resp.json()
+            if resp.headers.get("content-type", "").startswith("application/json")
+            else resp.text,
         }
 
-    # decision == "reject"
     with neo4j_conn.get_session() as session:
         session.run(
             """
@@ -928,9 +916,9 @@ async def process_approval(incident_id: str, body: ApprovalDecision):
         "incident_id": incident_id,
     }
 
-# ==== CloudEvents-compatible Incident Export ====
+
 from pydantic import BaseModel as PydanticBase, Field
-from typing import Optional, Dict, Any
+
 
 class CloudEvent(PydanticBase):
     specversion: str = Field(default="1.0")
@@ -944,10 +932,6 @@ class CloudEvent(PydanticBase):
 
 @app.get("/api/incidents/export/cloudevents")
 def export_incidents_cloudevents(limit: int = 100):
-    """
-    Экспортирует последние инциденты в формате CloudEvents v1.0.
-    Работает с текущей схемой otel.incidents: id, type, severity, status, confidence, timestamp, resolved_at, description.
-    """
     sql = f"""
         SELECT
           id,
@@ -1000,9 +984,6 @@ def export_incidents_cloudevents(limit: int = 100):
 
 @app.get("/api/incidents/schema")
 def get_incident_schema():
-    """
-    Возвращает JSON Schema для инцидентов (для валидации и обмена данными).
-    """
     schema = {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "title": "AIOps Incident",
@@ -1010,8 +991,14 @@ def get_incident_schema():
         "properties": {
             "incident_id": {"type": "string"},
             "title": {"type": "string"},
-            "severity": {"type": "string", "enum": ["critical", "high", "medium", "low"]},
-            "status": {"type": "string", "enum": ["open", "investigating", "resolved", "closed"]},
+            "severity": {
+                "type": "string",
+                "enum": ["critical", "high", "medium", "low"],
+            },
+            "status": {
+                "type": "string",
+                "enum": ["open", "investigating", "resolved", "closed"],
+            },
             "started_at": {"type": "string", "format": "date-time"},
             "resolved_at": {"type": ["string", "null"], "format": "date-time"},
             "affected_services": {"type": "array", "items": {"type": "string"}},
@@ -1024,5 +1011,4 @@ def get_incident_schema():
 
 if __name__ == "__main__":
     import uvicorn
-
     uvicorn.run(app, host="0.0.0.0", port=8000)
