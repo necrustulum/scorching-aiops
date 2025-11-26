@@ -696,12 +696,12 @@ async def install_vllm():
                             resources=k8s_client.V1ResourceRequirements(
                                 requests={
                                     "cpu": "1",
-                                    "memory": "8Gi",
+                                    "memory": "4Gi",
                                     # "nvidia.com/gpu": "1",
                                 },
                                 limits={
                                     "cpu": "2",
-                                    "memory": "12Gi",
+                                    "memory": "8Gi",
                                     # "nvidia.com/gpu": "1",
                                 },
                             ),
