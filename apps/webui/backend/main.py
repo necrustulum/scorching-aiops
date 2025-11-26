@@ -587,7 +587,7 @@ async def install_ollama():
                                     ],
                                     resources=k8s_client.V1ResourceRequirements(
                                         requests={"cpu": "500m", "memory": "1Gi"},
-                                        limits={"cpu": "1", "memory": "2Gi"},
+                                        limits={"cpu": "1", "memory": "4Gi"},
                                     ),
                                 )
                             ]
