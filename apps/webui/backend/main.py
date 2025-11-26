@@ -1,4 +1,5 @@
 # apps/webui/backend/main.py
+from openai import APIConnectionError 
 from fastapi import FastAPI, HTTPException, Depends, BackgroundTasks, Query
 from kubernetes import client as k8s_client, config as k8s_config  # k8s API
 from fastapi.middleware.cors import CORSMiddleware
@@ -242,19 +243,41 @@ AIOPS_ORCH_URL = os.getenv(
 
 @app.get("/api/incidents/{incident_id}/explain", response_model=ExplainResponse)
 async def explain_incident(incident_id: str):
-    # 1) забираем RCA и диагностику (у тебя эти эндпоинты уже есть) [attached_file:39]
+    # 1) Забираем RCA и диагностику из backend-а
     async with httpx.AsyncClient() as client:
-        rca = (await client.get(f"http://localhost:8000/api/incidents/{incident_id}/rca")).json()
-        diag = (await client.get(f"http://localhost:8000/api/incidents/{incident_id}/diagnosis")).json()
+        rca_resp = await client.get(f"http://localhost:8000/api/incidents/{incident_id}/rca")
+        rca_resp.raise_for_status()
+        rca = rca_resp.json()
 
-    # 2) подбираем несколько ссылок на доку (можно сделать маппинг по типу ресурса)
+        diag_resp = await client.get(
+            f"http://localhost:8000/api/incidents/{incident_id}/diagnosis"
+        )
+        # diagnosis может отсутствовать — это не критично
+        diag = diag_resp.json() if diag_resp.status_code == 200 else {}
+
+    # 2) Подбираем несколько ссылок на доку
     docs_urls = [
         "https://kubernetes.io/docs/concepts/workloads/controllers/deployment/",
         "https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/",
     ]
 
-    explanation = await run_explain_chain(rca_graph=rca, k8s_diagnosis=diag, docs_urls=docs_urls)
-    return ExplainResponse(explanation=explanation)
+    # 3) Пытаемся вызвать LLM, при ошибке даём graceful fallback
+    try:
+        explanation_text = await run_explain_chain(
+            rca_graph=rca,
+            k8s_diagnosis=diag,
+            docs_urls=docs_urls,
+        )
+        return ExplainResponse(explanation=explanation_text, model=os.getenv("LLM_MODEL_NAME", "unknown"))
+    except APIConnectionError as e:
+        logger.error(f"LLM connection error for incident {incident_id}: {e}")
+        node_count = len(rca.get("nodes", []))
+        fallback = f"LLM недоступен. Граф содержит {node_count} узлов."
+        return ExplainResponse(explanation=fallback, model="offline")
+    except Exception as e:
+        logger.error(f"LLM explain error for incident {incident_id}: {e}")
+        fallback = f"Ошибка генерации объяснения: {e}"
+        return ExplainResponse(explanation=fallback, model="error")
 
 @app.post("/api/aiops/incidents/run", response_model=OrchestratorRunResponse)
 async def proxy_run_orchestrator(req: OrchestratorRunRequest):
