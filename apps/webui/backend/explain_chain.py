@@ -49,9 +49,11 @@ def build_explain_chain():
         ]
     )
 
+    # Для локального vLLM/Ollama ставим dummy key
     llm = ChatOpenAI(
         model=LLM_MODEL,
         base_url=VLLM_BASE_URL,
+        api_key=os.getenv("OPENAI_API_KEY", "local-vllm-dummy"),  # <-- ИСПРАВЛЕНИЕ
         temperature=LLM_TEMPERATURE,
         max_tokens=LLM_MAX_TOKENS,
     )

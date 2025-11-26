@@ -1545,95 +1545,57 @@ async def get_incident(incident_id: str):
 
 
 @app.get("/api/incidents/{incident_id}/rca")
-async def get_incident_rca(incident_id: str, depth: int = 3):
-    """Get RCA graph for incident with configurable depth."""
+async def get_incident_rca(incident_id: str):
+    """
+    Get RCA graph for incident.
+    Returns empty graph if not found (fail-soft for WebUI).
+    """
     try:
         with neo4j_conn.get_session() as session:
+            # Фиксированная длина *1..3 в паттерне (параметры запрещены в Neo4j)
             query = """
             MATCH (rca:RCAFinding {id: $incident_id})
-            OPTIONAL MATCH path = (rca)-[rels*1..$depth]->(node)
+            OPTIONAL MATCH path = (rca)-[rels*1..3]-(node)
             WITH rca,
-                 [n IN nodes(path) | n] as path_nodes,
-                 [r IN rels(path) | r] as path_rels
-            RETURN rca,
-                   REDUCE(s = [], n IN path_nodes | CASE WHEN n IS NOT NULL THEN s + n ELSE s END) as nodes,
-                   REDUCE(s = [], r IN path_rels | CASE WHEN r IS NOT NULL THEN s + r ELSE s END) as relationships
+                 collect(DISTINCT nodes(path)) AS nsets,
+                 collect(DISTINCT rels) AS rsets
+            WITH rca,
+                 reduce(ns = [], n IN nsets | ns + n) AS nodes,
+                 reduce(rs = [], r IN rsets | rs + r) AS relationships
+            RETURN nodes, relationships
             """
 
-            result = session.run(
-                query,
-                {
-                    "incident_id": incident_id,
-                    "depth": depth,
-                },
-            )
-
+            result = session.run(query, incident_id=incident_id)
             record = result.single()
-            if not record:
-                raise HTTPException(status_code=404, detail="Incident not found")
 
-            rca_node = record["rca"]
-            nodes = record["nodes"] or []
-            relationships = record["relationships"] or []
+            if not record or not record["nodes"]:
+                # Пустой граф вместо 404/500
+                return {"nodes": [], "relationships": []}
 
-            graph_nodes = []
-            graph_relationships = []
-            node_ids = set()
+            nodes_out = []
+            rels_out = []
 
-            rca_props = dict(rca_node)
-            graph_nodes.append(
-                {
-                    "id": f"rca_{rca_props['id']}",
-                    "type": "rca",
-                    "labels": list(rca_node.labels),
-                    "properties": rca_props,
-                }
-            )
-            node_ids.add(rca_node.id)
+            for node in record["nodes"]:
+                nodes_out.append({
+                    "id": str(node.id),
+                    "labels": list(node.labels),
+                    "properties": _normalize_value(dict(node)),
+                })
 
-            for node in nodes:
-                if node.id not in node_ids:
-                    graph_nodes.append(
-                        {
-                            "id": f"node_{node.id}",
-                            "type": "service"
-                            if "Service" in node.labels
-                            else "process"
-                            if "Process" in node.labels
-                            else "resource",
-                            "labels": list(node.labels),
-                            "properties": dict(node),
-                        }
-                    )
-                    node_ids.add(node.id)
+            for rel in record["relationships"]:
+                rels_out.append({
+                    "id": str(rel.id),
+                    "type": rel.type,
+                    "start": str(rel.start_node.id),
+                    "end": str(rel.end_node.id),
+                    "properties": _normalize_value(dict(rel)),
+                })
 
-            for rel in relationships:
-                graph_relationships.append(
-                    {
-                        "id": f"rel_{rel.id}",
-                        "type": rel.type,
-                        "source": f"node_{rel.start_node.id}",
-                        "target": f"node_{rel.end_node.id}",
-                        "properties": dict(rel),
-                    }
-                )
-
-            return {
-                "incident": rca_props,
-                "graph": {
-                    "nodes": graph_nodes,
-                    "relationships": graph_relationships,
-                },
-                "metadata": {
-                    "total_nodes": len(graph_nodes),
-                    "total_relationships": len(graph_relationships),
-                    "depth": depth,
-                },
-            }
+            return {"nodes": nodes_out, "relationships": rels_out}
 
     except Exception as e:
-        logger.error(f"Error fetching RCA for incident {incident_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Error fetching RCA for {incident_id}: {e}")
+        return {"nodes": [], "relationships": []}
 
 DEVINFRAURL = os.getenv("DEVINFRAURL", "http://devinfra-agent.platform-devinfra.svc:8000")
 # Типы RCA, для которых разрешена полностью автономная DevInfra‑ремедиация
