@@ -7,13 +7,14 @@ import httpx
 from datetime import datetime
 
 from langgraph.graph import StateGraph, END  # LangGraph: stateful workflow engine
-
+import json
+from devinfra_chain import run_devinfra_plan_chain  # добавить импорт вверху
 
 # URLs твоей платформы и тулов
 BACKEND_URL = os.getenv("AIOPS_BACKEND_URL", "http://webui-backend.platform-webui.svc:8000")
 K8SGPT_URL = os.getenv("K8SGPT_URL", "http://k8sgpt.kube-system.svc:8080")
 LLM_MODEL = os.getenv("LLM_MODEL_NAME", "Qwen/Qwen2.5-Coder-3B-Instruct")
-
+USE_LANGCHAIN_DEVINFRA = os.getenv("USE_LANGCHAIN_DEVINFRA", "true").lower() == "true"
 
 class AuditEntry(TypedDict):
     step: str
@@ -129,6 +130,31 @@ async def plan_devinfra(state: IncidentState) -> IncidentState:
         return state
 
     incident_id = state["incident_id"]
+
+    # 1) Если включён флаг — используем LangChain-цепочку для генерации плана
+    if USE_LANGCHAIN_DEVINFRA:
+        try:
+            rca_graph = state.get("rca_graph", {})
+            k8s_diag = state.get("k8s_diagnosis", [])
+            # краткое текстовое описание (можно улучшить позже)
+            incident_desc = json.dumps(rca_graph.get("rca", {}), ensure_ascii=False)
+
+            plan = await run_devinfra_plan_chain(
+                incident_description=incident_desc,
+                k8s_diagnosis=k8s_diag,
+                rca_graph=rca_graph,
+            )
+            new_state = dict(state)
+            new_state["devinfra_plan"] = plan
+            new_state["status"] = "planned"
+            return append_audit(new_state, "plan", "ok", "DevInfra plan generated via LangChain")
+        except Exception as e:
+            new_state = dict(state)
+            new_state["status"] = "failed"
+            new_state["error"] = f"plan_devinfra_chain: {e}"
+            return append_audit(new_state, "plan", "error", str(e))
+
+    # 2) Fallback — старый REST-вызов DevInfra (как было раньше)
     body = {
         "model": LLM_MODEL,
         "dryrun": True,
@@ -144,7 +170,7 @@ async def plan_devinfra(state: IncidentState) -> IncidentState:
         new_state = dict(state)
         new_state["devinfra_plan"] = plan
         new_state["status"] = "planned"
-        return append_audit(new_state, "plan", "ok", "DevInfra plan generated")
+        return append_audit(new_state, "plan", "ok", "DevInfra plan generated via backend")
     except Exception as e:
         new_state = dict(state)
         new_state["status"] = "failed"

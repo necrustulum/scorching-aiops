@@ -14,6 +14,7 @@ import {
   LucideIcon,
 } from 'lucide-react';
 import Link from 'next/link';
+import { AgentStatusBadge, AgentStatus } from './components/AgentStatusBadge';
 
 interface Incident {
   id: string;
@@ -22,6 +23,7 @@ interface Incident {
   status: string;
   timestamp: string;
   description?: string;
+  agent_status?: AgentStatus;
 }
 
 interface PlatformMetrics {
@@ -64,7 +66,10 @@ const MetricCard = ({
 
   return (
     <div className="glass-card rounded-[28px]" style={{ padding: '2.5rem 2rem' }}>
-      <div className="flex items-start justify-between" style={{ marginBottom: '1.5rem' }}>
+      <div
+        className="flex items-start justify-between"
+        style={{ marginBottom: '1.5rem' }}
+      >
         <div
           className={`bg-gradient-to-br ${colorClasses[color]} p-5 rounded-3xl backdrop-blur-sm border border-white/10`}
         >
@@ -101,33 +106,58 @@ const IncidentRow = ({ incident }: { incident: Incident }) => {
     Incident['severity'],
     { bg: string; border: string; text: string }
   > = {
-    critical: { bg: 'bg-red-500/10', border: 'border-red-500/30', text: 'text-red-200' },
-    high: { bg: 'bg-orange-500/10', border: 'border-orange-500/30', text: 'text-orange-200' },
-    medium: { bg: 'bg-yellow-500/10', border: 'border-yellow-500/30', text: 'text-yellow-200' },
-    low: { bg: 'bg-zinc-500/10', border: 'border-zinc-500/30', text: 'text-zinc-300' },
+    critical: {
+      bg: 'bg-red-500/10',
+      border: 'border-red-500/30',
+      text: 'text-red-200',
+    },
+    high: {
+      bg: 'bg-orange-500/10',
+      border: 'border-orange-500/30',
+      text: 'text-orange-200',
+    },
+    medium: {
+      bg: 'bg-yellow-500/10',
+      border: 'border-yellow-500/30',
+      text: 'text-yellow-200',
+    },
+    low: {
+      bg: 'bg-zinc-500/10',
+      border: 'border-zinc-500/30',
+      text: 'text-zinc-300',
+    },
   };
 
   const config = severityConfig[incident.severity] || severityConfig.low;
+  const agentStatus: AgentStatus = incident.agent_status ?? 'not_run';
 
   return (
     <Link href={`/aiops/incidents/${incident.id}`}>
       <div
         className="glass-interactive rounded-[24px]"
         style={{ padding: '1.5rem', marginBottom: '1rem' }}
-      >  
-      </div>
-      <div className="glass-interactive rounded-[24px]" style={{ padding: '1.5rem', marginBottom: '1rem' }}>
+      >
         <div className="flex items-center justify-between">
-          <div className="flex items-center space-x-6">
-            <span
-              className={`px-4 py-2 text-xs font-bold rounded-full border ${config.bg} ${config.border} ${config.text}`}
-            >
-              {incident.severity.toUpperCase()}
-            </span>
-            <span className="font-mono text-base text-indigo-300 group-hover:text-indigo-200 transition-colors">
-              {incident.id}
-            </span>
-            <span className="text-sm text-white/70 hidden lg:block">{incident.type}</span>
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center space-x-6">
+              <span
+                className={`px-4 py-2 text-xs font-bold rounded-full border ${config.bg} ${config.border} ${config.text}`}
+              >
+                {incident.severity.toUpperCase()}
+              </span>
+              <span className="font-mono text-base text-indigo-300 group-hover:text-indigo-200 transition-colors">
+                {incident.id}
+              </span>
+              <span className="text-sm text-white/70 hidden lg:block">
+                {incident.type}
+              </span>
+            </div>
+            <div className="flex items-center gap-3">
+              <span className="text-xs text-white/50 capitalize">
+                Status: {incident.status}
+              </span>
+              <AgentStatusBadge status={agentStatus} />
+            </div>
           </div>
           <div className="flex items-center space-x-4">
             <span className="text-xs text-white/40">
@@ -179,8 +209,14 @@ export default function DashboardPage() {
       <Toaster position="top-right" />
 
       {/* Header */}
-      <section className="glass-card rounded-[28px]" style={{ padding: '2.5rem 2.5rem', marginBottom: '3rem' }}>
-        <h1 className="text-4xl font-bold text-white tracking-tight" style={{ marginBottom: '0.75rem' }}>
+      <section
+        className="glass-card rounded-[28px]"
+        style={{ padding: '2.5rem 2.5rem', marginBottom: '3rem' }}
+      >
+        <h1
+          className="text-4xl font-bold text-white tracking-tight"
+          style={{ marginBottom: '0.75rem' }}
+        >
           Platform Overview
         </h1>
         <p className="text-white/65 text-base">
@@ -189,7 +225,10 @@ export default function DashboardPage() {
       </section>
 
       {/* KPI Grid */}
-      <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-8" style={{ marginBottom: '3rem' }}>
+      <section
+        className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-8"
+        style={{ marginBottom: '3rem' }}
+      >
         <MetricCard
           title="Active Incidents"
           value={metrics?.active_incidents ?? 0}
@@ -222,14 +261,23 @@ export default function DashboardPage() {
         />
       </section>
 
-      <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6" style={{ marginBottom: '3rem' }}>
-        {/* новая карточка прогноза Detect→Predict */}
+      <section
+        className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6"
+        style={{ marginBottom: '3rem' }}
+      >
+        {/* Карточка прогноза Detect→Predict */}
         <MetricsForecastCard />
       </section>
 
       {/* Active Incidents */}
-      <section className="glass-strong rounded-[28px]" style={{ padding: '3rem 2.5rem' }}>
-        <div className="flex items-center justify-between" style={{ marginBottom: '2.5rem' }}>
+      <section
+        className="glass-strong rounded-[28px]"
+        style={{ padding: '3rem 2.5rem' }}
+      >
+        <div
+          className="flex items-center justify-between"
+          style={{ marginBottom: '2.5rem' }}
+        >
           <h2 className="text-3xl font-bold text-white flex items-center">
             <Activity className="mr-4 text-indigo-400" size={32} strokeWidth={1.5} />
             Active Incidents
@@ -238,9 +286,19 @@ export default function DashboardPage() {
         </div>
         <div>
           {incidents.length === 0 ? (
-            <div className="text-center" style={{ paddingTop: '5rem', paddingBottom: '5rem' }}>
-              <ShieldCheck className="w-20 h-20 text-emerald-400 mx-auto" strokeWidth={1.5} style={{ marginBottom: '2rem' }} />
-              <p className="text-white text-2xl font-semibold" style={{ marginBottom: '0.75rem' }}>
+            <div
+              className="text-center"
+              style={{ paddingTop: '5rem', paddingBottom: '5rem' }}
+            >
+              <ShieldCheck
+                className="w-20 h-20 text-emerald-400 mx-auto"
+                strokeWidth={1.5}
+                style={{ marginBottom: '2rem' }}
+              />
+              <p
+                className="text-white text-2xl font-semibold"
+                style={{ marginBottom: '0.75rem' }}
+              >
                 All Systems Operational
               </p>
               <p className="text-white/50 text-base">No active incidents detected</p>

@@ -14,6 +14,7 @@ import asyncio
 import requests
 import httpx  # <-- Добавлен импорт для DevInfra proxy
 import uuid
+from explain_chain import run_explain_chain
 
 from aiokafka import AIOKafkaProducer  # <-- Kafka producer
 
@@ -209,6 +210,224 @@ class Neo4jConnection:
 
     def get_session(self):
         return self.driver.session()
+
+
+class ExplainResponse(BaseModel):
+    explanation: str
+
+class OrchestratorRunRequest(BaseModel):
+    incident_id: str
+    max_attempts: int = 2
+    auto_apply: bool = False
+
+class OrchestratorRunResponse(BaseModel):
+    state: Dict[str, Any]
+
+AIOPS_ORCH_URL = os.getenv(
+    "AIOPS_ORCH_URL",
+    "http://aiops-orchestrator.platform-aiops-orchestrator.svc:8001",
+)
+
+@app.get("/api/incidents/{incident_id}/explain", response_model=ExplainResponse)
+async def explain_incident(incident_id: str):
+    # 1) забираем RCA и диагностику (у тебя эти эндпоинты уже есть) [attached_file:39]
+    async with httpx.AsyncClient() as client:
+        rca = (await client.get(f"http://localhost:8000/api/incidents/{incident_id}/rca")).json()
+        diag = (await client.get(f"http://localhost:8000/api/incidents/{incident_id}/diagnosis")).json()
+
+    # 2) подбираем несколько ссылок на доку (можно сделать маппинг по типу ресурса)
+    docs_urls = [
+        "https://kubernetes.io/docs/concepts/workloads/controllers/deployment/",
+        "https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/",
+    ]
+
+    explanation = await run_explain_chain(rca_graph=rca, k8s_diagnosis=diag, docs_urls=docs_urls)
+    return ExplainResponse(explanation=explanation)
+
+@app.post("/api/aiops/incidents/run", response_model=OrchestratorRunResponse)
+async def proxy_run_orchestrator(req: OrchestratorRunRequest):
+    """
+    Прокси для AIOps Orchestrator.
+    Вызывает /api/aiops/incidents/run в сервисе aiops-orchestrator.
+    UI дергает только этот эндпоинт.
+    """
+    async with httpx.AsyncClient(timeout=600.0) as client:
+        resp = await client.post(
+            f"{AIOPS_ORCH_URL}/api/aiops/incidents/run",
+            params={"auto_apply": req.auto_apply},
+            json={"incident_id": req.incident_id, "max_attempts": req.max_attempts},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    return OrchestratorRunResponse(state=data.get("state", {}))
+
+
+class AgentAuditRequest(BaseModel):
+    incident_id: str
+    audit: List[Dict[str, Any]]
+
+
+@app.post("/api/aiops/audit")
+async def save_agent_audit(req: AgentAuditRequest):
+    """
+    Вызывается AIOps Orchestrator после каждого прогона графа.
+    Сохраняет audit[] в ClickHouse для дальнейшего отображения в UI.
+    """
+    # преобразуем сырые dict'ы в AgentAuditEntry
+    entries: List[AgentAuditEntry] = []
+    for item in req.audit:
+        entries.append(
+            AgentAuditEntry(
+                timestamp=item.get("ts") or item.get("timestamp", ""),
+                incident_id=req.incident_id,
+                step=item.get("step", ""),
+                status=item.get("status", ""),
+                details=item.get("details", ""),
+            )
+        )
+
+    try:
+        await _insert_agent_audit(entries)
+    except Exception as e:
+        logger.error(f"Agent audit insert error for {req.incident_id}: {e}")
+        raise HTTPException(status_code=500, detail="Failed to store agent audit")
+
+    return {"status": "ok", "count": len(entries)}
+
+
+class AgentAuditEntry(BaseModel):
+    timestamp: str
+    incident_id: str
+    step: str
+    status: str
+    details: str
+
+
+def _escape_sql_string(s: str) -> str:
+    # простой экранировщик для внутренних ID/строк
+    return s.replace("\\", "\\\\").replace("'", "\\'")
+
+
+async def _insert_agent_audit(rows: List[AgentAuditEntry]) -> None:
+    """
+    Вставка аудита агента в ClickHouse (таблица otel.agent_audit).
+    Формат таблицы: (timestamp DateTime64, incident_id String, step String, status String, details String)
+    """
+    if not rows:
+        return
+
+    values = []
+    for e in rows:
+        values.append(
+            "('{ts}', '{id}', '{step}', '{status}', '{details}')".format(
+                ts=_escape_sql_string(e.timestamp),
+                id=_escape_sql_string(e.incident_id),
+                step=_escape_sql_string(e.step),
+                status=_escape_sql_string(e.status),
+                details=_escape_sql_string(e.details),
+            )
+        )
+
+    sql = (
+        "INSERT INTO otel.agent_audit "
+        "(timestamp, incident_id, step, status, details) VALUES "
+        + ",".join(values)
+    )
+
+    async with httpx.AsyncClient(auth=(CLICKHOUSE_USER, CLICKHOUSE_PASSWORD)) as client:
+        resp = await client.post(
+            CLICKHOUSE_HTTP_URL,
+            params={"query": sql},
+            timeout=5.0,
+        )
+        resp.raise_for_status()
+
+
+async def _select_agent_audit(incident_id: str, limit: int = 100) -> List[AgentAuditEntry]:
+    sql = (
+        "SELECT toString(timestamp) AS ts, incident_id, step, status, details "
+        "FROM otel.agent_audit "
+        f"WHERE incident_id = '{_escape_sql_string(incident_id)}' "
+        "ORDER BY timestamp ASC "
+        f"LIMIT {int(limit)} "
+        "FORMAT JSON"
+    )
+
+    async with httpx.AsyncClient(auth=(CLICKHOUSE_USER, CLICKHOUSE_PASSWORD)) as client:
+        resp = await client.get(
+            CLICKHOUSE_HTTP_URL,
+            params={"query": sql},
+            timeout=5.0,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+
+    # ClickHouse JSON: {"data": [...]} — так же, как ты уже используешь в /apiaudit-logs. [attached_file:532]
+    entries: List[AgentAuditEntry] = []
+    for row in data.get("data", []):
+        entries.append(
+            AgentAuditEntry(
+                timestamp=row.get("ts", ""),
+                incident_id=row.get("incident_id", ""),
+                step=row.get("step", ""),
+                status=row.get("status", ""),
+                details=row.get("details", ""),
+            )
+        )
+    return entries
+
+
+# --- Agent status derived from agent_audit (for dashboard & incident list) ---
+
+async def get_agent_status_for_incident(incident_id: str) -> str:
+    """
+    Возвращает агрегированный статус AIOps‑агента по инциденту.
+    Значения:
+      - not_run
+      - planned
+      - attempted
+      - resolved
+      - failed
+    """
+    try:
+        # Берём только последнюю запись по времени
+        entries = await select_agent_audit(incident_id=incident_id, limit=1)
+    except Exception as e:
+        logger.error(f"Agent status fetch error for {incident_id}: {e}")
+        return "not_run"
+
+    if not entries:
+        return "not_run"
+
+    last = entries[-1]
+    step = (last.step or "").lower()
+    status = (last.status or "").lower()
+
+    if step == "verify" and status == "ok":
+        return "resolved"
+    if step == "verify" and status == "error":
+        return "failed"
+    if step == "plan" and status == "ok":
+        return "planned"
+    # всё остальное считаем попыткой
+    return "attempted"
+
+
+@app.get(
+    "/api/incidents/{incident_id}/agent-audit",
+    response_model=List[AgentAuditEntry],
+)
+async def get_agent_audit(incident_id: str, limit: int = 100):
+    """
+    Возвращает Agent Timeline для инцидента.
+    Используется UI для блока "Agent Timeline".
+    """
+    try:
+        entries = await _select_agent_audit(incident_id=incident_id, limit=limit)
+        return entries
+    except Exception as e:
+        logger.error(f"Agent audit fetch error for {incident_id}: {e}")
+        raise HTTPException(status_code=500, detail="Failed to fetch agent audit")
 
 
 neo4j_conn = Neo4jConnection()
@@ -1175,32 +1394,37 @@ async def get_incidents(
             for record in result:
                 rca = record["rca"]
                 cause = record["cause"]
-                affected_services = record["affected_services"]
-                root_causes = record["root_causes"]
+                affected_services = record["affectedservices"]
+                root_causes = record["rootcauses"]
 
                 timestamp = rca.get("timestamp")
-                if hasattr(timestamp, "iso_format"):
-                    timestamp_str = timestamp.iso_format()
+                if hasattr(timestamp, "isoformat"):
+                    timestamp_str = timestamp.isoformat()
                 else:
                     timestamp_str = str(timestamp)
 
+                incident_id = rca.get("id")
+
+                # считаем статус агента по ClickHouse-аудиту
+                agent_status = await get_agent_status_for_incident(incident_id)
+
                 incident = {
-                    "id": rca.get("id"),
+                    "id": incident_id,
                     "type": rca.get("type", "unknown"),
                     "confidence": rca.get("confidence", 0.0),
                     "timestamp": timestamp_str,
-                    "description": rca.get("description", ""),
+                    "description": rca.get("description"),
                     "severity": rca.get("severity", "medium"),
                     "status": rca.get("status", "new"),
-                    "remediation_playbook": rca.get("remediation_playbook"),
-                    "remediation_success": rca.get("remediation_success"),
-                    "remediation_timestamp": rca.get("remediation_timestamp"),
-                    "root_cause": dict(cause) if cause else None,
-                    "affected_services": [
-                        dict(service) for service in affected_services if service
-                    ],
-                    "root_causes": root_causes,
+                    "remediation_playbook": rca.get("remediationplaybook"),
+                    "remediationsuccess": rca.get("remediationsuccess"),
+                    "remediationtimestamp": rca.get("remediationtimestamp"),
+                    "rootcause": dict(cause) if cause else None,
+                    "affectedservices": [dict(s) for s in affected_services if s],
+                    "rootcauses": root_causes,
+                    "agent_status": agent_status,
                 }
+
                 incidents.append(incident)
 
             return {
@@ -1242,26 +1466,31 @@ async def get_incident(incident_id: str):
             affected_services = record["affected_services"]
 
             timestamp = rca.get("timestamp")
-            timestamp_str = (
-                timestamp.iso_format()
-                if hasattr(timestamp, "iso_format")
-                else str(timestamp)
-            )
+            if hasattr(timestamp, "isoformat"):
+                timestamp_str = timestamp.isoformat()
+            else:
+                timestamp_str = str(timestamp)
+
+            incident_id_val = rca.get("id")
+
+            # НОВОЕ: статус AIOps‑агента по ClickHouse‑аудиту
+            agent_status = await get_agent_status_for_incident(incident_id_val)
 
             return {
-                "incident": {
-                    "id": rca.get("id"),
-                    "type": rca.get("type"),
-                    "confidence": rca.get("confidence"),
-                    "timestamp": timestamp_str,
-                    "description": rca.get("description"),
-                    "severity": rca.get("severity"),
-                    "status": rca.get("status"),
-                    "root_cause": dict(cause) if cause else None,
-                    "affected_services": [dict(service) for service in affected_services],
-                }
+                "id": incident_id_val,
+                "type": rca.get("type"),
+                "confidence": rca.get("confidence"),
+                "timestamp": timestamp_str,
+                "description": rca.get("description"),
+                "severity": rca.get("severity"),
+                "status": rca.get("status"),
+                "rootcause": dict(cause) if cause else None,
+                "affectedservices": [dict(service) for service in affected_services],
+                "agent_status": agent_status,
             }
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error fetching incident {incident_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))

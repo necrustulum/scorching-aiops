@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { Toaster, toast } from 'react-hot-toast';
 import {
@@ -32,6 +32,7 @@ interface IncidentDetails {
   validationerrors?: Record<string, any> | null;
 }
 
+// RCA‑граф
 interface RcaGraphData {
   nodes: {
     id: string;
@@ -48,9 +49,20 @@ interface RcaGraphData {
   }[];
 }
 
+// AI‑объяснение + список доков, которые агент читал
 interface Explanation {
   explanation: string;
   model: string;
+  docs_urls?: string[];
+}
+
+// Agent Timeline (то, что возвращает /api/incidents/{id}/agent-audit)
+interface AgentAuditEntry {
+  timestamp: string;
+  incident_id: string;
+  step: string;
+  status: string;
+  details: string;
 }
 
 export default function IncidentDetailPage() {
@@ -66,7 +78,7 @@ export default function IncidentDetailPage() {
   const [rcaGraph, setRcaGraph] = useState<RcaGraphData | null>(null);
   const [rcaLoading, setRcaLoading] = useState<boolean>(true);
 
-  // модель+dry‑run для DevInfra и его состояние
+  // DevInfra: vLLM primary, Ollama fallback
   const [devinfraModel, setDevinfraModel] = useState<string>('qwen2.5-coder:1.5b');
   const [devinfraModels, setDevinfraModels] = useState<string[]>([]);
   const [devinfraLoadingModels, setDevinfraLoadingModels] = useState(false);
@@ -76,6 +88,12 @@ export default function IncidentDetailPage() {
   const [devinfraApplyLoading, setDevinfraApplyLoading] = useState(false);
   const [devinfraDryRun, setDevinfraDryRun] = useState<boolean>(true);
   const [devinfraLastResult, setDevinfraLastResult] = useState<any | null>(null);
+
+  // AIOps Orchestrator (agentic loop)
+  const [agentRunning, setAgentRunning] = useState(false);
+  const [agentState, setAgentState] = useState<any | null>(null);
+  const [agentAudit, setAgentAudit] = useState<AgentAuditEntry[]>([]);
+  const [agentError, setAgentError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!id) return;
@@ -102,7 +120,7 @@ export default function IncidentDetailPage() {
       });
   }, [id]);
 
-    // DevInfra: vLLM primary, Ollama fallback
+  // DevInfra: vLLM primary, Ollama fallback
   useEffect(() => {
     const loadDevinfraModels = async () => {
       setDevinfraLoadingModels(true);
@@ -133,6 +151,23 @@ export default function IncidentDetailPage() {
 
     loadDevinfraModels().catch(console.error);
   }, []);
+
+  // Загрузка Agent Timeline
+  const loadAgentAudit = useCallback(async () => {
+    if (!id) return;
+    try {
+      const res = await fetch(`/api/incidents/${encodeURIComponent(id)}/agent-audit`);
+      if (!res.ok) throw new Error(await res.text());
+      const data = (await res.json()) as AgentAuditEntry[];
+      setAgentAudit(data || []);
+    } catch (e) {
+      console.error('Failed to load agent audit', e);
+    }
+  }, [id]);
+
+  useEffect(() => {
+    loadAgentAudit().catch(console.error);
+  }, [loadAgentAudit]);
 
   const handleFeedback = async (isFalsePositive: boolean) => {
     const toastId = toast.loading('Submitting feedback...');
@@ -224,6 +259,48 @@ export default function IncidentDetailPage() {
     }
   };
 
+  // Запуск AIOps‑агента (оркестратора)
+  const handleRunAgent = async () => {
+    if (!incident) return;
+    setAgentRunning(true);
+    setAgentError(null);
+    const toastId = toast.loading('Running AIOps agent...');
+
+    try {
+      const res = await fetch('/api/aiops/incidents/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          incident_id: incident.id,
+          max_attempts: 2,
+          auto_apply: false, // в проде держим только dry-run
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Agent run failed');
+
+      setAgentState(data.state || {});
+      toast.success('AIOps agent run completed', { id: toastId });
+
+      // обновляем таймлайн и инцидент
+      await loadAgentAudit();
+      try {
+        const incRes = await fetch(`/api/incidents/${incident.id}`);
+        const incData = await incRes.json();
+        setIncident(incData);
+      } catch (e) {
+        console.error('Failed to refresh incident after agent run', e);
+      }
+    } catch (e) {
+      console.error(e);
+      setAgentError((e as Error).message);
+      toast.error('AIOps agent error', { id: toastId });
+    } finally {
+      setAgentRunning(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="min-h-screen gradient-bg flex items-center justify-center">
@@ -258,6 +335,8 @@ export default function IncidentDetailPage() {
     medium: 'text-yellow-400 bg-yellow-500/20 border-yellow-500/50',
     low: 'text-gray-400 bg-gray-500/20 border-gray-500/50',
   };
+
+  const agentStatus = agentState?.status as string | undefined;
 
   return (
     <div className="min-h-screen gradient-bg-warm p-8">
@@ -379,9 +458,30 @@ export default function IncidentDetailPage() {
                   <p className="text-white/90 whitespace-pre-wrap leading-relaxed">
                     {explanation.explanation}
                   </p>
-                  <p className="text-white/50 text-xs mt-6">
+                  <p className="text-white/50 text-xs mt-4">
                     Powered by {explanation.model}
                   </p>
+
+                  {/* Docs consulted */}
+                  {explanation.docs_urls && explanation.docs_urls.length > 0 && (
+                    <div className="mt-4">
+                      <p className="text-white/60 text-xs mb-1">Docs consulted</p>
+                      <ul className="list-disc list-inside text-xs text-blue-200 space-y-1">
+                        {explanation.docs_urls.map((u) => (
+                          <li key={u}>
+                            <a
+                              href={u}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="hover:underline"
+                            >
+                              {u}
+                            </a>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 </>
               ) : (
                 <p className="text-white/60">
@@ -418,6 +518,96 @@ export default function IncidentDetailPage() {
                   </p>
                 </div>
               )}
+            </div>
+
+            {/* AIOps Orchestrator */}
+            <div className="glass-strong p-6 rounded-3xl">
+              <div className="flex items-center justify-between mb-3">
+                <div className="flex items-center text-white">
+                  <Bot className="mr-2 text-sky-400" size={18} />
+                  <h3 className="font-semibold text-sm">AIOps Orchestrator</h3>
+                </div>
+                {agentStatus && (
+                  <span className="px-2 py-1 rounded-full text-[11px] font-mono bg-blue-500/10 text-blue-200 border border-blue-500/40">
+                    state.status: {agentStatus}
+                  </span>
+                )}
+              </div>
+
+              <p className="text-xs text-white/60 mb-3">
+                Запускает цикл Observe → Analyze → Plan → Apply → Verify.
+                По умолчанию выполняет только безопасный dry-run.
+              </p>
+
+              <button
+                type="button"
+                onClick={handleRunAgent}
+                disabled={agentRunning}
+                className="w-full glass-interactive py-2.5 rounded-xl text-white font-medium flex items-center justify-center gap-2 disabled:opacity-60"
+              >
+                {agentRunning ? (
+                  <>
+                    <span className="animate-spin w-4 h-4 border-2 border-white/40 border-t-white rounded-full" />
+                    <span>Running agent...</span>
+                  </>
+                ) : (
+                  <>
+                    <Play size={16} />
+                    <span>Run Agentic Remediation</span>
+                  </>
+                )}
+              </button>
+
+              {agentError && (
+                <p className="mt-2 text-xs text-red-300">
+                  Agent error: {agentError}
+                </p>
+              )}
+
+              {/* Agent Timeline */}
+              <div className="mt-4">
+                <h4 className="text-xs font-semibold text-white mb-1">
+                  Agent Timeline
+                </h4>
+                {agentAudit.length === 0 ? (
+                  <p className="text-[11px] text-white/50">
+                    Нет записей — агент ещё не запускался для этого инцидента.
+                  </p>
+                ) : (
+                  <div className="border border-white/10 rounded-xl bg-black/40 max-h-56 overflow-auto text-xs">
+                    <table className="min-w-full text-left">
+                      <thead className="bg-white/5 sticky top-0">
+                        <tr>
+                          <th className="px-2 py-1 w-32">Время</th>
+                          <th className="px-2 py-1 w-24">Шаг</th>
+                          <th className="px-2 py-1 w-20">Статус</th>
+                          <th className="px-2 py-1">Детали</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {agentAudit.map((e, idx) => (
+                          <tr key={idx} className="border-t border-white/5">
+                            <td className="px-2 py-1 text-[10px] text-white/60">
+                              {e.timestamp}
+                            </td>
+                            <td className="px-2 py-1">{e.step}</td>
+                            <td
+                              className={`px-2 py-1 ${
+                                e.status === 'ok'
+                                  ? 'text-emerald-300'
+                                  : 'text-red-300'
+                              }`}
+                            >
+                              {e.status}
+                            </td>
+                            <td className="px-2 py-1">{e.details}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* DevInfra Automation */}
