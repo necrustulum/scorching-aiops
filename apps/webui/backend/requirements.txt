@@ -13,3 +13,7 @@ kubernetes==29.0.0             # Python‑клиент Kubernetes для /api/ad
 
 # опционально, но удобно
 python-dotenv==1.0.1           # локальная загрузка .env при dev‑запуске [web:591]
+
+langchain-core==1.1.0
+langchain-openai==1.1.0
+

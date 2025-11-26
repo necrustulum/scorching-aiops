@@ -3,5 +3,6 @@ fastapi
 uvicorn[standard]
 httpx
 langgraph
-langchain
-langchain-openai
+langchain-core==1.1.0
+langchain-openai==1.1.0
+
