@@ -198,7 +198,7 @@ class IncidentDevInfraApplyResponse(BaseModel):
 
 # --- Database Connections ---
 
-class Neo4jConnection:
+class neo4j_connection:
     def __init__(self):
         self.driver = GraphDatabase.driver(
             os.getenv("NEO4J_URI", "bolt://neo4j.platform-neo4j.svc:7687"),
@@ -430,7 +430,7 @@ async def get_agent_audit(incident_id: str, limit: int = 100):
         raise HTTPException(status_code=500, detail="Failed to fetch agent audit")
 
 
-neo4j_conn = Neo4jConnection()
+neo4j_conn = neo4j_connection()
 
 # ClickHouse & Refact configuration
 CLICKHOUSE_HTTP_URL = os.getenv(
@@ -1661,7 +1661,7 @@ def find_autonomous_incidents(limit: int = 5) -> List[str]:
 
     ids: List[str] = []
     try:
-        with neo4jconn.getsession() as session:
+        with neo4j_conn.getsession() as session:
             res = session.run(
                 cypher,
                 types=type_list,
@@ -1696,7 +1696,7 @@ def mark_autorem_checked(incident_id: str, success: bool | None) -> None:
         rca.autorem_last_result = $result
     """
     try:
-        with neo4jconn.getsession() as session:
+        with neo4j_conn.getsession() as session:
             session.run(cypher, id=incident_id, result=result_str)
     except Exception as e:
         logger.error(f"Failed to mark autorem_checked for {incident_id}: {e}")
@@ -1730,7 +1730,7 @@ async def create_devinfra_plan_for_incident(
 ):
     # 1. достаём инцидент и сервис из Neo4j
     try:
-        with neo4jconn.getsession() as session:
+        with neo4j_conn.getsession() as session:
             rec = session.run(
                 """
                 MATCH (rca:RCAFinding {id: $id})
@@ -1785,7 +1785,7 @@ async def create_devinfra_plan_for_incident(
     # 3. сохраняем ChangePlan в Neo4j
     plan_id = f"plan-{incident_id}-{datetime.utcnow().isoformat()}"
     try:
-        with neo4jconn.getsession() as session:
+        with neo4j_conn.getsession() as session:
             session.run(
                 """
                 MATCH (rca:RCAFinding {id: $id})
@@ -1829,7 +1829,7 @@ async def apply_devinfra_plan_for_incident(
 ):
     # 1. достаём последний ChangePlan и сам инцидент
     try:
-        with neo4jconn.getsession() as session:
+        with neo4j_conn.getsession() as session:
             rec = session.run(
                 """
                 MATCH (rca:RCAFinding {id: $id})
@@ -1903,7 +1903,7 @@ async def apply_devinfra_plan_for_incident(
 
     # 4. обновляем RCA и Ticket в Neo4j
     try:
-        with neo4jconn.getsession() as session:
+        with neo4j_conn.getsession() as session:
             session.run(
                 """
                 MATCH (rca:RCAFinding {id: $id})
