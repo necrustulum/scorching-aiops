@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from typing import Any, Dict
+from typing import Any
 
 import httpx
 from langchain_core.prompts import ChatPromptTemplate
@@ -51,15 +51,20 @@ def build_explain_chain():
         ]
     )
 
-    llm = build_chat_llm()
-    return prompt | llm
+    llm, model_name = build_chat_llm()
+    # Возвращаем сразу и chain, и имя модели
+    chain = prompt | llm
+    return chain, model_name
 
 
 async def run_explain_chain(
     rca_graph: Any,
     k8s_diagnosis: Any,
     docs_urls: list[str],
-) -> str:
+) -> tuple[str, str]:
+    """
+    Возвращает (explanation_text, model_name).
+    """
     docs_snippets: list[str] = []
     for url in docs_urls:
         try:
@@ -69,7 +74,7 @@ async def run_explain_chain(
         except Exception:
             continue
 
-    chain = build_explain_chain()
+    chain, model_name = build_explain_chain()
     result = await chain.ainvoke(
         {
             "rca_graph": rca_graph,
@@ -77,4 +82,4 @@ async def run_explain_chain(
             "docs_snippets": "\n\n".join(docs_snippets),
         }
     )
-    return str(result.content)
+    return str(result.content), model_name

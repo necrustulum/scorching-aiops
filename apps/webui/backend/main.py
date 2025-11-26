@@ -2051,70 +2051,53 @@ def build_rca_subgraph_json(incident_id: str) -> Dict[str, Any]:
 
 @app.get("/api/incidents/{incident_id}/explanation")
 async def explain_incident_rca(incident_id: str):
-    """LLM-объяснение RCA с нормализацией DateTime."""
+    """LLM-объяснение RCA с динамическим выбором модели (vLLM или Ollama)."""
     try:
         graph_json = build_rca_subgraph_json(incident_id)
-        
-        if not graph_json or not graph_json.get("nodes"):
-            return {
-                "incident_id": incident_id,
-                "explanation": "RCA граф пока не построен. Проверьте aiops-correlator.",
-                "model": "N/A"
-            }
-        
-        graph_str = json.dumps(graph_json, ensure_ascii=False, indent=2)
-        
-        prompt = (
-            "AIOps анализ Kubernetes инцидента.\n"
-            "JSON граф Neo4j — узлы, связи. Кратко:\n"
-            "1) Root cause\n2) Затронутые сервисы\n3) Ремедиация\n\n"
-            f"{graph_str}\n"
-        )
-        
-        headers = {"Content-Type": "application/json"}
-        if REFACT_API_KEY:
-            headers["Authorization"] = f"Bearer {REFACT_API_KEY}"
-        
-        payload = {
-            "model": REFACT_MODEL,
-            "messages": [
-                {"role": "system", "content": "SRE AIOps ассистент."},
-                {"role": "user", "content": prompt},
-            ],
-            "temperature": 0.2,
-            "max_tokens": 400,
+    except Exception as e:
+        logger.error(f"Failed to build RCA subgraph for {incident_id}: {e}")
+        return {
+            "incident_id": incident_id,
+            "explanation": f"Не удалось собрать RCA-граф: {e}",
+            "model": "error",
         }
-        
-        try:
-            resp = requests.post(
-                f"{REFACT_URL.rstrip('/')}/v1/chat/completions",
-                json=payload,
-                headers=headers,
-                timeout=30,
-            )
-            resp.raise_for_status()
-        except Exception as e:
-            logger.error(f"Refact error: {e}")
-            return {
-                "incident_id": incident_id,
-                "explanation": f"LLM недоступен. Граф содержит {len(graph_json.get('nodes', []))} узлов.",
-                "model": REFACT_MODEL
-            }
-        
-        data = resp.json()
-        explanation_text = data["choices"][0]["message"]["content"]
-        
+
+    # Нет графа — нет смысла звать LLM
+    if not graph_json or not graph_json.get("nodes"):
+        return {
+            "incident_id": incident_id,
+            "explanation": "RCA граф пока не построен. Проверьте aiops-correlator.",
+            "model": "N/A",
+        }
+
+    try:
+        # Пока передаем пустую диагностику и список доков; при желании можно
+        # добавить реальные k8s_diagnosis и docs_urls.
+        explanation_text, model_name = await run_explain_chain(
+            rca_graph=graph_json,
+            k8s_diagnosis="",
+            docs_urls=[],
+        )
         return {
             "incident_id": incident_id,
             "explanation": explanation_text,
-            "model": REFACT_MODEL
+            "model": model_name,  # фактически выбранная модель из llm_factory
         }
-    except Exception as e:
-        logger.error(f"Explanation error: {e}")
+
+    except APIConnectionError as e:
+        logger.error(f"LLM connection error for {incident_id}: {e}")
         return {
             "incident_id": incident_id,
-            "explanation": f"Ошибка: {str(e)}",
-            "model": "error"
+            "explanation": f"LLM недоступен. Граф содержит {len(graph_json.get('nodes', []))} узлов.",
+            "model": "offline",
+        }
+
+    except Exception as e:
+        logger.error(f"Explanation error for {incident_id}: {e}")
+        return {
+            "incident_id": incident_id,
+            "explanation": f"Ошибка генерации объяснения: {e}",
+            "model": "error",
         }
 
 
