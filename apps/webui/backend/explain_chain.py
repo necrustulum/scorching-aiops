@@ -6,7 +6,7 @@ from typing import Any, Dict
 import httpx
 from langchain_core.prompts import ChatPromptTemplate
 
-from .llm_factory import build_chat_llm
+from llm_factory import build_chat_llm
 
 AIOPS_ORCH_URL = os.getenv(
     "AIOPS_ORCH_URL",
