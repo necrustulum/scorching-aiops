@@ -4,6 +4,7 @@ from kubernetes import client as k8s_client, config as k8s_config  # k8s API
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from neo4j import GraphDatabase
+from neo4j.time import DateTime
 from typing import List, Dict, Optional, Any
 import os
 import json
@@ -18,6 +19,16 @@ from explain_chain import run_explain_chain
 from kubernetes.client.exceptions import ApiException
 
 from aiokafka import AIOKafkaProducer  # <-- Kafka producer
+
+def _normalize_value(val):
+    """Конвертирует Neo4j DateTime в JSON-сериализуемые типы."""
+    if isinstance(val, DateTime):
+        return val.to_native().isoformat()
+    if isinstance(val, list):
+        return [_normalize_value(v) for v in val]
+    if isinstance(val, dict):
+        return {k: _normalize_value(v) for k, v in val.items()}
+    return val
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -2009,29 +2020,32 @@ async def autonomous_devinfra_loop():
         await asyncio.sleep(AUTONOMOUS_POLL_INTERVAL)
 
 def build_rca_subgraph_json(incident_id: str) -> Dict[str, Any]:
-    """Small RCA subgraph around incident for LLM explanation."""
+    """Собирает RCA-подграф для LLM без параметризации пути."""
     cypher = """
     MATCH (i:RCAFinding {id: $id})
-    OPTIONAL MATCH path = (i)-[*1..3]-(n)
-    WITH i, nodes(path) AS ns, relationships(path) AS rs
-    UNWIND ns AS n
-    UNWIND rs AS r
-    WITH i, collect(DISTINCT n) AS nodes, collect(DISTINCT r) AS rels
+    OPTIONAL MATCH path = (i)-[rels*1..3]-(n)
+    WITH i,
+         collect(DISTINCT nodes(path)) AS nsets,
+         collect(DISTINCT rels) AS rsets
+    WITH i,
+         reduce(ns = [], n IN nsets | ns + n) AS nodes,
+         reduce(rs = [], r IN rsets | rs + r) AS rels
     RETURN i, nodes, rels
     """
     with neo4j_conn.get_session() as session:
         rec = session.run(cypher, id=incident_id).single()
         if not rec:
             return {}
+
         i = rec["i"]
-        nodes = rec["nodes"]
-        rels = rec["rels"]
+        nodes = rec["nodes"] or []
+        rels = rec["rels"] or []
 
     def serialize_node(n):
         return {
             "id": str(n.id),
             "labels": list(n.labels),
-            "properties": dict(n),
+            "properties": _normalize_value(dict(n)),
         }
 
     def serialize_rel(r):
@@ -2040,7 +2054,7 @@ def build_rca_subgraph_json(incident_id: str) -> Dict[str, Any]:
             "type": r.type,
             "start": str(r.start_node.id),
             "end": str(r.end_node.id),
-            "properties": dict(r),
+            "properties": _normalize_value(dict(r)),
         }
 
     return {
@@ -2050,62 +2064,73 @@ def build_rca_subgraph_json(incident_id: str) -> Dict[str, Any]:
     }
 
 
-@app.get(
-    "/api/incidents/{incident_id}/explanation", response_model=IncidentExplanation
-)
+@app.get("/api/incidents/{incident_id}/explanation")
 async def explain_incident_rca(incident_id: str):
-    """LLM-based explanation of RCA via Refact."""
-    graph_json = build_rca_subgraph_json(incident_id)
-    if not graph_json:
-        raise HTTPException(status_code=404, detail="Incident graph not found")
-
-    prompt = (
-        "Ты — AIOps-ассистент для Kubernetes-платформы.\n"
-        "Ниже дан JSON-фрагмент графа инцидента из Neo4j (узлы и связи).\n"
-        "Объясни на русском, какой узел является корневой причиной инцидента, "
-        "почему, и какие шаги ремедиации уже выполнены или требуются.\n\n"
-        f"{json.dumps(graph_json, ensure_ascii=False)}\n"
-    )
-
-    headers = {"Content-Type": "application/json"}
-    if REFACT_API_KEY:
-        headers["Authorization"] = f"Bearer {REFACT_API_KEY}"
-
-    payload = {
-        "model": REFACT_MODEL,
-        "messages": [
-            {
-                "role": "system",
-                "content": "Ты помогаешь SRE-инженеру разбирать инциденты.",
-            },
-            {"role": "user", "content": prompt},
-        ],
-        "temperature": 0.2,
-        "max_tokens": 400,
-    }
-
+    """LLM-объяснение RCA с нормализацией DateTime."""
     try:
-        resp = requests.post(
-            f"{REFACT_URL.rstrip('/')}/v1/chat/completions",
-            json=payload,
-            headers=headers,
-            timeout=30,
+        graph_json = build_rca_subgraph_json(incident_id)
+        
+        if not graph_json or not graph_json.get("nodes"):
+            return {
+                "incident_id": incident_id,
+                "explanation": "RCA граф пока не построен. Проверьте aiops-correlator.",
+                "model": "N/A"
+            }
+        
+        graph_str = json.dumps(graph_json, ensure_ascii=False, indent=2)
+        
+        prompt = (
+            "AIOps анализ Kubernetes инцидента.\n"
+            "JSON граф Neo4j — узлы, связи. Кратко:\n"
+            "1) Root cause\n2) Затронутые сервисы\n3) Ремедиация\n\n"
+            f"{graph_str}\n"
         )
-        resp.raise_for_status()
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Refact error: {e}")
-
-    data = resp.json()
-    try:
+        
+        headers = {"Content-Type": "application/json"}
+        if REFACT_API_KEY:
+            headers["Authorization"] = f"Bearer {REFACT_API_KEY}"
+        
+        payload = {
+            "model": REFACT_MODEL,
+            "messages": [
+                {"role": "system", "content": "SRE AIOps ассистент."},
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.2,
+            "max_tokens": 400,
+        }
+        
+        try:
+            resp = requests.post(
+                f"{REFACT_URL.rstrip('/')}/v1/chat/completions",
+                json=payload,
+                headers=headers,
+                timeout=30,
+            )
+            resp.raise_for_status()
+        except Exception as e:
+            logger.error(f"Refact error: {e}")
+            return {
+                "incident_id": incident_id,
+                "explanation": f"LLM недоступен. Граф содержит {len(graph_json.get('nodes', []))} узлов.",
+                "model": REFACT_MODEL
+            }
+        
+        data = resp.json()
         explanation_text = data["choices"][0]["message"]["content"]
-    except Exception:
-        raise HTTPException(status_code=500, detail="Invalid LLM response")
-
-    return IncidentExplanation(
-        incident_id=incident_id,
-        explanation=explanation_text,
-        model=REFACT_MODEL,
-    )
+        
+        return {
+            "incident_id": incident_id,
+            "explanation": explanation_text,
+            "model": REFACT_MODEL
+        }
+    except Exception as e:
+        logger.error(f"Explanation error: {e}")
+        return {
+            "incident_id": incident_id,
+            "explanation": f"Ошибка: {str(e)}",
+            "model": "error"
+        }
 
 
 def ensure_ticket_for_incident(

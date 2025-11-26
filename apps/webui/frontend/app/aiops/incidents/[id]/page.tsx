@@ -25,14 +25,11 @@ interface IncidentDetails {
   confidence: number;
   timestamp: string;
   remediation_playbook?: string;
-
-  // поля от AIOps‑backend / Neo4j
   remediationsuccess?: boolean;
   lastchangebranch?: string;
   validationerrors?: Record<string, any> | null;
 }
 
-// RCA‑граф
 interface RcaGraphData {
   nodes: {
     id: string;
@@ -49,14 +46,12 @@ interface RcaGraphData {
   }[];
 }
 
-// AI‑объяснение + список доков, которые агент читал
 interface Explanation {
   explanation: string;
   model: string;
   docs_urls?: string[];
 }
 
-// Agent Timeline (то, что возвращает /api/incidents/{id}/agent-audit)
 interface AgentAuditEntry {
   timestamp: string;
   incident_id: string;
@@ -74,11 +69,9 @@ export default function IncidentDetailPage() {
   const [explanation, setExplanation] = useState<Explanation | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // RCA‑граф
   const [rcaGraph, setRcaGraph] = useState<RcaGraphData | null>(null);
   const [rcaLoading, setRcaLoading] = useState<boolean>(true);
 
-  // DevInfra: vLLM primary, Ollama fallback
   const [devinfraModel, setDevinfraModel] = useState<string>('qwen2.5-coder:1.5b');
   const [devinfraModels, setDevinfraModels] = useState<string[]>([]);
   const [devinfraLoadingModels, setDevinfraLoadingModels] = useState(false);
@@ -89,7 +82,6 @@ export default function IncidentDetailPage() {
   const [devinfraDryRun, setDevinfraDryRun] = useState<boolean>(true);
   const [devinfraLastResult, setDevinfraLastResult] = useState<any | null>(null);
 
-  // AIOps Orchestrator (agentic loop)
   const [agentRunning, setAgentRunning] = useState(false);
   const [agentState, setAgentState] = useState<any | null>(null);
   const [agentAudit, setAgentAudit] = useState<AgentAuditEntry[]>([]);
@@ -120,7 +112,6 @@ export default function IncidentDetailPage() {
       });
   }, [id]);
 
-  // DevInfra: vLLM primary, Ollama fallback
   useEffect(() => {
     const loadDevinfraModels = async () => {
       setDevinfraLoadingModels(true);
@@ -152,7 +143,6 @@ export default function IncidentDetailPage() {
     loadDevinfraModels().catch(console.error);
   }, [devinfraModel]);
 
-  // Загрузка Agent Timeline
   const loadAgentAudit = useCallback(async () => {
     if (!id) return;
     try {
@@ -239,7 +229,6 @@ export default function IncidentDetailPage() {
 
       setDevinfraLastResult(data);
 
-      // перезагружаем инцидент, чтобы обновить статус / remediationsuccess
       try {
         const incRes = await fetch(`/api/incidents/${incident.id}`);
         const incData = await incRes.json();
@@ -259,7 +248,6 @@ export default function IncidentDetailPage() {
     }
   };
 
-  // Запуск AIOps‑агента (оркестратора)
   const handleRunAgent = async () => {
     if (!incident) return;
     setAgentRunning(true);
@@ -273,7 +261,7 @@ export default function IncidentDetailPage() {
         body: JSON.stringify({
           incident_id: incident.id,
           max_attempts: 2,
-          auto_apply: false, // в проде держим только dry-run
+          auto_apply: false,
         }),
       });
 
@@ -283,7 +271,6 @@ export default function IncidentDetailPage() {
       setAgentState(data.state || {});
       toast.success('AIOps agent run completed', { id: toastId });
 
-      // обновляем таймлайн и инцидент
       await loadAgentAudit();
       try {
         const incRes = await fetch(`/api/incidents/${incident.id}`);
@@ -448,14 +435,57 @@ export default function IncidentDetailPage() {
               </div>
             </div>
 
-            {/* AI Analysis */}
-            <div className="glass-strong rounded-3xl" style={{ padding: '2.5rem' }}>
-              <div
-                className="flex items-center gap-3"
-                style={{ marginBottom: '2rem' }}
-              >
+            {/* Root Cause Graph - UPDATED STYLING */}
+            <div className="glass-card rounded-28px" style={{ padding: '2.5rem' }}>
+              <div className="flex items-center gap-3" style={{ marginBottom: '2rem' }}>
                 <div
-                  className="rounded-3xl bg-gradient-to-br from-cyan-400 via-blue-500 to-indigo-600 flex items-center justify-center shadow-xl shadow-blue-500/40"
+                  className="rounded-28px bg-gradient-to-br from-purple-400 via-pink-500 to-rose-500 flex items-center justify-center shadow-xl shadow-purple-500/40"
+                  style={{ height: '56px', width: '56px' }}
+                >
+                  <Share2 className="text-white" size={28} strokeWidth={1.5} />
+                </div>
+                <div>
+                  <h2 className="text-2xl font-bold text-white">Root Cause Graph</h2>
+                  <p className="text-white/60 text-sm">Causal dependency analysis from Neo4j</p>
+                </div>
+              </div>
+
+              {rcaLoading ? (
+                <div className="text-center" style={{ paddingTop: '4rem', paddingBottom: '4rem' }}>
+                  <div
+                    className="w-14 h-14 border-4 border-white/20 border-t-indigo-400 rounded-full animate-spin mx-auto"
+                    style={{ marginBottom: '1.5rem' }}
+                  />
+                  <p className="text-white text-lg">Building RCA graph...</p>
+                </div>
+              ) : !rcaGraph || rcaGraph.nodes.length === 0 ? (
+                <div className="text-center" style={{ paddingTop: '5rem', paddingBottom: '5rem' }}>
+                  <AlertCircle
+                    className="w-20 h-20 text-amber-400 mx-auto"
+                    strokeWidth={1.5}
+                    style={{ marginBottom: '2rem' }}
+                  />
+                  <p className="text-white text-2xl font-semibold" style={{ marginBottom: '0.75rem' }}>
+                    No RCA graph available for this incident.
+                  </p>
+                  <p className="text-white/50 text-base">
+                    The aiops-correlator hasn't built a causal graph yet.
+                    <br />
+                    Check that eBPF/OTel telemetry is flowing into Neo4j.
+                  </p>
+                </div>
+              ) : (
+                <div className="bg-black/40 rounded-3xl border border-white/10 p-6">
+                  <RCAGraph data={rcaGraph} />
+                </div>
+              )}
+            </div>
+
+            {/* AI-Generated Explanation - UPDATED STYLING */}
+            <div className="glass-card rounded-28px" style={{ padding: '2.5rem' }}>
+              <div className="flex items-center gap-3" style={{ marginBottom: '2rem' }}>
+                <div
+                  className="rounded-28px bg-gradient-to-br from-cyan-400 via-blue-500 to-indigo-600 flex items-center justify-center shadow-xl shadow-blue-500/40"
                   style={{ height: '56px', width: '56px' }}
                 >
                   <Bot className="text-white" size={28} strokeWidth={1.5} />
@@ -467,37 +497,30 @@ export default function IncidentDetailPage() {
               </div>
 
               {!explanation ? (
-                <div
-                  className="text-center"
-                  style={{ paddingTop: '4rem', paddingBottom: '4rem' }}
-                >
+                <div className="text-center" style={{ paddingTop: '4rem', paddingBottom: '4rem' }}>
                   <Bot
-                    className="w-20 h-20 text-indigo-400/70 mx-auto"
+                    className="w-20 h-20 text-indigo-400/60 mx-auto"
                     strokeWidth={1.5}
                     style={{ marginBottom: '2rem' }}
                   />
-                  <p
-                    className="text-white text-2xl font-semibold"
-                    style={{ marginBottom: '0.75rem' }}
-                  >
-                    No AI explanation available
+                  <p className="text-white text-2xl font-semibold" style={{ marginBottom: '0.75rem' }}>
+                    No AI explanation available for this incident.
                   </p>
-                  <p className="text-white/55 text-sm">
-                    Explanation will appear once RCA graph and diagnostics are available
-                    for this incident.
+                  <p className="text-white/50 text-base">
+                    LLM explanation will appear once the RCA graph is built.
                   </p>
                 </div>
               ) : (
                 <div
-                  className="glass-dark rounded-3xl border-2 border-indigo-500/30"
+                  className="bg-gradient-to-br from-indigo-500/10 to-purple-500/10 rounded-3xl border-2 border-indigo-500/30 backdrop-blur-xl"
                   style={{ padding: '2rem' }}
                 >
                   <div className="flex items-start gap-4">
-                    <div className="bg-gradient-to-br from-indigo-500 to-purple-600 p-3 rounded-2xl shrink-0">
-                      <Bot size={24} className="text-white" />
+                    <div className="bg-gradient-to-br from-indigo-500 to-purple-600 p-3 rounded-2xl shrink-0 shadow-lg shadow-indigo-500/40">
+                      <Bot size={24} className="text-white" strokeWidth={2} />
                     </div>
                     <div className="flex-1 min-w-0">
-                      <p className="text-white/90 whitespace-pre-wrap leading-relaxed">
+                      <p className="text-white/90 text-base leading-relaxed whitespace-pre-wrap">
                         {explanation.explanation}
                       </p>
                       <div className="mt-4 pt-4 border-t border-white/10 flex items-center justify-between">
@@ -539,57 +562,6 @@ export default function IncidentDetailPage() {
 
           {/* Sidebar */}
           <div className="space-y-6">
-            {/* RCA Graph */}
-            <div
-              className="glass-card rounded-3xl"
-              style={{ padding: '2.25rem' }}
-            >
-              <div
-                className="flex items-center justify-between"
-                style={{ marginBottom: '1.75rem' }}
-              >
-                <div className="flex items-center gap-3">
-                  <div
-                    className="rounded-3xl bg-gradient-to-br from-purple-400 via-pink-500 to-rose-500 flex items-center justify-center shadow-xl shadow-purple-500/40"
-                    style={{ height: '48px', width: '48px' }}
-                  >
-                    <Share2 className="text-white" size={24} strokeWidth={1.5} />
-                  </div>
-                  <div>
-                    <h3 className="text-lg font-semibold text-white">Root Cause Graph</h3>
-                    <p className="text-white/60 text-xs">
-                      Causal dependencies from Neo4j
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              {rcaLoading ? (
-                <div className="bg-white/5 rounded-xl p-8 text-center border border-white/10">
-                  <div className="animate-spin w-8 h-8 border-2 border-white/30 border-t-white rounded-full mx-auto mb-3" />
-                  <p className="text-white/70 text-sm">Building RCA graph…</p>
-                </div>
-              ) : !rcaGraph || rcaGraph.nodes.length === 0 ? (
-                <div className="bg-white/5 rounded-xl p-8 text-center border border-white/10">
-                  <AlertCircle className="w-10 h-10 text-amber-400 mx-auto mb-3" />
-                  <p className="text-white text-sm font-medium mb-1">
-                    No RCA graph available
-                  </p>
-                  <p className="text-white/55 text-xs">
-                    Correlator has not produced a causal graph for this incident yet.
-                  </p>
-                </div>
-              ) : (
-                <div className="bg-black/40 rounded-2xl border border-white/10 p-3">
-                  <RCAGraph
-                    nodes={rcaGraph.nodes}
-                    relationships={rcaGraph.relationships}
-                    height="260px"
-                  />
-                </div>
-              )}
-            </div>
-
             {/* AIOps Orchestrator */}
             <div className="glass-strong p-6 rounded-3xl">
               <div className="flex items-center justify-between mb-3">
@@ -629,16 +601,12 @@ export default function IncidentDetailPage() {
               </button>
 
               {agentError && (
-                <p className="mt-2 text-xs text-red-300">
-                  Agent error: {agentError}
-                </p>
+                <p className="mt-2 text-xs text-red-300">Agent error: {agentError}</p>
               )}
 
               {/* Agent Timeline */}
               <div className="mt-4">
-                <h4 className="text-xs font-semibold text-white mb-1">
-                  Agent Timeline
-                </h4>
+                <h4 className="text-xs font-semibold text-white mb-1">Agent Timeline</h4>
                 {agentAudit.length === 0 ? (
                   <p className="text-[11px] text-white/50">
                     Нет записей — агент ещё не запускался для этого инцидента.
@@ -657,15 +625,11 @@ export default function IncidentDetailPage() {
                       <tbody>
                         {agentAudit.map((e, idx) => (
                           <tr key={idx} className="border-t border-white/5">
-                            <td className="px-2 py-1 text-[10px] text-white/60">
-                              {e.timestamp}
-                            </td>
+                            <td className="px-2 py-1 text-[10px] text-white/60">{e.timestamp}</td>
                             <td className="px-2 py-1">{e.step}</td>
                             <td
                               className={`px-2 py-1 ${
-                                e.status === 'ok'
-                                  ? 'text-emerald-300'
-                                  : 'text-red-300'
+                                e.status === 'ok' ? 'text-emerald-300' : 'text-red-300'
                               }`}
                             >
                               {e.status}
@@ -689,7 +653,7 @@ export default function IncidentDetailPage() {
                 </div>
                 <span className="px-3 py-1 rounded-full text-[11px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/40">
                   {incident.remediationsuccess === true
-                    ? 'AUTO‑REMEDIATED'
+                    ? 'READY'
                     : incident.status === 'failed_change'
                     ? 'CHANGE FAILED'
                     : 'READY'}
@@ -809,7 +773,7 @@ export default function IncidentDetailPage() {
               )}
             </div>
 
-            {/* Feedback */}
+            {/* Human Feedback */}
             <div className="glass-dark p-6 rounded-3xl border-2 border-yellow-500/30">
               <div className="flex items-center text-white mb-4">
                 <AlertCircle className="mr-2 text-yellow-400" />
