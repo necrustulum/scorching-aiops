@@ -15,6 +15,7 @@ import requests
 import httpx  # <-- Добавлен импорт для DevInfra proxy
 import uuid
 from explain_chain import run_explain_chain
+from kubernetes.client.exceptions import ApiException
 
 from aiokafka import AIOKafkaProducer  # <-- Kafka producer
 
@@ -391,7 +392,7 @@ async def get_agent_status_for_incident(incident_id: str) -> str:
     """
     try:
         # Берём только последнюю запись по времени
-        entries = await select_agent_audit(incident_id=incident_id, limit=1)
+        entries = await _select_agent_audit(incident_id=incident_id, limit=1)
     except Exception as e:
         logger.error(f"Agent status fetch error for {incident_id}: {e}")
         return "not_run"
@@ -503,7 +504,7 @@ async def install_ollama():
     try:
         core.read_namespace(OLLAMA_NAMESPACE)
         ns_created = False
-    except k8s_client.exceptions.ApiException as e:
+    except ApiException as e:
         if e.status == 404:
             ns_body = k8s_client.V1Namespace(
                 metadata=k8s_client.V1ObjectMeta(name=OLLAMA_NAMESPACE)
@@ -517,7 +518,7 @@ async def install_ollama():
     try:
         apps.read_namespaced_deployment("ollama", OLLAMA_NAMESPACE)
         dep_created = False
-    except k8s_client.exceptions.ApiException as e:
+    except ApiException as e:
         if e.status == 404:
             dep_body = k8s_client.V1Deployment(
                 metadata=k8s_client.V1ObjectMeta(
@@ -571,7 +572,7 @@ async def install_ollama():
     try:
         core.read_namespaced_service("ollama", OLLAMA_NAMESPACE)
         svc_created = False
-    except k8s_client.exceptions.ApiException as e:
+    except ApiException as e:
         if e.status == 404:
             svc_body = k8s_client.V1Service(
                 metadata=k8s_client.V1ObjectMeta(
@@ -613,7 +614,7 @@ async def install_vllm():
     # Namespace
     try:
         core.read_namespace(VLLM_NAMESPACE)
-    except k8s_client.exceptions.ApiException as e:
+    except ApiException as e:
         if e.status == 404:
             ns_body = k8s_client.V1Namespace(
                 metadata=k8s_client.V1ObjectMeta(name=VLLM_NAMESPACE)
@@ -628,7 +629,7 @@ async def install_vllm():
         core.read_namespaced_persistent_volume_claim(
             pvc_name, VLLM_NAMESPACE
         )
-    except k8s_client.exceptions.ApiException as e:
+    except ApiException as e:
         if e.status == 404:
             pvc = k8s_client.V1PersistentVolumeClaim(
                 metadata=k8s_client.V1ObjectMeta(name=pvc_name),
@@ -744,7 +745,7 @@ async def install_vllm():
 
     try:
         apps.create_namespaced_deployment(VLLM_NAMESPACE, dep_spec)
-    except k8s_client.exceptions.ApiException as e:
+    except ApiException as e:
         if e.status == 409:
             # Уже есть — можно считать это успешной установкой
             pass
@@ -770,7 +771,7 @@ async def install_vllm():
 
     try:
         core.create_namespaced_service(VLLM_NAMESPACE, svc_spec)
-    except k8s_client.exceptions.ApiException as e:
+    except ApiException as e:
         if e.status != 409:
             raise
 
@@ -792,7 +793,7 @@ async def uninstall_vllm():
             namespace=VLLM_NAMESPACE,
             body=k8s_client.V1DeleteOptions(),
         )
-    except k8s_client.exceptions.ApiException as e:
+    except ApiException as e:
         if e.status != 404:
             raise
 
@@ -803,7 +804,7 @@ async def uninstall_vllm():
             namespace=VLLM_NAMESPACE,
             body=k8s_client.V1DeleteOptions(),
         )
-    except k8s_client.exceptions.ApiException as e:
+    except ApiException as e:
         if e.status != 404:
             raise
 
@@ -828,7 +829,7 @@ async def vllm_status():
     try:
         core.read_namespace(VLLM_NAMESPACE)
         status["namespace"] = "present"
-    except k8s_client.exceptions.ApiException as e:
+    except ApiException as e:
         if e.status == 404:
             return status
         raise
@@ -839,7 +840,7 @@ async def vllm_status():
         ready = dep.status.ready_replicas or 0
         desired = dep.spec.replicas or 0
         status["deployment"] = f"ready {ready}/{desired}"
-    except k8s_client.exceptions.ApiException as e:
+    except ApiException as e:
         if e.status != 404:
             raise
 
@@ -852,14 +853,14 @@ async def vllm_status():
             {"name": p.metadata.name, "phase": p.status.phase}
             for p in pods
         ]
-    except k8s_client.exceptions.ApiException:
+    except ApiException:
         pass
 
     # Service
     try:
         core.read_namespaced_service("vllm", VLLM_NAMESPACE)
         status["service"] = "present"
-    except k8s_client.exceptions.ApiException as e:
+    except ApiException as e:
         if e.status != 404:
             raise
 
@@ -973,7 +974,7 @@ async def pull_vllm_model(payload: Dict[str, Any]):
 
     try:
         batch.create_namespaced_job(VLLM_NAMESPACE, job)
-    except k8s_client.exceptions.ApiException as e:
+    except ApiException as e:
         if e.status != 409:
             raise
 
@@ -1033,7 +1034,7 @@ async def delete_vllm_model(model: str):
 
     try:
         batch.create_namespaced_job(VLLM_NAMESPACE, job)
-    except k8s_client.exceptions.ApiException as e:
+    except ApiException as e:
         if e.status != 409:
             raise
 
@@ -1060,7 +1061,7 @@ async def ollama_status():
     try:
         core.read_namespace(OLLAMA_NAMESPACE)
         status["namespace"] = "present"
-    except k8s_client.exceptions.ApiException as e:
+    except ApiException as e:
         if e.status == 404:
             return status
         raise
@@ -1071,7 +1072,7 @@ async def ollama_status():
         ready = dep.status.ready_replicas or 0
         desired = dep.spec.replicas or 0
         status["deployment"] = f"ready {ready}/{desired}"
-    except k8s_client.exceptions.ApiException as e:
+    except ApiException as e:
         if e.status != 404:
             raise
 
@@ -1083,14 +1084,14 @@ async def ollama_status():
         status["pods"] = [
             {"name": p.metadata.name, "phase": p.status.phase} for p in pods
         ]
-    except k8s_client.exceptions.ApiException:
+    except ApiException:
         pass
 
     # Service
     try:
         core.read_namespaced_service("ollama", OLLAMA_NAMESPACE)
         status["service"] = "present"
-    except k8s_client.exceptions.ApiException as e:
+    except ApiException as e:
         if e.status != 404:
             raise
 
@@ -1661,7 +1662,7 @@ def find_autonomous_incidents(limit: int = 5) -> List[str]:
 
     ids: List[str] = []
     try:
-        with neo4j_conn.getsession() as session:
+        with neo4j_conn.get_session() as session:
             res = session.run(
                 cypher,
                 types=type_list,
@@ -1696,7 +1697,7 @@ def mark_autorem_checked(incident_id: str, success: bool | None) -> None:
         rca.autorem_last_result = $result
     """
     try:
-        with neo4j_conn.getsession() as session:
+        with neo4j_conn.get_session() as session:
             session.run(cypher, id=incident_id, result=result_str)
     except Exception as e:
         logger.error(f"Failed to mark autorem_checked for {incident_id}: {e}")
@@ -1730,7 +1731,7 @@ async def create_devinfra_plan_for_incident(
 ):
     # 1. достаём инцидент и сервис из Neo4j
     try:
-        with neo4j_conn.getsession() as session:
+        with neo4j_conn.get_session() as session:
             rec = session.run(
                 """
                 MATCH (rca:RCAFinding {id: $id})
@@ -1785,7 +1786,7 @@ async def create_devinfra_plan_for_incident(
     # 3. сохраняем ChangePlan в Neo4j
     plan_id = f"plan-{incident_id}-{datetime.utcnow().isoformat()}"
     try:
-        with neo4j_conn.getsession() as session:
+        with neo4j_conn.get_session() as session:
             session.run(
                 """
                 MATCH (rca:RCAFinding {id: $id})
@@ -1829,7 +1830,7 @@ async def apply_devinfra_plan_for_incident(
 ):
     # 1. достаём последний ChangePlan и сам инцидент
     try:
-        with neo4j_conn.getsession() as session:
+        with neo4j_conn.get_session() as session:
             rec = session.run(
                 """
                 MATCH (rca:RCAFinding {id: $id})
@@ -1903,7 +1904,7 @@ async def apply_devinfra_plan_for_incident(
 
     # 4. обновляем RCA и Ticket в Neo4j
     try:
-        with neo4j_conn.getsession() as session:
+        with neo4j_conn.get_session() as session:
             session.run(
                 """
                 MATCH (rca:RCAFinding {id: $id})
@@ -1925,13 +1926,14 @@ async def apply_devinfra_plan_for_incident(
     # создаём/обновляем Ticket как ITSM-запрос
     try:
         ticket_status = "in-progress" if not body.dry_run else "planned"
-        ensureticketforincident(
-            incidentid=incident_id,
+        ensure_ticket_for_incident(
+            incident_id=incident_id,
             owner="devinfra-agent",
             status=ticket_status,
         )
     except Exception as e:
         logger.error(f"Failed to ensure ticket for incident {incident_id}: {e}")
+
 
     return IncidentDevInfraApplyResponse(
         incident_id=incident_id,
