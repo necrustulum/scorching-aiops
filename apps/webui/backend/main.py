@@ -682,6 +682,12 @@ async def install_vllm():
                                 "--download-dir",
                                 "/models",
                             ],
+                            env=[
+                                k8s_client.V1EnvVar(
+                                    name="VLLM_USE_CPU_ONLY",
+                                    value="1",
+                                ),
+                            ],
                             ports=[
                                 k8s_client.V1ContainerPort(
                                     container_port=8000,
