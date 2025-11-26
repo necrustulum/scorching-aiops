@@ -1368,14 +1368,36 @@ async def get_incidents(
     severity: Optional[str] = None,
     tenant: Optional[str] = None,
 ):
-    """Get incidents with optional filtering."""
+    """
+    Получение списка инцидентов с фильтрацией.
+    Данные берутся из Neo4j (узлы RCAFinding + связи ROOT_CAUSE/AFFECTS),
+    а статус агента — из ClickHouse (otel.agent_audit).
+    """
     try:
         with neo4j_conn.get_session() as session:
-            query = """
+            # динамический WHERE
+            where_clauses = []
+            params: Dict[str, Any] = {"limit": limit}
+
+            if status:
+                where_clauses.append("rca.status = $status")
+                params["status"] = status
+            if severity:
+                where_clauses.append("rca.severity = $severity")
+                params["severity"] = severity
+            if tenant:
+                where_clauses.append(
+                    "(rca.tenant = $tenant OR rca.namespace = $tenant)"
+                )
+                params["tenant"] = tenant
+
+            where_str = ""
+            if where_clauses:
+                where_str = "WHERE " + " AND ".join(where_clauses)
+
+            query = f"""
             MATCH (rca:RCAFinding)
-            WHERE ($status IS NULL OR rca.status = $status)
-              AND ($severity IS NULL OR rca.severity = $severity)
-              AND ($tenant IS NULL OR rca.tenant = $tenant OR rca.namespace = $tenant)
+            {where_str}
             OPTIONAL MATCH (rca)-[:ROOT_CAUSE]->(cause)
             OPTIONAL MATCH (rca)-[:AFFECTS]->(affected)
             RETURN rca,
@@ -1386,50 +1408,56 @@ async def get_incidents(
             LIMIT $limit
             """
 
-            result = session.run(
-                query,
-                {
-                    "limit": limit,
-                    "status": status,
-                    "severity": severity,
-                    "tenant": tenant,
-                },
-            )
+            result = session.run(query, params)
 
-            incidents = []
+            incidents: List[Dict[str, Any]] = []
+
             for record in result:
                 rca = record["rca"]
                 cause = record["cause"]
-                affected_services = record["affectedservices"]
-                root_causes = record["rootcauses"]
+                affected_services = record["affected_services"]  # <‑ ИМЯ С АЛИАСА
+                root_causes = record["root_causes"]
 
-                timestamp = rca.get("timestamp")
-                if hasattr(timestamp, "isoformat"):
-                    timestamp_str = timestamp.isoformat()
+                # безопасное время
+                ts = rca.get("timestamp")
+                if hasattr(ts, "isoformat"):
+                    ts_str = ts.isoformat()
                 else:
-                    timestamp_str = str(timestamp)
+                    ts_str = str(ts)
 
                 incident_id = rca.get("id")
 
-                # считаем статус агента по ClickHouse-аудиту
+                # статус AIOps‑агента из ClickHouse
                 agent_status = await get_agent_status_for_incident(incident_id)
 
-                incident = {
+                incident: Dict[str, Any] = {
                     "id": incident_id,
                     "type": rca.get("type", "unknown"),
                     "confidence": rca.get("confidence", 0.0),
-                    "timestamp": timestamp_str,
-                    "description": rca.get("description"),
+                    "timestamp": ts_str,
+                    "description": rca.get("description", ""),
                     "severity": rca.get("severity", "medium"),
                     "status": rca.get("status", "new"),
-                    "remediation_playbook": rca.get("remediationplaybook"),
-                    "remediationsuccess": rca.get("remediationsuccess"),
-                    "remediationtimestamp": rca.get("remediationtimestamp"),
-                    "rootcause": dict(cause) if cause else None,
-                    "affectedservices": [dict(s) for s in affected_services if s],
-                    "rootcauses": root_causes,
+                    "remediation_playbook": rca.get("remediation_playbook"),
+                    "remediation_success": rca.get("remediation_success"),
+                    "remediation_timestamp": str(
+                        rca.get("remediation_timestamp")
+                    )
+                    if rca.get("remediation_timestamp")
+                    else None,
+                    "tenant": rca.get("tenant"),
+                    "root_cause": dict(cause) if cause else None,
+                    "affected_services": [
+                        dict(s) for s in affected_services if s
+                    ],
+                    "root_causes": root_causes,
                     "agent_status": agent_status,
                 }
+
+                # НАЗАД‑СОВМЕСТИМОСТЬ С ФРОНТОМ:
+                # старый код ожидал keys affectedservices/rootcauses без подчёркиваний
+                incident["affectedservices"] = incident["affected_services"]
+                incident["rootcauses"] = incident["root_causes"]
 
                 incidents.append(incident)
 
