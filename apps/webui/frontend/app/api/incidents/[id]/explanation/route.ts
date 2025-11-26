@@ -10,7 +10,9 @@ export async function GET(
   _req: NextRequest,
   { params }: { params: { id: string } },
 ) {
-  const target = ${BACKEND_BASE}/api/incidents//explain;
+  const target = `${BACKEND_BASE}/api/incidents/${encodeURIComponent(
+    params.id,
+  )}/explain`;
 
   const res = await fetch(target, { cache: "no-store" });
   const text = await res.text();

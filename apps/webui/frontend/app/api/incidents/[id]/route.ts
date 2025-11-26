@@ -13,7 +13,7 @@ export async function GET(
   const { id } = params;
   const url = new URL(req.url);
 
-  const target = ${BACKEND_BASE}/api/incidents/;
+  const target = `${BACKEND_BASE}/api/incidents/${encodeURIComponent(id)}${url.search}`;
 
   const res = await fetch(target, {
     headers: { accept: "application/json" },
