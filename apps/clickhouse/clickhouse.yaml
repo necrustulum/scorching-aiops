@@ -42,11 +42,9 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /var/lib/clickhouse
-            # config.xml как фрагмент конфигурации
             - name: config
               mountPath: /etc/clickhouse-server/config.d/config.xml
               subPath: config.xml
-            # init.sql как скрипт инициализации (будет выполнен при первом старте)
             - name: config
               mountPath: /docker-entrypoint-initdb.d/init.sql
               subPath: init.sql
@@ -107,7 +105,7 @@ data:
     <yandex>
       <logger>
         <level>information</level>
-        <console>true</console>
+        <ole>true</console>
       </logger>
       <listen_host>0.0.0.0</listen_host>
     </yandex>
@@ -115,7 +113,7 @@ data:
     -- База под наблюдаемость/AIOps
     CREATE DATABASE IF NOT EXISTS otel;
 
-    -- Метрики (как у тебя было)
+    -- Метрики
     CREATE TABLE IF NOT EXISTS otel.metrics (
       timestamp    DateTime64(9),
       service_name LowCardinality(String),
@@ -127,7 +125,7 @@ data:
     PARTITION BY toYYYYMM(timestamp)
     ORDER BY (service_name, metric_name, timestamp);
 
-    -- Инциденты (как у тебя было; можно потом расширить под новую схему)
+    -- Инциденты
     CREATE TABLE IF NOT EXISTS otel.incidents (
       id          String,
       type        String,
@@ -162,3 +160,32 @@ data:
     )
     ENGINE = ReplacingMergeTree(updated_at)
     ORDER BY (metric_name);
+
+    -- Evaluation runs для /api/evaluation/*
+    CREATE TABLE IF NOT EXISTS otel.evaluationruns (
+      scenarioid             String,
+      iteration              UInt32,
+      startedat              DateTime64(9),
+      detectedat             Nullable(DateTime64(9)),
+      remediatedat           Nullable(DateTime64(9)),
+      success                UInt8,
+      playbook               String,
+      mode                   String,
+      incidentid             String,
+      mttrminutes            Nullable(Float64),
+      detectiondelayseconds  Nullable(Float64)
+    )
+    ENGINE = MergeTree()
+    ORDER BY (scenarioid, iteration, startedat);
+
+    -- Аудит шагов агента (AIOps Orchestrator → /api/aiops/audit)
+    CREATE TABLE IF NOT EXISTS otel.agent_audit (
+      timestamp   DateTime64(9),
+      incident_id String,
+      step        String,
+      status      String,
+      details     String
+    )
+    ENGINE = MergeTree()
+    PARTITION BY toYYYYMM(timestamp)
+    ORDER BY (incident_id, timestamp);

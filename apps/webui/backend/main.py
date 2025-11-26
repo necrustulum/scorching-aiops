@@ -2592,7 +2592,9 @@ async def get_metrics_timeseries(
     window_hours: int = 4,
     step_minutes: int = 10,
 ):
-    """Time series of MTTR/incident volume/accuracy + forecast."""
+    """
+    Time series of MTTR/incident volume/accuracy + forecast.
+    """
     tenant_filter = ""
     if tenant:
         tenant_filter = f" AND labels['tenant'] = '{tenant}'"
@@ -2654,7 +2656,9 @@ async def get_severity_distribution(
     tenant: Optional[str] = Query(None),
     window_hours: int = 24,
 ):
-    """Severity distribution of incidents."""
+    """
+    Severity distribution of incidents.
+    """
     tenant_filter = ""
     if tenant:
         tenant_filter = f" AND labels['tenant'] = '{tenant}'"
@@ -2693,7 +2697,7 @@ def get_evaluation_runs(
     Возвращает последние запуски сценариев из otel.evaluation_runs
     для вкладки Evaluation/Benchmark.
     """
-    filters = []
+    filters: List[str] = []
     if scenario_id:
         # простейший фильтр по exact match
         filters.append(f"scenario_id = '{scenario_id}'")
@@ -2725,7 +2729,6 @@ def get_evaluation_runs(
     runs: List[EvaluationRun] = []
 
     for row in rows:
-        # ch_query уже возвращает словари по имени колонки
         success_raw = row.get("success")
         # ClickHouse UInt8 -> bool
         if isinstance(success_raw, str):
@@ -2763,8 +2766,7 @@ def get_evaluation_runs(
 @app.get("/api/evaluation/summary", response_model=List[EvaluationSummaryItem])
 def get_evaluation_summary() -> List[EvaluationSummaryItem]:
     """
-    Сводка по сценариям: средний MTTR и доля успешных ремедиаций.
-    Упрощённо: success_rate = AVG(success) (0..1).
+    Сводка по сценариям: средний MTTR и доля успешных ремедиаций (0..1).
     """
     sql = """
         SELECT
