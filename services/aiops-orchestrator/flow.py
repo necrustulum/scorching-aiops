@@ -241,46 +241,75 @@ async def apply_node(state: IncidentState, dryrun_only: bool) -> IncidentState:
 # 5. Verify: проверяем статус инцидента в Neo4j через backend
 async def verify_incident(state: IncidentState) -> IncidentState:
     incident_id = state["incident_id"]
+    # Читаем текущую попытку. Если нет - считаем 1.
     attempt = state.get("attempt", 1)
+
     try:
         async with httpx.AsyncClient() as client:
             inc = await _get_json(client, f"{BACKEND_URL}/api/incidents/{incident_id}")
         status = inc.get("status", "unknown")
+
         new_state = dict(state)
+
+        # 1. УСПЕХ: Инцидент решен
         if status == "resolved":
             new_state["status"] = "applied"
-            return append_audit(new_state, "verify", "ok", f"Incident {incident_id} resolved")
+            new_state["error"] = None
+            # Не меняем attempt, просто фиксируем успех
+            return append_audit(
+                new_state,
+                "verify",
+                "ok",
+                f"Incident {incident_id} resolved",
+            )
 
+        # 2. НЕУДАЧА: Инцидент не решен.
+        # ВАЖНО: Инкрементируем попытку ЗДЕСЬ, так как это УЗЕЛ.
+        # Это изменение сохранится в state для следующего шага (роутера).
+        new_attempt = attempt + 1
         new_state["status"] = "failed"
         new_state["error"] = f"verify_incident: status={status}"
-        new_state["attempt"] = attempt
+        new_state["attempt"] = new_attempt
+
         return append_audit(
             new_state,
             "verify",
             "error",
-            f"Status after remediation: {status}",
+            f"Status after remediation: {status}. Increasing attempt to {new_attempt}",
         )
+
     except Exception as e:
+        # Ошибка проверки - тоже считаем за попытку
         new_state = dict(state)
+        new_attempt = attempt + 1
         new_state["status"] = "failed"
         new_state["error"] = f"verify_incident: {e}"
-        new_state["attempt"] = attempt
+        new_state["attempt"] = new_attempt
         return append_audit(new_state, "verify", "error", str(e))
 
 
-# Router после verify: решаем, повторять цикл или завершаться
+# Router после verify: Чистая функция, только логика переходов
 def route_after_verify(state: IncidentState) -> str:
-    max_attempts = state.get("max_attempts", 2)
+    """
+    Определяет следующий шаг на основе state.
+    НЕ изменяет state (любые изменения здесь будут потеряны).
+    """
+    # Читаем уже обновленный в verify_incident attempt
     attempt = state.get("attempt", 1)
+    max_attempts = state.get("max_attempts", 2)
 
+    # 1. Успешный выход
     if state.get("status") == "applied" and not state.get("error"):
         return "end_ok"
 
-    if attempt >= max_attempts:
+    # 2. Лимит попыток исчерпан -> Выход с ошибкой
+    # Обрати внимание: verify_incident уже увеличил attempt,
+    # поэтому если мы только что сделали 2-ю попытку из 2, attempt уже стал 3.
+    # Логика: если после инкремента attempt > max_attempts, значит мы сделали последнюю разрешенную.
+    if attempt > max_attempts:
         return "end_fail"
 
-    # увеличиваем attempt и возвращаемся на повторный анализ
-    state["attempt"] = attempt + 1
+    # 3. Повтор цикла (возврат на анализ)
     return "analyze"
 
 
