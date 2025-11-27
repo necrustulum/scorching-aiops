@@ -2,25 +2,16 @@
 
 import React, { useState, useRef, useEffect } from 'react';
 import { Toaster, toast } from 'react-hot-toast';
-import {
-  Send,
-  Play,
-  Loader2,
-  Terminal,
-  Code,
-  User,
-  Bot,
-} from 'lucide-react';
+import { Send, Play, Loader2, Terminal, Code, User, Bot } from 'lucide-react';
 
 interface Message {
   role: 'user' | 'assistant';
   content: string;
-  type?: 'text' | 'plan' | 'success' | 'error' | 'plan-success';
+  type?: 'text' | 'plan' | 'success' | 'error';
   data?: any;
 }
 
 interface ProvidersResponse {
-  active: string;
   providers: { name: string; models: string[] }[];
 }
 
@@ -30,26 +21,27 @@ export default function DevInfraPage() {
     {
       role: 'assistant',
       content:
-        'Hello! I’m your DevOps Agent. Describe the infrastructure you need. For example: "Deploy Redis with persistent storage in production namespace".',
-      type: 'text',
+        "Hello! I'm your DevOps Agent. Describe the infrastructure you need.\n\nExample: \"Deploy Redis with persistent storage in production namespace\"",
     },
   ]);
   const [isLoading, setIsLoading] = useState(false);
 
-  // модели для DevInfra
+  // список моделей DevInfra (получаем с backend через /api/providers)
   const [models, setModels] = useState<string[]>([]);
-  const [model, setModel] = useState<string>('qwen2.5-coder-1.5b');
+  const [model, setModel] = useState<string>(''); // по умолчанию пусто — подтянем динамически
   const [isLoadingModels, setIsLoadingModels] = useState(false);
 
-  const [dryRun, setDryRun] = useState(true);
+  // dry-run флаг
+  const [dryRun, setDryRun] = useState<boolean>(true);
+
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
-  // авто‑скролл
+  // автоскролл чата
   useEffect(() => {
     scrollRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length]);
+  }, [messages]);
 
-  // грузим провайдеры LLM: сначала vLLM, потом fallback на Ollama
+  // загрузка списка моделей с backend (/api/providers)
   useEffect(() => {
     const loadProviders = async () => {
       setIsLoadingModels(true);
@@ -59,14 +51,24 @@ export default function DevInfraPage() {
 
         const data: ProvidersResponse = await res.json();
 
-        const primary =
-          data.providers.find((p) => p.name === 'vllm') ||
-          data.providers.find((p) => p.name === 'ollama');
+        // В DevInfra хотим именно Ollama (как у тебя в Ollama Service). [web:51][web:110][web:119]
+        const ollama = data.providers.find((p) => p.name === 'ollama');
 
-        if (primary && primary.models && primary.models.length > 0) {
-          setModels(primary.models);
-          if (!primary.models.includes(model)) {
-            setModel(primary.models[0]);
+        if (ollama && ollama.models.length > 0) {
+          setModels(ollama.models);
+
+          // Если текущая выбранная модель не в списке — берём первую.
+          if (!ollama.models.includes(model)) {
+            setModel(ollama.models[0]);
+          }
+        } else {
+          // Фоллбек: если Ollama не найден, просто возьмём все модели первого провайдера.
+          const primary = data.providers[0];
+          if (primary && primary.models.length > 0) {
+            setModels(primary.models);
+            if (!primary.models.includes(model)) {
+              setModel(primary.models[0]);
+            }
           }
         }
       } catch (e) {
@@ -78,11 +80,12 @@ export default function DevInfraPage() {
     };
 
     loadProviders().catch(console.error);
-  }, []);
+  }, [model]);
 
   const handleSend = async () => {
     if (!input.trim()) return;
-    const userMsg: Message = { role: 'user', content: input, type: 'text' };
+
+    const userMsg: Message = { role: 'user', content: input };
     setMessages((prev) => [...prev, userMsg]);
     setInput('');
     setIsLoading(true);
@@ -94,31 +97,31 @@ export default function DevInfraPage() {
         body: JSON.stringify({
           description: userMsg.content,
           dry_run: true,
-          model,
+          model: model || undefined, // если пусто — backend сам выберет
         }),
       });
 
       const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.detail || 'Failed to generate plan');
-      }
+      if (!res.ok) throw new Error(data.detail || 'Failed to generate plan');
 
+      // приклеиваем исходный запрос для apply
       const enriched = { ...data, input: userMsg.content };
+
       setMessages((prev) => [
         ...prev,
         {
           role: 'assistant',
-          content: "Here's the proposed infrastructure plan.",
+          content: "Here's the proposed infrastructure plan:",
           type: 'plan',
           data: enriched,
         },
       ]);
-    } catch (e: any) {
+    } catch (e) {
       setMessages((prev) => [
         ...prev,
         {
           role: 'assistant',
-          content: `Error: ${e?.message || 'Failed to generate plan'}`,
+          content: `Error: ${(e as Error).message}`,
           type: 'error',
         },
       ]);
@@ -129,48 +132,55 @@ export default function DevInfraPage() {
 
   const handleApply = async (planData: any) => {
     const toastId = toast.loading(
-      dryRun ? 'Dry run validating changes...' : 'Applying changes to cluster...',
+      dryRun ? 'Dry run: validating changes...' : 'Applying changes to cluster...',
     );
+
     try {
       const res = await fetch('/api/devinfra/apply', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          description: planData.input,
+          description: planData.input || '',
           dry_run: dryRun,
-          model,
+          model: model || undefined,
         }),
       });
 
       const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.detail || 'Failed to apply');
-      }
+      if (!res.ok) throw new Error(data.detail || 'Failed to apply');
 
-      const summary = data.summary || 'DevInfra apply finished.';
       toast.success(
-        dryRun
-          ? 'Dry run completed successfully!'
-          : 'Changes applied successfully!',
+        dryRun ? 'Dry run completed successfully!' : 'Changes applied successfully!',
         { id: toastId },
       );
+
+      const applied =
+        Array.isArray(data.applied_objects) && data.applied_objects.length > 0
+          ? `Applied objects: ${data.applied_objects.join(', ')}`
+          : '';
+
+      const summary =
+        data.summary ||
+        (dryRun
+          ? `Dry run finished for branch '${data.branch || planData.branch || 'N/A'}'.`
+          : applied ||
+            `Apply completed. Branch: '${data.branch || planData.branch || 'N/A'}'.`);
 
       setMessages((prev) => [
         ...prev,
         {
           role: 'assistant',
           content: summary,
-          type: dryRun ? 'success' : 'plan-success',
-          data,
+          type: dryRun ? 'plan' : 'success',
         },
       ]);
-    } catch (e: any) {
-      toast.error(e?.message || 'Failed to apply changes', { id: toastId });
+    } catch (e) {
+      toast.error('Failed to apply changes', { id: toastId });
       setMessages((prev) => [
         ...prev,
         {
           role: 'assistant',
-          content: `Apply Error: ${e?.message || 'unknown error'}`,
+          content: `Apply Error: ${(e as Error).message}`,
           type: 'error',
         },
       ]);
@@ -183,30 +193,22 @@ export default function DevInfraPage() {
 
       {/* Header */}
       <section
-        className="glass-card rounded-28px"
+        className="glass-card rounded-[28px]"
         style={{ padding: '2rem 2.5rem', marginBottom: '3rem' }}
       >
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-4">
-            <Terminal
-              className="text-indigo-300"
-              size={26}
-              strokeWidth={1.5}
-            />
+            <Terminal className="text-indigo-300" size={26} strokeWidth={1.5} />
             <div>
-              <h1 className="text-2xl font-semibold text-white">
-                DevInfra Agent
-              </h1>
-              <p
-                className="text-sm text-white/60"
-                style={{ marginTop: '0.25rem' }}
-              >
-                AI‑powered infrastructure automation (vLLM primary runtime).
+              <h1 className="text-2xl font-semibold text-white">DevInfra Agent</h1>
+              <p className="text-sm text-white/60" style={{ marginTop: '0.25rem' }}>
+                AI‑powered infrastructure automation.
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-4">
+            {/* Выбор модели */}
             <div className="flex flex-col items-end gap-1">
               <span className="text-[11px] uppercase tracking-wide text-white/50">
                 DevInfra model
@@ -215,20 +217,20 @@ export default function DevInfraPage() {
                 className="bg-black/40 border border-white/15 rounded-xl text-xs text-white/90 px-3 py-1 focus:outline-none focus:ring-1 focus:ring-indigo-500"
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
-                disabled={isLoadingModels || models.length === 0}
+                disabled={isLoadingModels}
               >
-                {models.length === 0 ? (
-                  <option value={model}>{model}</option>
-                ) : (
-                  models.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))
+                {models.length === 0 && (
+                  <option value={model || ''}>{model || 'auto (backend decides)'}</option>
                 )}
+                {models.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
               </select>
             </div>
 
+            {/* Переключатель dry run */}
             <button
               type="button"
               onClick={() => setDryRun((v) => !v)}
@@ -251,21 +253,10 @@ export default function DevInfraPage() {
 
       {/* Chat */}
       <section
-        className="glass-strong rounded-28px overflow-y-auto"
-        style={{
-          padding: '2rem',
-          marginBottom: '3rem',
-          minHeight: '300px',
-          maxHeight: '55vh',
-        }}
+        className="glass-strong rounded-[28px] overflow-y-auto"
+        style={{ padding: '2rem', marginBottom: '3rem', minHeight: '300px', maxHeight: '55vh' }}
       >
-        <div
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '1.5rem',
-          }}
-        >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
           {messages.map((msg, idx) => (
             <div
               key={idx}
@@ -275,11 +266,7 @@ export default function DevInfraPage() {
               }}
             >
               <div
-                className={
-                  msg.role === 'user'
-                    ? 'bg-indigo-600/85 glass-card'
-                    : 'glass-card bg-white/5'
-                }
+                className={msg.role === 'user' ? 'bg-indigo-600/85' : 'glass-card bg-white/5'}
                 style={{
                   maxWidth: '75%',
                   padding: '1.25rem 1.5rem',
@@ -296,14 +283,15 @@ export default function DevInfraPage() {
                   }}
                 >
                   {msg.role === 'user' ? (
-                    <User className="w-4 h-4 opacity-80" />
+                    <User size={18} className="opacity-80" />
                   ) : (
-                    <Bot className="w-4 h-4 text-indigo-200" />
+                    <Bot size={18} className="text-indigo-200" />
                   )}
                   <span className="text-[11px] uppercase tracking-wide text-white/60">
                     {msg.role === 'user' ? 'You' : 'Agent'}
                   </span>
                 </div>
+
                 <div className="whitespace-pre-wrap text-sm leading-relaxed text-white/90">
                   {msg.content}
                 </div>
@@ -324,7 +312,8 @@ export default function DevInfraPage() {
                       className="text-xs font-mono text-emerald-300 bg-zinc-950/80 rounded-xl overflow-auto"
                       style={{ padding: '1rem', maxHeight: '14rem' }}
                     >
-                      {JSON.stringify(msg.data.raw ?? msg.data, null, 2)}
+                      {msg.data.plan ||
+                        JSON.stringify(msg.data.raw ?? msg.data, null, 2)}
                     </pre>
                     <div
                       style={{
@@ -339,7 +328,7 @@ export default function DevInfraPage() {
                         style={{ padding: '0.625rem 1.25rem' }}
                       >
                         <Play className="w-4 h-4 mr-2" />
-                        {dryRun ? 'Validate dry run' : 'Approve & Apply'}
+                        {dryRun ? 'Validate (dry run)' : 'Approve & Apply'}
                       </button>
                     </div>
                   </div>
@@ -349,29 +338,22 @@ export default function DevInfraPage() {
           ))}
 
           {isLoading && (
-            <div
-              style={{ display: 'flex', justifyContent: 'flex-start' }}
-              ref={scrollRef}
-            >
+            <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
               <div
                 className="glass-card rounded-[18px] flex items-center"
                 style={{ padding: '1rem 1.25rem', gap: '0.75rem' }}
               >
                 <Loader2 className="w-4 h-4 text-indigo-300 animate-spin" />
-                <span className="text-sm text-white/80">
-                  Agent is thinking...
-                </span>
+                <span className="text-sm text-white/80">Agent is thinking…</span>
               </div>
             </div>
           )}
+          <div ref={scrollRef} />
         </div>
       </section>
 
       {/* Input */}
-      <section
-        className="glass-card rounded-28px"
-        style={{ padding: '1.5rem' }}
-      >
+      <section className="glass-card rounded-[28px]" style={{ padding: '1.5rem' }}>
         <div className="relative">
           <textarea
             value={input}
@@ -382,7 +364,7 @@ export default function DevInfraPage() {
                 handleSend();
               }
             }}
-            placeholder="Describe infrastructure needs, e.g., Deploy Postgres with 2 replicas"
+            placeholder="Describe infrastructure needs (e.g., 'Deploy Postgres with 2 replicas')…"
             className="w-full bg-black/40 border border-white/10 rounded-2xl text-sm text-white/90 placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-indigo-500/60 focus:border-indigo-400 transition resize-none"
             rows={2}
             style={{ padding: '1rem 3rem 1rem 1.25rem' }}

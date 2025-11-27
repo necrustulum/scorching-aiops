@@ -72,7 +72,8 @@ export default function IncidentDetailPage() {
   const [rcaGraph, setRcaGraph] = useState<RcaGraphData | null>(null);
   const [rcaLoading, setRcaLoading] = useState<boolean>(true);
 
-  const [devinfraModel, setDevinfraModel] = useState<string>('qwen2.5-coder:1.5b');
+  // DevInfra модели (динамически с backend)
+  const [devinfraModel, setDevinfraModel] = useState<string>(''); // по умолчанию пусто — backend может сам выбрать
   const [devinfraModels, setDevinfraModels] = useState<string[]>([]);
   const [devinfraLoadingModels, setDevinfraLoadingModels] = useState(false);
 
@@ -116,6 +117,7 @@ export default function IncidentDetailPage() {
       });
   }, [id]);
 
+  // загрузка списка моделей для DevInfra: сначала Ollama, потом vLLM, потом любой провайдер
   useEffect(() => {
     const loadDevinfraModels = async () => {
       setDevinfraLoadingModels(true);
@@ -127,8 +129,9 @@ export default function IncidentDetailPage() {
         };
 
         const primary =
+          data.providers.find((p) => p.name === 'ollama') ||
           data.providers.find((p) => p.name === 'vllm') ||
-          data.providers.find((p) => p.name === 'ollama');
+          data.providers[0];
 
         if (primary && primary.models.length > 0) {
           setDevinfraModels(primary.models);
@@ -194,7 +197,7 @@ export default function IncidentDetailPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          model: devinfraModel,
+          model: devinfraModel || undefined, // если пусто — backend сам выберет модель
           dry_run: true,
         }),
       });
@@ -215,7 +218,7 @@ export default function IncidentDetailPage() {
     if (!incident) return;
     setDevinfraApplyLoading(true);
     const toastId = toast.loading(
-      devinfraDryRun ? 'Validating changes (dry run)...' : 'Applying DevInfra changes...'
+      devinfraDryRun ? 'Validating changes (dry run)...' : 'Applying DevInfra changes...',
     );
 
     try {
@@ -223,7 +226,7 @@ export default function IncidentDetailPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          model: devinfraModel,
+          model: devinfraModel || undefined,
           dry_run: devinfraDryRun,
         }),
       });
@@ -241,9 +244,10 @@ export default function IncidentDetailPage() {
         console.error('Failed to refresh incident after apply', e);
       }
 
-      toast.success(devinfraDryRun ? 'Validation completed' : 'DevInfra remediation executed', {
-        id: toastId,
-      });
+      toast.success(
+        devinfraDryRun ? 'Validation completed' : 'DevInfra remediation executed',
+        { id: toastId },
+      );
     } catch (e) {
       toast.error(`DevInfra apply error: ${(e as Error).message}`, { id: toastId });
     } finally {
@@ -674,7 +678,9 @@ export default function IncidentDetailPage() {
                     disabled={devinfraLoadingModels}
                   >
                     {devinfraModels.length === 0 && (
-                      <option value={devinfraModel}>{devinfraModel}</option>
+                      <option value={devinfraModel || ''}>
+                        {devinfraModel || 'auto (backend decides)'}
+                      </option>
                     )}
                     {devinfraModels.map((m) => (
                       <option key={m} value={m}>
@@ -748,7 +754,10 @@ export default function IncidentDetailPage() {
             )}
 
             {devinfraLastResult && (
-              <div style={{ marginTop: '1.5rem', paddingTop: '1rem' }} className="border-t border-white/10">
+              <div
+                style={{ marginTop: '1.5rem', paddingTop: '1rem' }}
+                className="border-t border-white/10"
+              >
                 <p className="text-white/60 text-xs mb-1">Last DevInfra run</p>
                 <p className="text-white text-xs mb-1">
                   Status: <span className="font-mono">{devinfraLastResult.status || 'unknown'}</span>
