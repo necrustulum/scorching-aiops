@@ -25,6 +25,7 @@ BACKEND_URL = os.getenv("AIOPS_BACKEND_URL", "http://webui-backend.platform-webu
 HEADLESS_ENABLED = os.getenv("HEADLESS_ENABLED", "true").lower() == "true"
 HEADLESS_POLL_INTERVAL = int(os.getenv("HEADLESS_POLL_INTERVAL", "60"))
 
+# Граф по умолчанию (dry-run DevInfra)
 _default_graph = build_incident_graph(dryrun_only=True)
 
 
@@ -113,7 +114,9 @@ async def run_incident_flow(
 
 
 @app.get("/api/aiops/docs", response_model=DocsResponse)
-async def get_external_doc(url: str = Query(..., description="Документация Kubernetes/Prometheus и др.")):
+async def get_external_doc(
+    url: str = Query(..., description="Документация Kubernetes/Prometheus и др."),
+):
     """
     HTTP-tool для внешней документации (ограниченный allow-list доменов).
     """
@@ -139,33 +142,59 @@ _processed_incidents: Set[str] = set()
 async def headless_loop():
     """
     Периодически ищем новые критические инциденты и запускаем для них граф без участия человека.
+    Использует /api/incidents веб‑бэкенда, который возвращает объект {"incidents": [...]}.
     """
-    logger.info("Headless loop started: enabled=%s, interval=%ss", HEADLESS_ENABLED, HEADLESS_POLL_INTERVAL)
+    logger.info(
+        "Headless loop started: enabled=%s, interval=%ss",
+        HEADLESS_ENABLED,
+        HEADLESS_POLL_INTERVAL,
+    )
     if not HEADLESS_ENABLED:
         return
+
     while True:
         try:
-            # Используем уже существующий эндпоинт /api/incidents с фильтрами status/severity
-            incidents = await _get_json(
+            raw = await _get_json(
                 f"{BACKEND_URL}/api/incidents?status=active&severity=critical",
                 timeout=20.0,
             )
-            for inc in incidents or []:
-                incident_id = inc.get("id") or inc.get("incidentid") or inc.get("incident_id")
+
+            # Бэкенд возвращает словарь с ключом "incidents". [attached_file:156]
+            if isinstance(raw, dict):
+                incidents = raw.get("incidents", []) or []
+            else:
+                incidents = raw or []
+
+            if not isinstance(incidents, list):
+                logger.error("Headless: unexpected /api/incidents payload type: %r", type(incidents))
+                incidents = []
+
+            for inc in incidents:
+                if not isinstance(inc, dict):
+                    continue
+
+                incident_id = (
+                    inc.get("id")
+                    or inc.get("incident_id")
+                    or inc.get("incidentid")
+                )
                 if not incident_id:
                     continue
                 if incident_id in _processed_incidents:
                     continue
+
                 _processed_incidents.add(incident_id)
                 asyncio.create_task(
                     run_graph_for_incident(
                         incident_id=incident_id,
                         max_attempts=2,
-                        auto_apply=False,  # в проде лучше всегда оставлять dry-run
+                        auto_apply=False,  # в проде обычно оставляют dry-run
                     )
                 )
+
         except Exception as e:
             logger.error("Headless loop error: %s", e)
+
         await asyncio.sleep(HEADLESS_POLL_INTERVAL)
 
 
