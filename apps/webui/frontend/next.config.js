@@ -3,7 +3,14 @@
 const nextConfig = {
   output: 'standalone',
   reactStrictMode: true,
-  // Убрал experimental.optimizeCss, чтобы не требовался critters
+  async rewrites() {
+    return [
+      {
+        source: '/api/:path*',
+        destination: 'http://webui-backend.platform-webui.svc:8000/api/:path*',
+      },
+    ];
+  },
 };
 
 module.exports = nextConfig;
