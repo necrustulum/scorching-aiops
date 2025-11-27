@@ -5,16 +5,17 @@ from typing import TypedDict, Literal, Any, Dict, List, Optional
 import os
 import httpx
 from datetime import datetime
+import json
 
 from langgraph.graph import StateGraph, END  # LangGraph: stateful workflow engine
-import json
-from devinfra_chain import run_devinfra_plan_chain  # добавить импорт вверху
+from devinfra_chain import run_devinfra_plan_chain  # LangChain DevInfra planner
 
 # URLs твоей платформы и тулов
 BACKEND_URL = os.getenv("AIOPS_BACKEND_URL", "http://webui-backend.platform-webui.svc:8000")
 K8SGPT_URL = os.getenv("K8SGPT_URL", "http://k8sgpt.kube-system.svc:8080")
 LLM_MODEL = os.getenv("LLM_MODEL_NAME", "Qwen/Qwen2.5-Coder-3B-Instruct")
 USE_LANGCHAIN_DEVINFRA = os.getenv("USE_LANGCHAIN_DEVINFRA", "true").lower() == "true"
+
 
 class AuditEntry(TypedDict):
     step: str
@@ -49,7 +50,12 @@ def _now_iso() -> str:
     return datetime.utcnow().isoformat() + "Z"
 
 
-def append_audit(state: IncidentState, step: str, status: Literal["ok", "error"], details: str) -> IncidentState:
+def append_audit(
+    state: IncidentState,
+    step: str,
+    status: Literal["ok", "error"],
+    details: str,
+) -> IncidentState:
     new_state = dict(state)
     entries = list(new_state.get("audit", []))
     entries.append(
@@ -71,7 +77,12 @@ async def _get_json(client: httpx.AsyncClient, url: str, **kwargs) -> Any:
     return resp.json()
 
 
-async def _post_json(client: httpx.AsyncClient, url: str, json: Any, timeout: float = 60.0) -> Any:
+async def _post_json(
+    client: httpx.AsyncClient,
+    url: str,
+    json: Any,
+    timeout: float = 60.0,
+) -> Any:
     resp = await client.post(url, json=json, timeout=timeout)
     resp.raise_for_status()
     return resp.json()
@@ -111,7 +122,12 @@ async def analyze_with_k8sgpt(state: IncidentState) -> IncidentState:
     }
     try:
         async with httpx.AsyncClient() as client:
-            diag = await _post_json(client, f"{K8SGPT_URL}/api/v1/scan", json=payload, timeout=90.0)
+            diag = await _post_json(
+                client,
+                f"{K8SGPT_URL}/api/v1/scan",
+                json=payload,
+                timeout=90.0,
+            )
         new_state = dict(state)
         new_state["k8s_diagnosis"] = diag.get("results", diag)
         new_state["status"] = "analyzed"
@@ -124,20 +140,18 @@ async def analyze_with_k8sgpt(state: IncidentState) -> IncidentState:
         return append_audit(new_state, "analyze", "error", str(e))
 
 
-# 3. Plan: просим DevInfra (твой агент) сгенерировать безопасный план remediation
-# 3. Plan: просим DevInfra (твой агент) сгенерировать безопасный план remediation
+# 3. Plan: просим DevInfra (агент) сгенерировать безопасный план remediation
 async def plan_devinfra(state: IncidentState) -> IncidentState:
     if state.get("status") == "failed":
         return state
 
     incident_id = state["incident_id"]
 
-    # 1) Если включён флаг — используем LangChain-цепочку для генерации плана
+    # 1) Если включён флаг — используем LangChain-цепочку (LLM‑планер)
     if USE_LANGCHAIN_DEVINFRA:
         try:
             rca_graph = state.get("rca_graph", {})
             k8s_diag = state.get("k8s_diagnosis", [])
-            # краткое текстовое описание (можно улучшить позже)
             incident_desc = json.dumps(rca_graph.get("rca", {}), ensure_ascii=False)
 
             plan = await run_devinfra_plan_chain(
@@ -148,15 +162,24 @@ async def plan_devinfra(state: IncidentState) -> IncidentState:
             new_state = dict(state)
             new_state["devinfra_plan"] = plan
             new_state["status"] = "planned"
-            return append_audit(new_state, "plan", "ok", "DevInfra plan generated via LangChain")
+            return append_audit(
+                new_state,
+                "plan",
+                "ok",
+                "DevInfra plan generated via LangChain",
+            )
         except Exception as e:
-            # не валим весь граф, а логируем и откатываемся на старый REST-вызов
-            new_state = append_audit(dict(state), "plan", "error", f"LangChain plan failed: {e}")
+            # логируем и переходим на REST‑fallback
+            new_state = append_audit(
+                dict(state),
+                "plan",
+                "error",
+                f"LangChain plan failed: {e}",
+            )
             new_state["error"] = f"plan_devinfra_chain: {e}"
-            # ниже попробуем REST-фоллбек
             state = new_state
 
-    # 2) Fallback — старый REST-вызов DevInfra (как было раньше)
+    # 2) Fallback — REST-вызов DevInfra backend’а
     body = {
         "model": LLM_MODEL,
         "dryrun": True,
@@ -211,6 +234,7 @@ async def apply_devinfra(state: IncidentState, dryrun_only: bool = False) -> Inc
 
 
 async def apply_node(state: IncidentState, dryrun_only: bool) -> IncidentState:
+    # Узел графа должен возвращать именно dict‑состояние, а не корутину. [web:169][web:171]
     return await apply_devinfra(state, dryrun_only=dryrun_only)
 
 
@@ -226,11 +250,16 @@ async def verify_incident(state: IncidentState) -> IncidentState:
         if status == "resolved":
             new_state["status"] = "applied"
             return append_audit(new_state, "verify", "ok", f"Incident {incident_id} resolved")
-        # иначе считаем итерацию неуспешной
+
         new_state["status"] = "failed"
         new_state["error"] = f"verify_incident: status={status}"
         new_state["attempt"] = attempt
-        return append_audit(new_state, "verify", "error", f"Status after remediation: {status}")
+        return append_audit(
+            new_state,
+            "verify",
+            "error",
+            f"Status after remediation: {status}",
+        )
     except Exception as e:
         new_state = dict(state)
         new_state["status"] = "failed"
@@ -264,13 +293,19 @@ def build_incident_graph(dryrun_only: bool = True):
     Возвращает скомпилированный LangGraph workflow:
     Observe -> Analyze -> Plan -> Apply -> Verify -> (loop / end).
     dryrun_only=True означает, что DevInfra работает только в режиме dry-run.
+    Согласно документации LangGraph, каждый узел должен возвращать dict‑состояние. [web:169][web:171]
     """
     graph = StateGraph(IncidentState)
 
     graph.add_node("observe", observe_incident)
     graph.add_node("analyze", analyze_with_k8sgpt)
     graph.add_node("plan", plan_devinfra)
-    graph.add_node("apply", lambda s: apply_node(s, dryrun_only=dryrun_only))
+
+    # ВАЖНО: узел должен быть async‑функцией, а не lambda, возвращающей корутину. [web:169][web:171]
+    async def apply_wrapper(state: IncidentState) -> IncidentState:
+        return await apply_node(state, dryrun_only=dryrun_only)
+
+    graph.add_node("apply", apply_wrapper)
     graph.add_node("verify", verify_incident)
     graph.add_node("end_ok", noop)
     graph.add_node("end_fail", noop)
@@ -281,7 +316,6 @@ def build_incident_graph(dryrun_only: bool = True):
     graph.add_edge("plan", "apply")
     graph.add_edge("apply", "verify")
 
-    # условные переходы после verify
     graph.add_conditional_edges(
         "verify",
         route_after_verify,
