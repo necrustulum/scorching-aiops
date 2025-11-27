@@ -306,18 +306,34 @@ class AgentAuditRequest(BaseModel):
 async def save_agent_audit(req: AgentAuditRequest):
     """
     Вызывается AIOps Orchestrator после каждого прогона графа.
-    Сохраняет audit[] в ClickHouse для дальнейшего отображения в UI.
+    Сохраняет audit[] в ClickHouse.
     """
-    # преобразуем сырые dict'ы в AgentAuditEntry
     entries: List[AgentAuditEntry] = []
+    
+    # Текущее время как fallback, если в аудите нет ts
+    now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+
     for item in req.audit:
+        # ClickHouse DateTime обычно ожидает "YYYY-MM-DD HH:MM:SS"
+        # Если ts приходит в ISO (2023-10-27T10:00:00Z), надо привести к формату
+        ts_raw = item.get("ts") or item.get("timestamp", "")
+        
+        # Простейшая нормализация: удаляем 'T' и 'Z' для совместимости с дефолтным DateTime
+        if ts_raw:
+            ts_final = ts_raw.replace("T", " ").replace("Z", "")
+            # Обрезаем миллисекунды, если ClickHouse настроен на секунды
+            if "." in ts_final:
+                ts_final = ts_final.split(".")[0]
+        else:
+            ts_final = now_str
+
         entries.append(
             AgentAuditEntry(
-                timestamp=item.get("ts") or item.get("timestamp", ""),
+                timestamp=ts_final, 
                 incident_id=req.incident_id,
-                step=item.get("step", ""),
-                status=item.get("status", ""),
-                details=item.get("details", ""),
+                step=str(item.get("step", "")),
+                status=str(item.get("status", "")),
+                details=str(item.get("details", "")),
             )
         )
 
@@ -325,7 +341,8 @@ async def save_agent_audit(req: AgentAuditRequest):
         await _insert_agent_audit(entries)
     except Exception as e:
         logger.error(f"Agent audit insert error for {req.incident_id}: {e}")
-        raise HTTPException(status_code=500, detail="Failed to store agent audit")
+        # Не роняем оркестратор из-за ошибок аудита, возвращаем ошибку, но логируем
+        raise HTTPException(status_code=500, detail=f"Failed to store agent audit: {e}")
 
     return {"status": "ok", "count": len(entries)}
 
@@ -2062,7 +2079,6 @@ async def explain_incident_rca(incident_id: str):
             "model": "error",
         }
 
-    # Нет графа — нет смысла звать LLM
     if not graph_json or not graph_json.get("nodes"):
         return {
             "incident_id": incident_id,
@@ -2071,32 +2087,34 @@ async def explain_incident_rca(incident_id: str):
         }
 
     try:
-        # Пока передаем пустую диагностику и список доков; при желании можно
-        # добавить реальные k8s_diagnosis и docs_urls.
+        # ВАЖНО: run_explain_chain возвращает кортеж (text, model_name).
+        # Мы должны распаковать его здесь.
         explanation_text, model_name = await run_explain_chain(
             rca_graph=graph_json,
             k8s_diagnosis="",
             docs_urls=[],
         )
+        
         return {
             "incident_id": incident_id,
-            "explanation": explanation_text,
-            "model": model_name,  # фактически выбранная модель из llm_factory
+            "explanation": explanation_text, # Теперь это точно str
+            "model": model_name,             # А это имя модели
         }
 
     except APIConnectionError as e:
         logger.error(f"LLM connection error for {incident_id}: {e}")
         return {
             "incident_id": incident_id,
-            "explanation": f"LLM недоступен. Граф содержит {len(graph_json.get('nodes', []))} узлов.",
+            "explanation": f"LLM недоступен (тайм-аут или ошибка сети). Граф содержит {len(graph_json.get('nodes', []))} узлов.",
             "model": "offline",
         }
 
     except Exception as e:
         logger.error(f"Explanation error for {incident_id}: {e}")
+        # В случае других ошибок тоже возвращаем валидный JSON, а не 500
         return {
             "incident_id": incident_id,
-            "explanation": f"Ошибка генерации объяснения: {e}",
+            "explanation": f"Ошибка генерации объяснения: {str(e)}",
             "model": "error",
         }
 
