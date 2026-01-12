@@ -1,25 +1,79 @@
 # apps/webui/backend/main.py
-from openai import APIConnectionError 
-from fastapi import FastAPI, HTTPException, Depends, BackgroundTasks, Query
-from kubernetes import client as k8s_client, config as k8s_config  # k8s API
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
-from neo4j import GraphDatabase
-from neo4j.time import DateTime
-from typing import List, Dict, Optional, Any
-import os
+import asyncio
 import json
 import logging
-from datetime import datetime, timedelta
-from pydantic import BaseModel
-import asyncio
-import requests
-import httpx  # <-- Добавлен импорт для DevInfra proxy
+import os
 import uuid
-from explain_chain import run_explain_chain
-from kubernetes.client.exceptions import ApiException
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional
 
+import httpx  # <-- Добавлен импорт для DevInfra proxy
+import requests
 from aiokafka import AIOKafkaProducer  # <-- Kafka producer
+from explain_chain import run_explain_chain
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from kubernetes import client as k8s_client  # k8s API
+from kubernetes import config as k8s_config
+from kubernetes.client.exceptions import ApiException
+from neo4j import GraphDatabase
+from neo4j.time import DateTime
+from openai import APIConnectionError
+from pydantic import BaseModel
+
+# Новые роутеры для 8 фич
+try:
+    from devinfra_stream import router as stream_router
+except ImportError:
+    stream_router = None
+    logger.warning("devinfra_stream module not found - SSE streaming disabled")
+
+try:
+    from k8s_api import router as k8s_router
+except ImportError:
+    k8s_router = None
+    logger.warning("k8s_api module not found - K8s management disabled")
+
+try:
+    from predictive_alerts import router as predictive_router
+except ImportError:
+    predictive_router = None
+    logger.warning("predictive_alerts module not found - predictions disabled")
+
+try:
+    from self_healing_stats import router as self_healing_router
+except ImportError:
+    self_healing_router = None
+    logger.warning("self_healing_stats module not found - NoOps dashboard disabled")
+
+try:
+    from gitops_diff import router as gitops_router
+except ImportError:
+    gitops_router = None
+    logger.warning("gitops_diff module not found - GitOps features disabled")
+
+# Регистрируем новые роутеры (если модули загружены)
+if stream_router:
+    app.include_router(stream_router, tags=["Real-time Streaming"])
+    logger.info("✅ SSE Streaming enabled")
+
+if k8s_router:
+    app.include_router(k8s_router, tags=["Kubernetes Management"])
+    logger.info("✅ K8s API enabled")
+
+if predictive_router:
+    app.include_router(predictive_router, tags=["Predictive Alerts"])
+    logger.info("✅ Predictive alerts enabled")
+
+if self_healing_router:
+    app.include_router(self_healing_router, tags=["Self-Healing Stats"])
+    logger.info("✅ Self-healing dashboard enabled")
+
+if gitops_router:
+    app.include_router(gitops_router, tags=["GitOps"])
+    logger.info("✅ GitOps diff viewer enabled")
+
 
 def _normalize_value(val):
     """Конвертирует Neo4j DateTime в JSON-сериализуемые типы."""
@@ -30,6 +84,7 @@ def _normalize_value(val):
     if isinstance(val, dict):
         return {k: _normalize_value(v) for k, v in val.items()}
     return val
+
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -91,6 +146,7 @@ async def shutdown_event():
 
 
 # --- Pydantic Models ---
+
 
 class ApprovalItem(BaseModel):
     id: str
@@ -184,9 +240,11 @@ class IncidentExplanation(BaseModel):
     explanation: str
     model: str
 
+
 class IncidentDevInfraRequest(BaseModel):
     model: Optional[str] = None
     dry_run: bool = True
+
 
 class IncidentDevInfraPlanResponse(BaseModel):
     incident_id: str
@@ -209,7 +267,9 @@ class IncidentDevInfraApplyResponse(BaseModel):
     validation_errors: Optional[Dict[str, Any]] = None
     applied_objects: Optional[List[str]] = None
 
+
 # --- Database Connections ---
+
 
 class neo4j_connection:
     def __init__(self):
@@ -228,24 +288,30 @@ class neo4j_connection:
 class ExplainResponse(BaseModel):
     explanation: str
 
+
 class OrchestratorRunRequest(BaseModel):
     incident_id: str
     max_attempts: int = 2
     auto_apply: bool = False
 
+
 class OrchestratorRunResponse(BaseModel):
     state: Dict[str, Any]
+
 
 AIOPS_ORCH_URL = os.getenv(
     "AIOPS_ORCH_URL",
     "http://aiops-orchestrator.platform-aiops-orchestrator.svc:8001",
 )
 
+
 @app.get("/api/incidents/{incident_id}/explain", response_model=ExplainResponse)
 async def explain_incident(incident_id: str):
     # 1) Забираем RCA и диагностику из backend-а
     async with httpx.AsyncClient() as client:
-        rca_resp = await client.get(f"http://localhost:8000/api/incidents/{incident_id}/rca")
+        rca_resp = await client.get(
+            f"http://localhost:8000/api/incidents/{incident_id}/rca"
+        )
         rca_resp.raise_for_status()
         rca = rca_resp.json()
 
@@ -268,7 +334,9 @@ async def explain_incident(incident_id: str):
             k8s_diagnosis=diag,
             docs_urls=docs_urls,
         )
-        return ExplainResponse(explanation=explanation_text, model=os.getenv("LLM_MODEL_NAME", "unknown"))
+        return ExplainResponse(
+            explanation=explanation_text, model=os.getenv("LLM_MODEL_NAME", "unknown")
+        )
     except APIConnectionError as e:
         logger.error(f"LLM connection error for incident {incident_id}: {e}")
         node_count = len(rca.get("nodes", []))
@@ -278,6 +346,7 @@ async def explain_incident(incident_id: str):
         logger.error(f"LLM explain error for incident {incident_id}: {e}")
         fallback = f"Ошибка генерации объяснения: {e}"
         return ExplainResponse(explanation=fallback, model="error")
+
 
 @app.post("/api/aiops/incidents/run", response_model=OrchestratorRunResponse)
 async def proxy_run_orchestrator(req: OrchestratorRunRequest):
@@ -309,7 +378,7 @@ async def save_agent_audit(req: AgentAuditRequest):
     Сохраняет audit[] в ClickHouse.
     """
     entries: List[AgentAuditEntry] = []
-    
+
     # Текущее время как fallback, если в аудите нет ts
     now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -317,7 +386,7 @@ async def save_agent_audit(req: AgentAuditRequest):
         # ClickHouse DateTime обычно ожидает "YYYY-MM-DD HH:MM:SS"
         # Если ts приходит в ISO (2023-10-27T10:00:00Z), надо привести к формату
         ts_raw = item.get("ts") or item.get("timestamp", "")
-        
+
         # Простейшая нормализация: удаляем 'T' и 'Z' для совместимости с дефолтным DateTime
         if ts_raw:
             ts_final = ts_raw.replace("T", " ").replace("Z", "")
@@ -329,7 +398,7 @@ async def save_agent_audit(req: AgentAuditRequest):
 
         entries.append(
             AgentAuditEntry(
-                timestamp=ts_final, 
+                timestamp=ts_final,
                 incident_id=req.incident_id,
                 step=str(item.get("step", "")),
                 status=str(item.get("status", "")),
@@ -382,8 +451,7 @@ async def _insert_agent_audit(rows: List[AgentAuditEntry]) -> None:
 
     sql = (
         "INSERT INTO otel.agent_audit "
-        "(timestamp, incident_id, step, status, details) VALUES "
-        + ",".join(values)
+        "(timestamp, incident_id, step, status, details) VALUES " + ",".join(values)
     )
 
     async with httpx.AsyncClient(auth=(CLICKHOUSE_USER, CLICKHOUSE_PASSWORD)) as client:
@@ -395,7 +463,9 @@ async def _insert_agent_audit(rows: List[AgentAuditEntry]) -> None:
         resp.raise_for_status()
 
 
-async def _select_agent_audit(incident_id: str, limit: int = 100) -> List[AgentAuditEntry]:
+async def _select_agent_audit(
+    incident_id: str, limit: int = 100
+) -> List[AgentAuditEntry]:
     sql = (
         "SELECT toString(timestamp) AS ts, incident_id, step, status, details "
         "FROM otel.agent_audit "
@@ -430,6 +500,7 @@ async def _select_agent_audit(incident_id: str, limit: int = 100) -> List[AgentA
 
 
 # --- Agent status derived from agent_audit (for dashboard & incident list) ---
+
 
 async def get_agent_status_for_incident(incident_id: str) -> str:
     """
@@ -612,9 +683,7 @@ async def install_ollama():
                     ),
                 ),
             )
-            apps.create_namespaced_deployment(
-                namespace=OLLAMA_NAMESPACE, body=dep_body
-            )
+            apps.create_namespaced_deployment(namespace=OLLAMA_NAMESPACE, body=dep_body)
             dep_created = True
         else:
             raise
@@ -651,7 +720,9 @@ async def install_ollama():
         "service_created": svc_created,
     }
 
+
 # --- vLLM install / uninstall ---
+
 
 @app.post("/api/admin/vllm/install")
 async def install_vllm():
@@ -677,9 +748,7 @@ async def install_vllm():
     # PVC для моделей
     pvc_name = "vllm-models"
     try:
-        core.read_namespaced_persistent_volume_claim(
-            pvc_name, VLLM_NAMESPACE
-        )
+        core.read_namespaced_persistent_volume_claim(pvc_name, VLLM_NAMESPACE)
     except ApiException as e:
         if e.status == 404:
             pvc = k8s_client.V1PersistentVolumeClaim(
@@ -691,9 +760,7 @@ async def install_vllm():
                     ),
                 ),
             )
-            core.create_namespaced_persistent_volume_claim(
-                VLLM_NAMESPACE, pvc
-            )
+            core.create_namespaced_persistent_volume_claim(VLLM_NAMESPACE, pvc)
         else:
             raise
 
@@ -705,13 +772,9 @@ async def install_vllm():
         ),
         spec=k8s_client.V1DeploymentSpec(
             replicas=1,
-            selector=k8s_client.V1LabelSelector(
-                match_labels={"app": VLLM_APP_LABEL}
-            ),
+            selector=k8s_client.V1LabelSelector(match_labels={"app": VLLM_APP_LABEL}),
             template=k8s_client.V1PodTemplateSpec(
-                metadata=k8s_client.V1ObjectMeta(
-                    labels={"app": VLLM_APP_LABEL}
-                ),
+                metadata=k8s_client.V1ObjectMeta(labels={"app": VLLM_APP_LABEL}),
                 spec=k8s_client.V1PodSpec(
                     containers=[
                         k8s_client.V1Container(
@@ -811,11 +874,7 @@ async def install_vllm():
         ),
         spec=k8s_client.V1ServiceSpec(
             selector={"app": VLLM_APP_LABEL},
-            ports=[
-                k8s_client.V1ServicePort(
-                    name="http", port=8000, target_port=8000
-                )
-            ],
+            ports=[k8s_client.V1ServicePort(name="http", port=8000, target_port=8000)],
             type="ClusterIP",
         ),
     )
@@ -827,6 +886,7 @@ async def install_vllm():
             raise
 
     return {"status": "ok", "namespace": VLLM_NAMESPACE}
+
 
 @app.delete("/api/admin/vllm/uninstall")
 async def uninstall_vllm():
@@ -860,6 +920,7 @@ async def uninstall_vllm():
             raise
 
     return {"status": "deleted", "namespace": VLLM_NAMESPACE}
+
 
 @app.get("/api/admin/vllm/status")
 async def vllm_status():
@@ -901,8 +962,7 @@ async def vllm_status():
             VLLM_NAMESPACE, label_selector=f"app={VLLM_APP_LABEL}"
         ).items
         status["pods"] = [
-            {"name": p.metadata.name, "phase": p.status.phase}
-            for p in pods
+            {"name": p.metadata.name, "phase": p.status.phase} for p in pods
         ]
     except ApiException:
         pass
@@ -927,6 +987,7 @@ async def vllm_status():
 
     return status
 
+
 @app.get("/api/vllm/models")
 async def list_vllm_models():
     """
@@ -940,14 +1001,14 @@ async def list_vllm_models():
         data = resp.json()
         return {
             "models": [
-                {"name": m.get("id", ""), "raw": m}
-                for m in data.get("data", [])
+                {"name": m.get("id", ""), "raw": m} for m in data.get("data", [])
             ]
         }
     except Exception as e:
         logger.warning(f"list_vllm_models error: {e}")
         return {"models": []}
-    
+
+
 @app.post("/api/vllm/models")
 async def pull_vllm_model(payload: Dict[str, Any]):
     """
@@ -1031,6 +1092,7 @@ async def pull_vllm_model(payload: Dict[str, Any]):
 
     return {"status": "pull_started", "job": job_name}
 
+
 @app.delete("/api/vllm/models")
 async def delete_vllm_model(model: str):
     """
@@ -1061,7 +1123,7 @@ async def delete_vllm_model(model: str):
                             command=[
                                 "sh",
                                 "-c",
-                                f"rm -rf /models/{model.replace('/', '__')}"
+                                f"rm -rf /models/{model.replace('/', '__')}",
                             ],
                             volume_mounts=[
                                 k8s_client.V1VolumeMount(
@@ -1090,6 +1152,7 @@ async def delete_vllm_model(model: str):
             raise
 
     return {"status": "delete_started", "job": job_name}
+
 
 @app.get("/api/admin/ollama/status")
 async def ollama_status():
@@ -1185,24 +1248,43 @@ def ch_query(sql: str) -> List[Dict[str, Any]]:
 
 # --- Core Endpoints ---
 
+
 @app.get("/")
 async def root():
+    """Root endpoint с перечислением всех фич"""
+    features_list = [
+        "RCA Analysis",
+        "Autonomous Remediation",
+        "eBPF Correlation",
+        "ClickHouse Metrics",
+        "LLM-based RCA explanation",
+        "DevInfra Agent Integration",
+    ]
+
+    # Добавляем новые фичи только если модули загружены
+    if stream_router:
+        features_list.append("Real-time SSE Streaming")
+    if k8s_router:
+        features_list.append("K8s Resource Management")
+    if predictive_router:
+        features_list.append("Predictive Incident Detection")
+    if self_healing_router:
+        features_list.append("Self-Healing Statistics")
+    if gitops_router:
+        features_list.append("GitOps Diff Viewer")
+
     return {
         "message": "AIOps Platform API",
         "version": "2.0.0",
-        "features": [
-            "RCA Analysis",
-            "Autonomous Remediation",
-            "eBPF Correlation",
-            "ClickHouse Metrics",
-            "LLM-based RCA explanation",
-            "DevInfra Agent Integration",
-        ],
+        "features": features_list,
+        "docs": "/docs",
+        "health": "/api/health",
     }
 
 
 @app.get("/api/health")
 async def health():
+    """Enhanced health check с проверкой всех компонентов"""
     try:
         with neo4j_conn.get_session() as session:
             result = session.run("RETURN 1 as test")
@@ -1218,15 +1300,39 @@ async def health():
         ch_healthy = False
         logger.error(f"ClickHouse health check failed: {e}")
 
-    return {
-        "status": "healthy" if (db_healthy and ch_healthy) else "degraded",
-        "timestamp": datetime.now().isoformat(),
-        "database": "connected" if db_healthy else "disconnected",
+    # Новые проверки компонентов
+    components_status = {
+        "neo4j": "connected" if db_healthy else "disconnected",
         "clickhouse": "connected" if ch_healthy else "disconnected",
+        "sse_streaming": "enabled" if stream_router else "disabled",
+        "k8s_api": "enabled" if k8s_router else "disabled",
+        "predictive": "enabled" if predictive_router else "disabled",
+        "self_healing": "enabled" if self_healing_router else "disabled",
+        "gitops": "enabled" if gitops_router else "disabled",
+    }
+
+    overall_status = "healthy" if (db_healthy and ch_healthy) else "degraded"
+
+    return {
+        "status": overall_status,
+        "timestamp": datetime.now().isoformat(),
+        "components": components_status,
+        "endpoints": {
+            "sse_stream": "/api/devinfra/stream" if stream_router else None,
+            "k8s_namespaces": "/api/k8s/namespaces" if k8s_router else None,
+            "predictive_alerts": "/api/predictive/alerts"
+            if predictive_router
+            else None,
+            "self_healing_stats": "/api/self-healing/stats"
+            if self_healing_router
+            else None,
+            "gitops_diff": "/api/gitops/diff" if gitops_router else None,
+        },
     }
 
 
 # --- Approvals Endpoint ---
+
 
 @app.get("/api/approvals", response_model=List[ApprovalItem])
 async def get_approvals(limit: int = 50):
@@ -1270,6 +1376,7 @@ async def get_approvals(limit: int = 50):
 
 
 # --- DevInfra Agent Proxy ---
+
 
 @app.post("/api/devinfra/plan")
 async def devinfra_plan(request: dict):
@@ -1413,6 +1520,7 @@ async def devinfra_apply(request: dict):
 
 # --- Incidents Endpoints ---
 
+
 @app.get("/api/incidents")
 async def get_incidents(
     limit: int = 50,
@@ -1433,9 +1541,7 @@ async def get_incidents(
             # --- Статус ---
             # UI дергает status=active -> трактуем как "все, что не resolved"
             if status == "active":
-                where_clauses.append(
-                    "coalesce(rca.status, 'new') <> 'resolved'"
-                )
+                where_clauses.append("coalesce(rca.status, 'new') <> 'resolved'")
                 # severity при этом рассматриваем только как "UI-хинт", а не фильтр,
                 # поэтому НE добавляем отдельное условие по rca.severity
             else:
@@ -1495,16 +1601,12 @@ async def get_incidents(
                     "status": rca.get("status", "new"),
                     "remediation_playbook": rca.get("remediation_playbook"),
                     "remediation_success": rca.get("remediation_success"),
-                    "remediation_timestamp": str(
-                        rca.get("remediation_timestamp")
-                    )
+                    "remediation_timestamp": str(rca.get("remediation_timestamp"))
                     if rca.get("remediation_timestamp")
                     else None,
                     "tenant": rca.get("tenant"),
                     "root_cause": dict(cause) if cause else None,
-                    "affected_services": [
-                        dict(s) for s in affected_services if s
-                    ],
+                    "affected_services": [dict(s) for s in affected_services if s],
                     "root_causes": root_causes,
                     "agent_status": agent_status,
                 }
@@ -1616,20 +1718,24 @@ async def get_incident_rca(incident_id: str):
             rels_out = []
 
             for node in record["nodes"]:
-                nodes_out.append({
-                    "id": str(node.id),
-                    "labels": list(node.labels),
-                    "properties": _normalize_value(dict(node)),
-                })
+                nodes_out.append(
+                    {
+                        "id": str(node.id),
+                        "labels": list(node.labels),
+                        "properties": _normalize_value(dict(node)),
+                    }
+                )
 
             for rel in record["relationships"]:
-                rels_out.append({
-                    "id": str(rel.id),
-                    "type": rel.type,
-                    "start": str(rel.start_node.id),
-                    "end": str(rel.end_node.id),
-                    "properties": _normalize_value(dict(rel)),
-                })
+                rels_out.append(
+                    {
+                        "id": str(rel.id),
+                        "type": rel.type,
+                        "start": str(rel.start_node.id),
+                        "end": str(rel.end_node.id),
+                        "properties": _normalize_value(dict(rel)),
+                    }
+                )
 
             return {"nodes": nodes_out, "relationships": rels_out}
 
@@ -1637,7 +1743,10 @@ async def get_incident_rca(incident_id: str):
         logger.error(f"Error fetching RCA for {incident_id}: {e}")
         return {"nodes": [], "relationships": []}
 
-DEVINFRAURL = os.getenv("DEVINFRAURL", "http://devinfra-agent.platform-devinfra.svc:8000")
+
+DEVINFRAURL = os.getenv(
+    "DEVINFRAURL", "http://devinfra-agent.platform-devinfra.svc:8000"
+)
 # Типы RCA, для которых разрешена полностью автономная DevInfra‑ремедиация
 AUTONOMOUS_RCA_TYPES = os.getenv(
     "AUTONOMOUS_RCA_TYPES",
@@ -1649,6 +1758,7 @@ AUTONOMOUS_MIN_CONFIDENCE = float(os.getenv("AUTONOMOUS_MIN_CONFIDENCE", "0.9"))
 
 # Период опроса Neo4j на новые инциденты (секунды)
 AUTONOMOUS_POLL_INTERVAL = int(os.getenv("AUTONOMOUS_POLL_INTERVAL", "60"))
+
 
 def find_autonomous_incidents(limit: int = 5) -> List[str]:
     """
@@ -1692,6 +1802,7 @@ def find_autonomous_incidents(limit: int = 5) -> List[str]:
 
     return ids
 
+
 def mark_autorem_checked(incident_id: str, success: bool | None) -> None:
     """
     Помечаем инцидент как обработанный авто‑циклом:
@@ -1717,7 +1828,10 @@ def mark_autorem_checked(incident_id: str, success: bool | None) -> None:
     except Exception as e:
         logger.error(f"Failed to mark autorem_checked for {incident_id}: {e}")
 
-def build_incident_description_for_plan(rca: Dict[str, Any], service_name: str | None, incident_id: str) -> str:
+
+def build_incident_description_for_plan(
+    rca: Dict[str, Any], service_name: str | None, incident_id: str
+) -> str:
     itype = rca.get("type", "unknown")
     sev = rca.get("severity", "medium")
     desc = rca.get("description") or ""
@@ -1835,6 +1949,7 @@ async def create_devinfra_plan_for_incident(
         raw=raw,
     )
 
+
 @app.post(
     "/api/incidents/{incident_id}/devinfra-apply",
     response_model=IncidentDevInfraApplyResponse,
@@ -1899,7 +2014,9 @@ async def apply_devinfra_plan_for_incident(
         raw = resp.json()
     except Exception as e:
         logger.error(f"DevInfra apply JSON parse error: {e}, body={text}")
-        raise HTTPException(status_code=500, detail="Invalid JSON from DevInfra Agent apply")
+        raise HTTPException(
+            status_code=500, detail="Invalid JSON from DevInfra Agent apply"
+        )
 
     validation_errors = raw.get("validation_errors") or {}
     applied_objects = raw.get("applied_objects")
@@ -1936,7 +2053,9 @@ async def apply_devinfra_plan_for_incident(
                 validation_errors=validation_errors,
             )
     except Exception as e:
-        logger.error(f"Neo4j error while updating RCA after apply for {incident_id}: {e}")
+        logger.error(
+            f"Neo4j error while updating RCA after apply for {incident_id}: {e}"
+        )
 
     # создаём/обновляем Ticket как ITSM-запрос
     try:
@@ -1949,7 +2068,6 @@ async def apply_devinfra_plan_for_incident(
     except Exception as e:
         logger.error(f"Failed to ensure ticket for incident {incident_id}: {e}")
 
-
     return IncidentDevInfraApplyResponse(
         incident_id=incident_id,
         branch=branch,
@@ -1958,6 +2076,7 @@ async def apply_devinfra_plan_for_incident(
         validation_errors=validation_errors or None,
         applied_objects=applied_objects,
     )
+
 
 async def autonomous_devinfra_loop():
     """
@@ -1983,7 +2102,9 @@ async def autonomous_devinfra_loop():
         try:
             ids = find_autonomous_incidents(limit=5)
             if ids:
-                logger.info(f"Found {len(ids)} incident(s) for autonomous DevInfra: {ids}")
+                logger.info(
+                    f"Found {len(ids)} incident(s) for autonomous DevInfra: {ids}"
+                )
 
             for incident_id in ids:
                 try:
@@ -2020,6 +2141,7 @@ async def autonomous_devinfra_loop():
             logger.error(f"Autonomous DevInfra loop outer error: {outer}")
 
         await asyncio.sleep(AUTONOMOUS_POLL_INTERVAL)
+
 
 def build_rca_subgraph_json(incident_id: str) -> Dict[str, Any]:
     """Собирает RCA-подграф для LLM без параметризации пути."""
@@ -2094,11 +2216,11 @@ async def explain_incident_rca(incident_id: str):
             k8s_diagnosis="",
             docs_urls=[],
         )
-        
+
         return {
             "incident_id": incident_id,
-            "explanation": explanation_text, # Теперь это точно str
-            "model": model_name,             # А это имя модели
+            "explanation": explanation_text,  # Теперь это точно str
+            "model": model_name,  # А это имя модели
         }
 
     except APIConnectionError as e:
@@ -2198,6 +2320,7 @@ async def list_tickets_for_incident(incident_id: str):
             )
     return tickets
 
+
 class AuditLogEntry(BaseModel):
     timestamp: str
     incident_id: str
@@ -2207,6 +2330,7 @@ class AuditLogEntry(BaseModel):
     status: str
     details: str
 
+
 @app.get("/api/audit-logs", response_model=List[AuditLogEntry])
 async def get_audit_logs(limit: int = 100):
     """
@@ -2215,7 +2339,7 @@ async def get_audit_logs(limit: int = 100):
     """
     # В ClickHouse время хранится как DateTime64, форматируем при выборке
     sql = f"""
-        SELECT 
+        SELECT
             formatDateTime(timestamp, '%Y-%m-%d %H:%M:%S') as ts_str,
             incident_id,
             actor,
@@ -2229,8 +2353,8 @@ async def get_audit_logs(limit: int = 100):
         FORMAT JSON
     """
     try:
-        rows = ch_query(sql) # Использует уже существующую функцию ch_query
-        
+        rows = ch_query(sql)  # Использует уже существующую функцию ch_query
+
         return [
             AuditLogEntry(
                 timestamp=r["ts_str"],
@@ -2239,13 +2363,15 @@ async def get_audit_logs(limit: int = 100):
                 action=r["action"],
                 target=r["target"],
                 status=r["status"],
-                details=r["details"]
-            ) for r in rows
+                details=r["details"],
+            )
+            for r in rows
         ]
     except Exception as e:
         logger.error(f"Audit log fetch error: {e}")
         # Возвращаем пустой список или мок, если кликхаус недоступен, чтобы не ломать UI
         return []
+
 
 class ProviderConfig(BaseModel):
     active: str = "ollama"
@@ -2297,6 +2423,7 @@ HIGH_RISK_PLAYBOOKS = {
     "canary-rollout",
 }
 
+
 @app.post("/api/approvals/{ticket_id}/approve")
 async def approve_remediation(ticket_id: str):
     """
@@ -2308,7 +2435,9 @@ async def approve_remediation(ticket_id: str):
     global kafka_producer
 
     if kafka_producer is None:
-        raise HTTPException(status_code=500, detail="Remediation queue is not available")
+        raise HTTPException(
+            status_code=500, detail="Remediation queue is not available"
+        )
 
     with neo4j_conn.get_session() as session:
         rec = session.run(
@@ -2401,6 +2530,7 @@ SET t.status = 'rejected',
         "incident_id": incident_id,
         "ticket_id": ticket_id,
     }
+
 
 @app.post("/api/remediate/{incident_id}")
 async def trigger_remediation(
@@ -2530,7 +2660,9 @@ SET rca.status = 'remediating',
         logger.error(f"Error triggering remediation: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+
 # --- Metrics Endpoints ---
+
 
 @app.get("/api/metrics", response_model=PlatformMetrics)
 async def get_platform_metrics(tenant: Optional[str] = Query(None)):
@@ -2591,8 +2723,10 @@ async def get_platform_metrics(tenant: Optional[str] = Query(None)):
     if prev_row:
         if prev_row["active_incidents"] and prev_row["active_incidents"] > 0:
             trends["active_incidents"] = round(
-                ((row["active_incidents"] - prev_row["active_incidents"])
-                 / prev_row["active_incidents"])
+                (
+                    (row["active_incidents"] - prev_row["active_incidents"])
+                    / prev_row["active_incidents"]
+                )
                 * 100
             )
         else:
@@ -2600,8 +2734,10 @@ async def get_platform_metrics(tenant: Optional[str] = Query(None)):
 
         if prev_row["mttr_minutes"] and prev_row["mttr_minutes"] > 0:
             trends["mttr_minutes"] = round(
-                ((row["mttr_minutes"] - prev_row["mttr_minutes"])
-                 / prev_row["mttr_minutes"])
+                (
+                    (row["mttr_minutes"] - prev_row["mttr_minutes"])
+                    / prev_row["mttr_minutes"]
+                )
                 * 100
             )
         else:
@@ -2609,8 +2745,10 @@ async def get_platform_metrics(tenant: Optional[str] = Query(None)):
 
         if prev_row["rca_accuracy"] and prev_row["rca_accuracy"] > 0:
             trends["rca_accuracy"] = round(
-                ((row["rca_accuracy"] - prev_row["rca_accuracy"])
-                 / prev_row["rca_accuracy"])
+                (
+                    (row["rca_accuracy"] - prev_row["rca_accuracy"])
+                    / prev_row["rca_accuracy"]
+                )
                 * 100
             )
         else:
@@ -2735,6 +2873,7 @@ async def get_severity_distribution(
 
 
 # --- Evaluation / Scenario runs ---
+
 
 @app.get("/api/evaluation/runs", response_model=List[EvaluationRun])
 def get_evaluation_runs(
@@ -3009,6 +3148,79 @@ async def save_providers(cfg: ProviderConfig):
         "status": "updated",
         "active": providers_state["active"],
     }
+
+
+# ============ ДОБАВИТЬ В КОНЕЦ ФАЙЛА ============
+
+
+@app.get("/api/k8s/property-inspector/{kind}/{namespace}/{name}")
+async def property_inspector(kind: str, namespace: str, name: str):
+    """
+    Property Inspector endpoint - возвращает полную информацию о ресурсе
+    для инспекции и редактирования в UI
+    """
+    if not k8s_router:
+        raise HTTPException(status_code=503, detail="K8s API module not available")
+
+    # Проксируем запрос к k8s_api.py
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        try:
+            resp = await client.get(
+                f"http://localhost:8000/api/k8s/resources/{kind}/{namespace}/{name}"
+            )
+            resp.raise_for_status()
+            return resp.json()
+        except Exception as e:
+            logger.error(f"Property inspector error: {e}")
+            raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/devinfra/live-status")
+async def devinfra_live_status():
+    """
+    Endpoint для получения текущего статуса DevInfra Agent
+    (без SSE, для polling)
+    """
+    # Простой mock для демо
+    return {
+        "status": "running",
+        "current_step": "observe",
+        "progress": 40,
+        "last_update": datetime.now().isoformat(),
+        "features_enabled": {
+            "sse_streaming": stream_router is not None,
+            "k8s_management": k8s_router is not None,
+            "predictions": predictive_router is not None,
+        },
+    }
+
+
+@app.post("/api/test/mock-prediction")
+async def trigger_mock_prediction():
+    """
+    Test endpoint для генерации mock predictive alert
+    (для демонстрации UI без реальной ML модели)
+    """
+    if not predictive_router:
+        raise HTTPException(status_code=503, detail="Predictive module not available")
+
+    # Создаем mock alert
+    alert = {
+        "id": f"pred_test_{int(datetime.now().timestamp())}",
+        "type": "cpu_spike",
+        "confidence": 0.82,
+        "predicted_time": (datetime.now() + timedelta(minutes=10)).isoformat(),
+        "affected_service": "webui-backend",
+        "suggested_action": "Scale replicas from 1 to 3",
+        "metrics": {
+            "cpu_usage_trend": 0.88,
+            "cpu_growth_rate": 0.12,
+            "current_cpu_percent": 78,
+        },
+    }
+
+    return {"status": "created", "alert": alert}
+
 
 if __name__ == "__main__":
     import uvicorn

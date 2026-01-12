@@ -1,19 +1,39 @@
-# WebUI backend API (FastAPI + Neo4j + ClickHouse HTTP + k8s admin)
-
+# Core FastAPI
 fastapi==0.115.0
-uvicorn[standard]==0.30.1      # продакшен‑run через uvicorn, uvloop и пр. [web:582][web:594]
-pydantic==2.9.0                # FastAPI 0.110 работает с Pydantic v2 [web:579][web:587]
-aiokafka==0.12.0
+uvicorn[standard]==0.32.0
+python-multipart==0.0.12
+pydantic==2.9.0
+pydantic-settings==2.6.1
 
-neo4j==5.23.0                  # официальный Python‑драйвер Neo4j 5.x [web:589][web:592]
-requests==2.32.3               # синхронные HTTP‑вызовы (ClickHouse, Refact) [web:583]
-httpx==0.27.2                  # async HTTP‑клиент для DevInfra proxy [web:583]
+# HTTP clients
+httpx==0.27.2
+requests==2.32.3
 
-kubernetes==29.0.0             # Python‑клиент Kubernetes для /api/admin/ollama/* [web:558][web:565]
+# Kubernetes
+kubernetes==31.0.0
 
-# опционально, но удобно
-python-dotenv==1.0.1           # локальная загрузка .env при dev‑запуске [web:591]
+# Database
+asyncpg==0.29.0
+clickhouse-driver==0.2.9
 
-langchain-core==1.1.0
-langchain-openai==1.1.0
+# Real-time streaming
+sse-starlette==2.1.3
 
+# ML/Predictions (lightweight; для production добавь prophet/tensorflow)
+numpy==2.1.3
+pandas==2.2.3
+scikit-learn==1.6.0
+
+# LLM
+langchain-core==0.3.28
+langchain-openai==0.2.14
+langgraph==0.2.55
+
+# Utilities
+python-json-logger==3.2.1
+prometheus-client==0.21.0
+PyYAML==6.0.2
+
+# Development
+pytest==8.3.4
+pytest-asyncio==0.25.2
