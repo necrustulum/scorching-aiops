@@ -19,7 +19,7 @@ import {
   Activity,
 } from "lucide-react";
 import Link from "next/link";
-import { NamespaceSelector } from "@/components/NamespaceSelector";
+import { NamespaceSelector } from "@/components/NamespaceSelector"; // ✅ Правильно
 
 interface Message {
   role: "user" | "assistant";

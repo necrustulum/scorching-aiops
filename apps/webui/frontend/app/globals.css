@@ -1,4 +1,6 @@
-@import "tailwindcss";
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
 
 * {
     margin: 0;
@@ -152,26 +154,6 @@ a:hover {
     transform: translateY(-2px);
 }
 
-/* Скроллбар */
-::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
-}
-
-::-webkit-scrollbar-track {
-    background: rgba(0, 0, 0, 0.25);
-    border-radius: 12px;
-}
-
-::-webkit-scrollbar-thumb {
-    background: rgba(79, 70, 229, 0.5);
-    border-radius: 12px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-    background: rgba(79, 70, 229, 0.7);
-}
-
 .glass-dark {
     position: relative;
     background: linear-gradient(
@@ -199,21 +181,6 @@ a:hover {
     color: #818cf8;
     transform: scale(1.1);
 }
-
-/* Pulse animation для статуса */
-@keyframes pulse {
-    0%,
-    100% {
-        opacity: 1;
-    }
-    50% {
-        opacity: 0.5;
-    }
-}
-
-/* ============================================
-   ДОБАВИТЬ В КОНЕЦ СУЩЕСТВУЮЩЕГО globals.css
-   ============================================ */
 
 /* Toast Animations (для react-hot-toast) */
 @keyframes enter {
@@ -269,38 +236,6 @@ a:hover {
     to {
         stroke-dashoffset: -10;
     }
-}
-
-/* Glass morphism utilities */
-.glass-card {
-    background: rgba(14, 16, 20, 0.7);
-    backdrop-filter: blur(20px) saturate(180%);
-    -webkit-backdrop-filter: blur(20px) saturate(180%);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
-}
-
-.glass-strong {
-    background: rgba(14, 16, 20, 0.85);
-    backdrop-filter: blur(30px) saturate(200%);
-    -webkit-backdrop-filter: blur(30px) saturate(200%);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    box-shadow: 0 12px 48px rgba(0, 0, 0, 0.5);
-}
-
-.glass-interactive {
-    background: rgba(14, 16, 20, 0.6);
-    backdrop-filter: blur(16px) saturate(150%);
-    -webkit-backdrop-filter: blur(16px) saturate(150%);
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.glass-interactive:hover {
-    background: rgba(20, 24, 30, 0.75);
-    border-color: rgba(255, 255, 255, 0.12);
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
-    transform: translateY(-2px);
 }
 
 /* Monaco Editor Dark Theme Enhancements */
@@ -377,23 +312,6 @@ a:hover {
     animation: shimmer 2s infinite;
 }
 
-/* Status badges */
-.badge-success {
-    @apply inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-500/20 text-emerald-400 border border-emerald-500/30;
-}
-
-.badge-error {
-    @apply inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-red-500/20 text-red-400 border border-red-500/30;
-}
-
-.badge-warning {
-    @apply inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-500/20 text-yellow-400 border border-yellow-500/30;
-}
-
-.badge-info {
-    @apply inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-500/20 text-blue-400 border border-blue-500/30;
-}
-
 /* Rounded variants for consistent design */
 .rounded-28px {
     border-radius: 1.75rem;
@@ -420,5 +338,24 @@ a:hover {
         background: white !important;
         color: black !important;
         border: 1px solid #ddd !important;
+    }
+}
+
+/* Tailwind Custom Utilities */
+@layer components {
+    .badge-success {
+        @apply inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-500/20 text-emerald-400 border border-emerald-500/30;
+    }
+
+    .badge-error {
+        @apply inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-red-500/20 text-red-400 border border-red-500/30;
+    }
+
+    .badge-warning {
+        @apply inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-500/20 text-yellow-400 border border-yellow-500/30;
+    }
+
+    .badge-info {
+        @apply inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-500/20 text-blue-400 border border-blue-500/30;
     }
 }
