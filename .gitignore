@@ -47,3 +47,34 @@ sealed-secrets/
 .local/
 .devcontainer/
 kind-config.yaml
+
+# Environment
+**/.env.local
+**/.env.production
+**/.env.development.local
+**/.env.test.local
+
+# Build artifacts
+**/tsconfig.tsbuildinfo
+**/next-env.d.ts
+**/.next/
+**/out/
+**/dist/
+
+# Dumps & exports
+*.txt
+export-*.sh
+aiops-project-dump-*.txt
+
+# Dependencies
+**/node_modules/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
