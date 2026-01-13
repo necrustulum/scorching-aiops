@@ -1,0 +1,36 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: platform-webui
+
+commonLabels:
+  app.kubernetes.io/part-of: aiops-platform
+  app.kubernetes.io/managed-by: argocd
+
+commonAnnotations:
+  argocd.argoproj.io/sync-wave: "4"
+
+resources:
+  - namespace.yaml
+  - frontend/deployment.yaml
+  - frontend/service.yaml
+  - frontend/configmap.yaml
+  - backend/deployment.yaml
+  - backend/service.yaml
+  - backend/configmap.yaml
+
+configMapGenerator:
+  - name: frontend-env
+    literals:
+      - NODE_ENV=production
+      - NEXT_TELEMETRY_DISABLED=1
+      - NEXT_PUBLIC_BACKEND_URL=http://webui-backend:8000
+      - NEXT_PUBLIC_API_URL=/api
+
+images:
+  - name: webui-frontend
+    newName: gitverse.ru/necrustulum/refact-agent/webui-frontend
+    newTag: latest
+  - name: webui-backend
+    newName: gitverse.ru/necrustulum/refact-agent/webui-backend
+    newTag: latest

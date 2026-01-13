@@ -6,21 +6,33 @@ const BACKEND_BASE =
 
 export const dynamic = "force-dynamic";
 
+// ✅ ИСПРАВЛЕНО: params теперь Promise [web:500]
 export async function GET(
   _req: NextRequest,
-  { params }: { params: { id: string } },
+  { params }: { params: Promise<{ id: string }> },
 ) {
+  // ✅ Await params
+  const { id } = await params;
+
   const target = `${BACKEND_BASE}/api/incidents/${encodeURIComponent(
-    params.id,
+    id,
   )}/explain`;
 
-  const res = await fetch(target, { cache: "no-store" });
-  const text = await res.text();
+  try {
+    const res = await fetch(target, { cache: "no-store" });
+    const text = await res.text();
 
-  return new NextResponse(text, {
-    status: res.status,
-    headers: {
-      "content-type": res.headers.get("content-type") || "application/json",
-    },
-  });
+    return new NextResponse(text, {
+      status: res.status,
+      headers: {
+        "content-type": res.headers.get("content-type") || "application/json",
+      },
+    });
+  } catch (error) {
+    console.error("Error fetching explanation:", error);
+    return NextResponse.json(
+      { detail: "Failed to fetch explanation" },
+      { status: 500 },
+    );
+  }
 }

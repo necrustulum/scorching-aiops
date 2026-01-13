@@ -1,9 +1,10 @@
 // apps/webui/frontend/app/components/MetricsForecastCard.tsx
-'use client';
+"use client";
 
-import React, { useEffect, useState } from 'react';
-import { TrendingUp, Activity } from 'lucide-react';
-import { toast } from 'react-hot-toast';
+import React, { useEffect, useState } from "react";
+import { TrendingUp, Activity, AlertCircle } from "lucide-react";
+import { toast } from "react-hot-toast";
+import { fetchAPI, ApiError } from "@/lib/api";
 
 interface TimeSeriesPoint {
   timestamp: string;
@@ -20,28 +21,47 @@ interface MetricsTimeSeriesResponse {
 export default function MetricsForecastCard() {
   const [data, setData] = useState<MetricsTimeSeriesResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     const load = async () => {
       setLoading(true);
+      setError(null);
+
       try {
-        const res = await fetch('/api/metrics/timeseries?windowhours=4&stepminutes=10', {
-          cache: 'no-store',
-        });
-        const json: MetricsTimeSeriesResponse = await res.json();
-        if (!res.ok) {
-          throw new Error((json as any).detail || 'Failed to load metrics');
-        }
-        setData(json);
+        // Use new fetch wrapper
+        const result = await fetchAPI<MetricsTimeSeriesResponse>(
+          "/api/metrics/timeseries?windowhours=4&stepminutes=10",
+          {
+            cache: "no-store" as RequestCache,
+            timeout: 10000, // 10 seconds
+          },
+        );
+
+        setData(result);
       } catch (e) {
-        console.error(e);
-        toast.error('Failed to load predictive metrics');
+        console.error("[MetricsForecastCard] Load error:", e);
+
+        if (e instanceof ApiError) {
+          const errorMsg =
+            e.status === 0
+              ? "Backend is offline. Please start the backend server."
+              : e.status === 408
+                ? "Request timeout. Backend is slow."
+                : e.message;
+
+          setError(errorMsg);
+          toast.error(errorMsg, { duration: 5000 });
+        } else {
+          setError("Failed to load predictive metrics");
+          toast.error("Failed to load predictive metrics");
+        }
       } finally {
         setLoading(false);
       }
     };
 
-    load().catch(console.error);
+    load();
   }, []);
 
   const latest = data?.series?.[data.series.length - 1];
@@ -56,7 +76,9 @@ export default function MetricsForecastCard() {
             <TrendingUp size={18} className="text-white" />
           </div>
           <div>
-            <h2 className="text-lg font-semibold text-white">Predictive AIOps</h2>
+            <h2 className="text-lg font-semibold text-white">
+              Predictive AIOps
+            </h2>
             <p className="text-xs text-white/60">
               Forecast for the next hour (incidents &amp; MTTR)
             </p>
@@ -69,10 +91,16 @@ export default function MetricsForecastCard() {
           <div className="animate-spin w-4 h-4 border-2 border-white/30 border-t-white rounded-full" />
           <span>Loading predictive metrics…</span>
         </div>
+      ) : error ? (
+        <div className="flex items-center gap-3 p-4 bg-red-500/10 border border-red-500/30 rounded-2xl">
+          <AlertCircle className="w-5 h-5 text-red-400" />
+          <p className="text-sm text-red-300">{error}</p>
+        </div>
       ) : !data ? (
         <p className="text-sm text-white/60">No data available.</p>
       ) : (
         <div className="grid grid-cols-2 gap-4 mt-2">
+          {/* Incidents forecast */}
           <div className="rounded-2xl bg-white/5 border border-white/10 p-4">
             <div className="flex items-center justify-between mb-1.5">
               <span className="text-[11px] uppercase tracking-wide text-white/50">
@@ -81,16 +109,17 @@ export default function MetricsForecastCard() {
               <Activity size={14} className="text-emerald-300" />
             </div>
             <p className="text-2xl font-semibold text-white">
-              {forecastIncidents !== null ? forecastIncidents.toFixed(1) : '—'}
+              {forecastIncidents !== null ? forecastIncidents.toFixed(1) : "—"}
             </p>
             <p className="text-[11px] text-white/40 mt-1">
-              Last window:{' '}
+              Last window:{" "}
               <span className="font-mono">
-                {latest ? latest.incidents : '—'}
+                {latest ? latest.incidents : "—"}
               </span>
             </p>
           </div>
 
+          {/* MTTR forecast */}
           <div className="rounded-2xl bg-white/5 border border-white/10 p-4">
             <div className="flex items-center justify-between mb-1.5">
               <span className="text-[11px] uppercase tracking-wide text-white/50">
@@ -98,12 +127,12 @@ export default function MetricsForecastCard() {
               </span>
             </div>
             <p className="text-2xl font-semibold text-white">
-              {forecastMttr !== null ? forecastMttr.toFixed(1) : '—'}
+              {forecastMttr !== null ? forecastMttr.toFixed(1) : "—"}
             </p>
             <p className="text-[11px] text-white/40 mt-1">
-              Last window:{' '}
+              Last window:{" "}
               <span className="font-mono">
-                {latest?.mttr != null ? latest.mttr.toFixed(1) : '—'}
+                {latest?.mttr != null ? latest.mttr.toFixed(1) : "—"}
               </span>
             </p>
           </div>

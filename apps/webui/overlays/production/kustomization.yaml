@@ -1,0 +1,43 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: platform-webui
+
+bases:
+  - ../../base
+
+# Production-specific resources
+resources:
+  - hpa.yaml # HorizontalPodAutoscaler
+  - pdb.yaml # PodDisruptionBudget
+  - network-policy.yaml
+
+# Production patches
+patchesStrategicMerge:
+  - patches/frontend-patch.yaml
+  - patches/backend-patch.yaml
+
+# Production replicas (будут управляться HPA)
+replicas:
+  - name: webui-frontend
+    count: 3
+  - name: webui-backend
+    count: 2
+
+# Production images (tagged versions)
+images:
+  - name: webui-frontend
+    newName: ghcr.io/necrustulum/webui-frontend
+    newTag: v1.2.3 # Specific version for production
+  - name: webui-backend
+    newName: ghcr.io/necrustulum/webui-backend
+    newTag: v1.2.3
+
+# Production ConfigMap
+configMapGenerator:
+  - name: frontend-env
+    behavior: merge
+    literals:
+      - NODE_ENV=production
+      - LOG_LEVEL=warn
+      - NEXT_PUBLIC_API_URL=/api

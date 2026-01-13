@@ -1,133 +1,118 @@
 apiVersion: argoproj.io/v1alpha1
 kind: ApplicationSet
 metadata:
-  name: platform-applications
+  name: platform-apps
   namespace: argocd
 spec:
+  goTemplate: true # Поддержка Go templates [web:431]
+  goTemplateOptions: ["missingkey=error"]
+
   generators:
     - list:
         elements:
-          # 1. Observability стек (Prometheus + Grafana + OTEL collector)
-          - name: observability
-            path: apps/observability
-            project: platform-production
-            syncWave: "1"
-            namespace: platform-observability
-
-          # 2. ClickHouse (хранилище OTEL-метрик и инцидентов)
+          # ===================================
+          # Infrastructure (syncWave: 1)
+          # ===================================
           - name: clickhouse
             path: apps/clickhouse
             project: platform-production
             syncWave: "1"
             namespace: platform-clickhouse
 
-          # 3. Tetragon (eBPF-агент безопасности/observability)
-          - name: tetragon
-            path: apps/tetragon
+          - name: kafka
+            path: apps/kafka
             project: platform-production
-            syncWave: "2"
-            namespace: platform-tetragon
+            syncWave: "1"
+            namespace: platform-kafka
 
-          # 4. Политики Tetragon (TracingPolicy) в том же namespace
-          - name: tetragon-policy
-            path: apps/tetragon-policy
-            project: platform-production
-            syncWave: "2"
-            namespace: platform-tetragon
-
-          # 5. Neo4j (граф RCA)
           - name: neo4j
             path: apps/neo4j
             project: platform-production
-            syncWave: "2"
+            syncWave: "1"
             namespace: platform-neo4j
 
-          # 6. AIOps correlator (Neo4j + ClickHouse)
-          - name: aiops-correlator
-            path: services/aiops-correlator/k8s
+          # ===================================
+          # Observability (syncWave: 2)
+          # ===================================
+          - name: observability
+            path: apps/observability
             project: platform-production
-            syncWave: "3"
-            namespace: platform-aiops-correlator
+            syncWave: "2"
+            namespace: platform-observability
 
-          # 6.1. ML anomaly detector (FastAPI + Isolation Forest)
-          - name: ml-anomaly-detector
-            path: services/ml-anomaly-detector
-            project: platform-production
-            syncWave: "3"
-            namespace: platform-ml
-
-          # 6.2. AIOps orchestrator (LangGraph-агент)
-          - name: aiops-orchestrator
-            path: services/aiops-orchestrator/k8s
-            project: platform-production
-            syncWave: "3"
-            namespace: platform-aiops-orchestrator
-
-          # 6.3. Alert suppression service (динамическое подавление шума)
-          - name: alert-suppression
-            path: services/alert-suppression-service/k8s
-            project: platform-production
-            syncWave: "3"
-            namespace: platform-alert-suppression
-
-          # 6.4. Model maintenance service (drift + thresholds)
-          - name: model-maintenance
-            path: services/model-maintenance-service/k8s
-            project: platform-production
-            syncWave: "3"
-            namespace: platform-model-maintenance
-
-          # 7. Remediation controller (авто-ремедиация по RCA)
-          - name: remediation-controller
-            path: services/remediation-controller/k8s
-            project: platform-production
-            syncWave: "3"
-            namespace: platform-remediation-controller
-
-          # 8. Refact self-hosted / agent-server (DevInfra/AIOps агент)
+          # ===================================
+          # Agent & MCP (syncWave: 3)
+          # ===================================
           - name: agent-server
             path: apps/agent-server
             project: platform-production
             syncWave: "3"
             namespace: platform-agent-server
 
-          # 9. WebUI backend (API платформы) — тот же namespace, что и frontend
-          - name: webui-backend
-            path: apps/webui/backend
+          # ===================================
+          # WebUI - Production (syncWave: 4)
+          # ===================================
+          - name: webui-production
+            path: apps/webui/overlays/production # 👈 НОВЫЙ ПУТЬ
             project: platform-production
             syncWave: "4"
             namespace: platform-webui
+            environment: production
 
-          # 10. WebUI frontend (Next.js интерфейс)
-          - name: webui-frontend
-            path: apps/webui/frontend
+          # ===================================
+          # WebUI - Dev (syncWave: 4)
+          # ===================================
+          - name: webui-dev
+            path: apps/webui/overlays/dev # 👈 DEV окружение
             project: platform-production
             syncWave: "4"
             namespace: platform-webui
+            environment: dev
 
   template:
     metadata:
-      name: "platform-{{name}}"
+      name: "{{.name}}"
+      namespace: argocd
+      labels:
+        environment: "{{.environment}}"
       annotations:
-        argocd.argoproj.io/sync-wave: "{{syncWave}}"
+        argocd.argoproj.io/sync-wave: "{{.syncWave}}"
+        notifications.argoproj.io/subscribe.on-sync-succeeded.slack: "aiops-alerts"
+
     spec:
-      project: "{{project}}"
+      project: "{{.project}}"
+
       source:
         repoURL: "https://gitverse.ru/necrustulum/refact-agent.git"
         targetRevision: "HEAD"
-        path: "{{path}}"
+        path: "{{.path}}"
+
       destination:
         server: "https://kubernetes.default.svc"
-        namespace: "{{namespace}}"
+        namespace: "{{.namespace}}"
+
       syncPolicy:
         automated:
           prune: true
           selfHeal: true
+          allowEmpty: false
+
         syncOptions:
-          - "CreateNamespace=true"
-          - "ApplyOutOfSyncOnly=true"
+          - CreateNamespace=true
+          - PruneLast=true # [web:451] Удаление в reverse order
+          - RespectIgnoreDifferences=true
+          - ApplyOutOfSyncOnly=true # Оптимизация
+
+        retry:
+          limit: 5
+          backoff:
+            duration: 5s
+            factor: 2
+            maxDuration: 3m
+
+      # Игнорируем replicas (управляет HPA) [web:449]
       ignoreDifferences:
-        - group: "cilium.io"
-          kind: "TracingPolicy"
+        - group: apps
+          kind: Deployment
           jsonPointers:
-            - "/status"
+            - /spec/replicas

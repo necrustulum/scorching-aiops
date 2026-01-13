@@ -6,26 +6,36 @@ const BACKEND_BASE =
 
 export const dynamic = "force-dynamic";
 
+// ✅ ИСПРАВЛЕНО: params теперь Promise [web:500]
 export async function GET(
   req: NextRequest,
-  { params }: { params: { id: string } },
+  { params }: { params: Promise<{ id: string }> },
 ) {
-  const { id } = params;
+  // ✅ Await params
+  const { id } = await params;
   const url = new URL(req.url);
 
   const target = `${BACKEND_BASE}/api/incidents/${encodeURIComponent(id)}${url.search}`;
 
-  const res = await fetch(target, {
-    headers: { accept: "application/json" },
-    cache: "no-store",
-  });
+  try {
+    const res = await fetch(target, {
+      headers: { accept: "application/json" },
+      cache: "no-store",
+    });
 
-  const text = await res.text();
+    const text = await res.text();
 
-  return new NextResponse(text, {
-    status: res.status,
-    headers: {
-      "content-type": res.headers.get("content-type") || "application/json",
-    },
-  });
+    return new NextResponse(text, {
+      status: res.status,
+      headers: {
+        "content-type": res.headers.get("content-type") || "application/json",
+      },
+    });
+  } catch (error) {
+    console.error("Error fetching incident:", error);
+    return NextResponse.json(
+      { detail: "Failed to fetch incident" },
+      { status: 500 },
+    );
+  }
 }

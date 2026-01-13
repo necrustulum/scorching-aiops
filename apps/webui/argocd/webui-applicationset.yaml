@@ -1,0 +1,69 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: webui-multi-env
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: webui
+    app.kubernetes.io/part-of: aiops-platform
+spec:
+  goTemplate: true # ✅ Modern templating
+
+  generators:
+    - list:
+        elements:
+          # ✅ Все используют один branch HEAD (your current branch)
+          - env: dev
+            namespace: platform-webui
+            path: apps/webui/overlays/dev
+            targetRevision: HEAD # ✅ Текущая ветка
+
+          - env: production
+            namespace: platform-webui
+            path: apps/webui/overlays/production
+            targetRevision: HEAD # ✅ Текущая ветка
+
+  template:
+    metadata:
+      name: "webui-{{.env}}"
+      namespace: argocd
+      labels:
+        environment: "{{.env}}"
+      annotations:
+        argocd.argoproj.io/sync-wave: "4"
+        notifications.argoproj.io/subscribe.on-sync-succeeded.slack: aiops-alerts
+
+    spec:
+      project: platform-production # ✅ Ваш существующий project
+
+      source:
+        repoURL: "https://gitverse.ru/necrustulum/refact-agent.git"
+        targetRevision: "{{.targetRevision}}"
+        path: "{{.path}}"
+
+      destination:
+        server: "https://kubernetes.default.svc"
+        namespace: "{{.namespace}}"
+
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+
+        syncOptions:
+          - CreateNamespace=true
+          - PruneLast=true
+          - RespectIgnoreDifferences=true
+
+        retry:
+          limit: 5
+          backoff:
+            duration: 5s
+            factor: 2
+            maxDuration: 3m
+
+      ignoreDifferences:
+        - group: apps
+          kind: Deployment
+          jsonPointers:
+            - /spec/replicas

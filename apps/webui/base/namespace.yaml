@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-webui
+  labels:
+    app.kubernetes.io/name: webui
+    app.kubernetes.io/part-of: aiops-platform
+    managed-by: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0" # Namespace первым

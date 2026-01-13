@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: webui-frontend
+  labels:
+    app: webui-frontend
+spec:
+  type: ClusterIP
+  selector:
+    app: webui-frontend
+  ports:
+    - name: http
+      protocol: TCP
+      port: 80
+      targetPort: http
