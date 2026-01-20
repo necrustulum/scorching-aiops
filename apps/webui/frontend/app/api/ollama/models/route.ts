@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 const OLLAMA_URL =
   process.env.OLLAMA_BASE_URL ||
-  "http://ollama.platform-ollama.svc.cluster.local:11434";
+  "http://ollama:11434";
 
 export const dynamic = "force-dynamic";
 

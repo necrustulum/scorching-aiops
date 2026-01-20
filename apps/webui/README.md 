@@ -1,0 +1,118 @@
+# 🚀 AIOps Platform WebUI
+
+Production-ready AIOps platform with autonomous incident remediation.
+
+## 📋 Quick Start
+
+### Development Mode (Laptop)
+
+```bash
+# First time
+./aiops-stack.sh init
+
+# Daily use
+./aiops-stack.sh start
+./aiops-stack.sh health
+./aiops-stack.sh stop
+```
+
+### Production Mode (Desktop/Server)
+
+```bash
+# First time
+ENV_MODE=prod ./aiops-stack.sh init
+
+# Daily use
+ENV_MODE=prod ./aiops-stack.sh start
+ENV_MODE=prod ./aiops-stack.sh status
+```
+
+## 🩺 Diagnostics
+
+```bash
+# Quick health check
+./aiops-stack.sh health
+
+# Full diagnostics (all endpoints)
+./aiops-doctor.sh
+
+# Send report
+cat aiops-doctor-report-*.txt
+```
+
+## 📊 Architecture
+
+- **Frontend**: Next.js 15 + React 19 + TypeScript
+- **Backend**: Python FastAPI + LangChain
+- **Databases**: Neo4j (graph) + ClickHouse (analytics)
+- **ML**: Ollama/vLLM for LLM-based RCA
+
+## 🔧 Commands
+
+| Command | Description |
+|---------|-------------|
+| `init` | First-time setup |
+| `start` | Start all services |
+| `stop` | Stop all services |
+| `restart` | Restart |
+| `status` | Show status |
+| `logs [svc]` | View logs |
+| `rebuild [svc]` | Rebuild images |
+| `health` | Quick health check |
+| `doctor` | Full diagnostics |
+| `backup` | Backup data |
+| `clean` | Remove everything |
+
+## 🌐 URLs
+
+- Frontend: http://localhost:3003
+- Backend API: http://localhost:8000
+- Swagger Docs: http://localhost:8000/docs
+- Neo4j Browser: http://localhost:7474 (neo4j/password)
+- ClickHouse: http://localhost:8123
+
+## 📁 Project Structure
+
+```
+apps/webui/
+├── aiops-stack.sh         # Main management script
+├── aiops-doctor.sh        # Auto-diagnostics
+├── backend/               # FastAPI backend
+├── frontend/              # Next.js frontend
+├── clickhouse-init/       # Database schemas
+├── docker-compose.dev.yml # Dev configuration
+├── docker-compose.prod.yml # Prod configuration
+├── docker-compose.deps.yml # Dependencies
+└── logs/                  # Operation logs
+```
+
+## 🐛 Troubleshooting
+
+### ClickHouse tables missing
+
+```bash
+./aiops-stack.sh stop
+./aiops-stack.sh clean
+./aiops-stack.sh init
+```
+
+### Containers not starting
+
+```bash
+./aiops-stack.sh logs backend
+./aiops-stack.sh logs frontend
+```
+
+### Full reset
+
+```bash
+./aiops-stack.sh backup
+./aiops-stack.sh clean
+./aiops-stack.sh init
+```
+
+## 📦 CI/CD
+
+GitHub Actions workflows:
+- `webui-ci.yml` - Build & push Docker images
+- `platform-aiops-ci.yml` - Validate Kubernetes manifests

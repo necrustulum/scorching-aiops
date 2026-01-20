@@ -2,24 +2,19 @@
 const nextConfig = {
   output: "standalone",
   reactStrictMode: true,
-
-  // ✅ Правильный ключ для Next.js 15 [web:573]
+  
+  // ✅ Moved OUT of experimental (Next.js 15.5.9) [web:623]
   outputFileTracingRoot: "/var/home/alexey/Downloads/refact-agent",
-
-  experimental: {
-    // ✅ Используем outputFileTracingExcludes вместо outputFileTracingIgnores [web:577]
-    outputFileTracingExcludes: {
-      "*": [
-        "node_modules/@swc/core-linux-x64-gnu",
-        "node_modules/@swc/core-linux-x64-musl",
-        "node_modules/esbuild/linux",
-        "node_modules/webpack/lib",
-        ".git/**",
-      ],
-    },
+  outputFileTracingExcludes: {
+    "*": [
+      "node_modules/@swc/core-linux-x64-gnu",
+      "node_modules/@swc/core-linux-x64-musl",
+      "node_modules/esbuild/linux",
+      "node_modules/webpack/lib",
+      ".git/**",
+    ],
   },
 
-  // Webpack config для vis-network
   webpack: (config, { isServer }) => {
     if (!isServer) {
       config.resolve.fallback = {

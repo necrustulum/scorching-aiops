@@ -2,8 +2,8 @@
 import { NextResponse } from 'next/server';
 
 const BACKEND_URL =
-  process.env.BACKEND_API_URL ||
-  'http://aiops-webui-backend.platform-webui.svc:8000';
+  process.env.BACKEND_URL ||
+  'http://aiops-backend-dev:8000';
 
 export const dynamic = 'force-dynamic';
 

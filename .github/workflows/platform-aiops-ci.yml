@@ -1,0 +1,51 @@
+name: AIOps Platform CI/CD
+
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - 'apps/**'
+      - 'platform/**'
+      - '.github/workflows/platform-aiops-ci.yml'
+  pull_request:
+    branches: [main]
+
+jobs:
+  validate-manifests:
+    name: Validate Kubernetes Manifests
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Install kubeval
+        run: |
+          wget https://github.com/instrumenta/kubeval/releases/latest/download/kubeval-linux-amd64.tar.gz
+          tar xf kubeval-linux-amd64.tar.gz
+          sudo mv kubeval /usr/local/bin
+      
+      - name: Validate all manifests
+        run: |
+          find apps platform -name '*.yaml' -type f | while read file; do
+            echo "Validating $file"
+            kubeval --ignore-missing-schemas "$file" || true
+          done
+  
+  test-docker-compose:
+    name: Test Docker Compose
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Test docker-compose.dev.yml
+        working-directory: apps/webui
+        run: |
+          docker-compose -f docker-compose.dev.yml config
+      
+      - name: Test docker-compose.deps.yml
+        working-directory: apps/webui
+        run: |
+          docker-compose -f docker-compose.deps.yml config

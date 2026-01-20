@@ -22,59 +22,46 @@ from neo4j.time import DateTime
 from openai import APIConnectionError
 from pydantic import BaseModel
 
-# Новые роутеры для 8 фич
+# ========== НАСТРОЙКА ЛОГИРОВАНИЯ (СРАЗУ ПОСЛЕ ИМПОРТОВ) ==========
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+# ========== ИМПОРТ РОУТЕРОВ (БЕЗ ИСПОЛЬЗОВАНИЯ app ИЛИ logger) ==========
+# Импортируем роутеры, но НЕ регистрируем их здесь
+stream_router = None
+k8s_router = None
+predictive_router = None
+self_healing_router = None
+gitops_router = None
+
 try:
     from devinfra_stream import router as stream_router
 except ImportError:
     stream_router = None
-    logger.warning("devinfra_stream module not found - SSE streaming disabled")
+    # НЕ используем logger здесь - он будет использован после создания app
 
 try:
     from k8s_api import router as k8s_router
 except ImportError:
     k8s_router = None
-    logger.warning("k8s_api module not found - K8s management disabled")
 
 try:
     from predictive_alerts import router as predictive_router
 except ImportError:
     predictive_router = None
-    logger.warning("predictive_alerts module not found - predictions disabled")
 
 try:
     from self_healing_stats import router as self_healing_router
 except ImportError:
     self_healing_router = None
-    logger.warning("self_healing_stats module not found - NoOps dashboard disabled")
 
 try:
     from gitops_diff import router as gitops_router
 except ImportError:
     gitops_router = None
-    logger.warning("gitops_diff module not found - GitOps features disabled")
-
-# Регистрируем новые роутеры (если модули загружены)
-if stream_router:
-    app.include_router(stream_router, tags=["Real-time Streaming"])
-    logger.info("✅ SSE Streaming enabled")
-
-if k8s_router:
-    app.include_router(k8s_router, tags=["Kubernetes Management"])
-    logger.info("✅ K8s API enabled")
-
-if predictive_router:
-    app.include_router(predictive_router, tags=["Predictive Alerts"])
-    logger.info("✅ Predictive alerts enabled")
-
-if self_healing_router:
-    app.include_router(self_healing_router, tags=["Self-Healing Stats"])
-    logger.info("✅ Self-healing dashboard enabled")
-
-if gitops_router:
-    app.include_router(gitops_router, tags=["GitOps"])
-    logger.info("✅ GitOps diff viewer enabled")
 
 
+# ========== ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ==========
 def _normalize_value(val):
     """Конвертирует Neo4j DateTime в JSON-сериализуемые типы."""
     if isinstance(val, DateTime):
@@ -86,15 +73,14 @@ def _normalize_value(val):
     return val
 
 
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
-
+# ========== СОЗДАНИЕ FASTAPI APP ==========
 app = FastAPI(
     title="AIOps Platform API",
     version="2.0.0",
     description="Root Cause Analysis and Autonomous Remediation Platform",
 )
 
+# ========== MIDDLEWARE ==========
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -103,8 +89,38 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# --- Kafka configuration for remediation commands ---
+# ========== РЕГИСТРАЦИЯ РОУТЕРОВ (ПОСЛЕ СОЗДАНИЯ app) ==========
+if stream_router:
+    app.include_router(stream_router, tags=["Real-time Streaming"])
+    logger.info("✅ SSE Streaming enabled")
+else:
+    logger.warning("⚠️  devinfra_stream module not found - SSE streaming disabled")
 
+if k8s_router:
+    app.include_router(k8s_router, tags=["Kubernetes Management"])
+    logger.info("✅ K8s API enabled")
+else:
+    logger.warning("⚠️  k8s_api module not found - K8s management disabled")
+
+if predictive_router:
+    app.include_router(predictive_router, tags=["Predictive Alerts"])
+    logger.info("✅ Predictive alerts enabled")
+else:
+    logger.warning("⚠️  predictive_alerts module not found - predictions disabled")
+
+if self_healing_router:
+    app.include_router(self_healing_router, tags=["Self-Healing Stats"])
+    logger.info("✅ Self-healing dashboard enabled")
+else:
+    logger.warning("⚠️  self_healing_stats module not found - NoOps dashboard disabled")
+
+if gitops_router:
+    app.include_router(gitops_router, tags=["GitOps"])
+    logger.info("✅ GitOps diff viewer enabled")
+else:
+    logger.warning("⚠️  gitops_diff module not found - GitOps features disabled")
+
+# --- Kafka configuration for remediation commands ---
 KAFKA_BOOTSTRAP_SERVERS = os.getenv(
     "KAFKA_BOOTSTRAP_SERVERS",
     "kafka-kafka-bootstrap.kafka:9092",
@@ -120,18 +136,47 @@ kafka_producer: Optional[AIOKafkaProducer] = None
 @app.on_event("startup")
 async def startup_event():
     """
-    Инициализация Kafka-продюсера при старте FastAPI.
+    Инициализация Kafka-продюсера при старте FastAPI (опционально).
+    Graceful degradation: если Kafka недоступна, приложение все равно стартует.
     """
     global kafka_producer
-    kafka_producer = AIOKafkaProducer(
-        bootstrap_servers=KAFKA_BOOTSTRAP_SERVERS,
-        value_serializer=lambda v: json.dumps(v).encode("utf-8"),
-    )
-    await kafka_producer.start()
-    logger.info(
-        f"Kafka producer started for remediation topic '{KAFKA_REMEDIATION_TOPIC}'"
-    )
-    asyncio.create_task(autonomous_devinfra_loop())
+
+    # Проверка: включена ли фича Kafka
+    kafka_enabled = os.getenv("KAFKA_ENABLED", "false").lower() == "true"
+
+    if not kafka_enabled:
+        logger.info(
+            "⚠️  Kafka disabled by env (KAFKA_ENABLED=false) - remediation queue offline"
+        )
+        kafka_producer = None
+        return
+
+    try:
+        kafka_producer = AIOKafkaProducer(
+            bootstrap_servers=KAFKA_BOOTSTRAP_SERVERS,
+            value_serializer=lambda v: json.dumps(v).encode("utf-8"),
+        )
+        await kafka_producer.start()
+        logger.info(
+            f"✅ Kafka producer started for remediation topic '{KAFKA_REMEDIATION_TOPIC}'"
+        )
+
+        # Запускаем autonomous DevInfra loop только если Kafka доступна
+        try:
+            asyncio.create_task(autonomous_devinfra_loop())
+            logger.info("✅ Autonomous DevInfra loop started")
+        except Exception as loop_error:
+            logger.warning(f"⚠️  Failed to start autonomous DevInfra loop: {loop_error}")
+
+    except Exception as e:
+        logger.error(f"❌ Kafka connection failed: {e}")
+        logger.warning(
+            "⚠️  Application started without Kafka - remediation queue offline"
+        )
+        logger.info(
+            "💡 To enable Kafka, set KAFKA_ENABLED=true and ensure Kafka is accessible"
+        )
+        kafka_producer = None
 
 
 @app.on_event("shutdown")
@@ -141,8 +186,11 @@ async def shutdown_event():
     """
     global kafka_producer
     if kafka_producer is not None:
-        await kafka_producer.stop()
-        logger.info("Kafka producer stopped")
+        try:
+            await kafka_producer.stop()
+            logger.info("✅ Kafka producer stopped gracefully")
+        except Exception as e:
+            logger.error(f"⚠️  Error stopping Kafka producer: {e}")
 
 
 # --- Pydantic Models ---
@@ -2349,7 +2397,7 @@ async def get_audit_logs(limit: int = 100):
             details
         FROM otel.audit_logs
         ORDER BY timestamp DESC
-        LIMIT {limit}
+        LIMIT {int(limit)}
         FORMAT JSON
     """
     try:
@@ -2369,7 +2417,7 @@ async def get_audit_logs(limit: int = 100):
         ]
     except Exception as e:
         logger.error(f"Audit log fetch error: {e}")
-        # Возвращаем пустой список или мок, если кликхаус недоступен, чтобы не ломать UI
+        # Возвращаем пустой список если ClickHouse недоступен
         return []
 
 
@@ -3068,10 +3116,39 @@ async def get_playbooks():
     }
 
 
+# --- LLM Providers State (in-memory для dev) ---
+providers_state = {
+    "active": "ollama",
+    "providers": [
+        {
+            "name": "ollama",
+            "base_url": OLLAMA_INTERNAL_URL,
+            "has_api_key": False,
+        },
+        {
+            "name": "vllm",
+            "base_url": VLLM_INTERNAL_URL,
+            "has_api_key": False,
+        },
+        {
+            "name": "openai",
+            "base_url": "https://api.openai.com/v1",
+            "has_api_key": False,
+        },
+    ],
+}
+
+
+class ProviderConfig(BaseModel):
+    active: str
+    base_url: Optional[str] = None
+    api_key: Optional[str] = None
+
+
 @app.get("/api/providers")
 async def get_providers():
     """
-    Возвращает список LLM‑провайдеров для UI:
+    Возвращает список LLM-провайдеров для UI:
     - active: текущий выбранный провайдер (ollama/openai/...)
     - providers[].name / base_url / has_api_key / models[]
     Для Ollama поле models заполняется по реальным данным /api/tags.
@@ -3097,7 +3174,7 @@ async def get_providers():
                 models = []
 
         elif p["name"] == "vllm":
-            # vLLM: список активных моделей через OpenAI‑совместимое /v1/models
+            # vLLM: список активных моделей через OpenAI-совместимое /v1/models
             try:
                 async with httpx.AsyncClient(timeout=3.0) as client:
                     resp = await client.get(f"{VLLM_OPENAI_URL}/models")
@@ -3129,7 +3206,7 @@ async def get_providers():
 @app.post("/api/providers")
 async def save_providers(cfg: ProviderConfig):
     """
-    Сохраняет выбранного провайдера и его base_url/API‑ключ.
+    Сохраняет выбранного провайдера и его base_url/API-ключ.
     Используется Settings → API Keys.
     """
     # Обновляем active
@@ -3141,7 +3218,7 @@ async def save_providers(cfg: ProviderConfig):
             if cfg.base_url:
                 p["base_url"] = cfg.base_url
             if cfg.api_key:
-                # В демо‑режиме сам ключ нигде не храним, только факт наличия
+                # В демо-режиме сам ключ нигде не храним, только факт наличия
                 p["has_api_key"] = True
 
     return {

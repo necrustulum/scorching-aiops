@@ -1,101 +1,95 @@
-# syntax=docker/dockerfile:1.7-labs
+# apps/webui/frontend/Dockerfile
 
-# =====================================
-# Build arguments for flexibility
-# =====================================
+# ==================================================
+# СОВРЕМЕННЫЙ СИНТАКСИС (2026) [web:657]
+# ==================================================
+# syntax=docker/dockerfile:1.7
+
+# ==================================================
+# Args
+# ==================================================
 ARG NODE_VERSION=20
 ARG PNPM_VERSION=9.15.0
 
-# =====================================
-# Stage 1: Base image with pnpm
-# =====================================
+# ==================================================
+# Base: Node + pnpm [web:655]
+# ==================================================
 FROM node:${NODE_VERSION}-alpine AS base
 
-ARG PNPM_VERSION
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
 
-# Install pnpm globally
-RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
+RUN apk add --no-cache libc6-compat && \
     corepack enable && \
     corepack prepare pnpm@${PNPM_VERSION} --activate
 
-# Install system dependencies
-RUN apk add --no-cache libc6-compat
-
 WORKDIR /app
 
-# =====================================
-# Stage 2: Dependencies installation
-# =====================================
+# ==================================================
+# Dependencies [web:634]
+# ==================================================
 FROM base AS deps
 
 # Copy package files
-COPY package.json pnpm-lock.yaml* .npmrc* ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml* .npmrc* ./
 
-# Install dependencies with cache mount [web:391][web:394]
-RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
-    --mount=type=cache,id=pnpm-cache,target=/root/.local/share/pnpm/store \
+# ✅ КРИТИЧНО: Используем --no-frozen-lockfile в dev [web:653]
+# Для production: используем обновленный lockfile
+RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
     pnpm install --frozen-lockfile --prefer-offline
 
-# =====================================
-# Stage 3: Build application
-# =====================================
+# ==================================================
+# Builder [web:637]
+# ==================================================
 FROM base AS builder
 
 WORKDIR /app
 
-# Copy dependencies from deps stage
+# Copy dependencies
 COPY --from=deps /app/node_modules ./node_modules
 
-# Copy source code
+# Copy source
 COPY . .
 
-# Set build environment variables
+# Build with standalone output
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV NODE_ENV=production
 
-# Build Next.js with standalone output [web:416]
-RUN --mount=type=cache,id=next-cache,target=/app/.next/cache \
+RUN --mount=type=cache,id=next,target=/app/.next/cache \
     pnpm build
 
-# =====================================
-# Stage 4: Production runner
-# =====================================
+# ==================================================
+# Runner (Production)
+# ==================================================
 FROM base AS runner
 
 WORKDIR /app
 
-# Set production environment
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV HOSTNAME="0.0.0.0"
 ENV PORT=3000
 
-# Create non-root user for security [web:386]
+# Create user [web:655]
 RUN addgroup --system --gid 1001 nodejs && \
     adduser --system --uid 1001 nextjs
 
-# Copy public assets
-COPY --from=builder /app/public ./public
-
-# Copy standalone build output [web:416][web:419]
+# Copy built application [web:637]
+COPY --from=builder --chown=nextjs:nodejs /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 
-# Copy runtime environment injection script
-COPY --chown=nextjs:nodejs docker-entrypoint.sh ./
-RUN chmod +x docker-entrypoint.sh
+# Copy entrypoint if exists
+COPY --chown=nextjs:nodejs docker-entrypoint.sh* ./
+RUN test -f docker-entrypoint.sh && chmod +x docker-entrypoint.sh || true
 
-# Switch to non-root user
 USER nextjs
 
 EXPOSE 3000
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=3s --start-period=40s --retries=3 \
-    CMD node -e "require('http').get('http://localhost:3000/api/health', (r) => {process.exit(r.statusCode === 200 ? 0 : 1)})"
+    CMD node -e "require('http').get('http://localhost:3000/api/health', (r) => {process.exit(r.statusCode === 200 ? 0 : 1)})" || exit 1
 
-# Use entrypoint for runtime ENV injection
-ENTRYPOINT ["./docker-entrypoint.sh"]
+# Start
 CMD ["node", "server.js"]

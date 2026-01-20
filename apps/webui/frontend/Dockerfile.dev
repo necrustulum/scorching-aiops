@@ -1,16 +1,40 @@
+# apps/webui/frontend/Dockerfile.dev
 FROM node:20-alpine
+
+# Установка необходимых библиотек
+RUN apk add --no-cache libc6-compat
+
+# Install pnpm [web:633]
+RUN corepack enable && corepack prepare pnpm@latest --activate
+
+# System deps [web:632]
+RUN apk add --no-cache libc6-compat
 
 WORKDIR /app
 
-# Install dependencies
-COPY package*.json ./
-RUN npm ci
+COPY .npmrc /root/
 
-# Copy application code
+ENV PNPM_NETWORK_TIMEOUT=60000
+ENV PNPM_FETCH_RETRIES=5
+ENV PNPM_FETCH_RETRY_DELAY=10000
+
+# ✅ ВАЖНО: НЕ копируем node_modules в dev режиме [web:638]
+# Они будут в volume
+
+# Copy package files only
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml* ./
+
+# ✅ Dev режим: разрешаем обновлять lockfile [web:653]
+RUN pnpm install --no-frozen-lockfile
+
+# Copy source (для первичной сборки)
 COPY . .
 
-# Expose port
-EXPOSE 3003
+# Hot reload env [web:638]
+ENV CHOKIDAR_USEPOLLING=true
+ENV WATCHPACK_POLLING=true
+ENV NEXT_TELEMETRY_DISABLED=1
 
-# Run with hot reload
-CMD ["npm", "run", "dev"]
+EXPOSE 3000
+
+CMD ["pnpm", "dev"]

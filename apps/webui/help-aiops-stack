@@ -1,0 +1,15 @@
+cd /var/home/alexey/Downloads/refact-agent/apps/webui
+
+# ========== DEVELOPMENT MODE ==========
+./aiops-stack.sh start
+./aiops-stack.sh doctor          # Полная диагностика
+./aiops-stack.sh health          # Быстрая проверка
+
+# ========== PRODUCTION MODE ==========
+ENV_MODE=prod ./aiops-stack.sh init
+ENV_MODE=prod ./aiops-stack.sh start
+ENV_MODE=prod ./aiops-stack.sh doctor
+
+# ========== ОТПРАВИТЬ ОТЧЕТ ==========
+./aiops-doctor.sh
+cat aiops-doctor-report-*.txt    # Скопировать и отправить вам
