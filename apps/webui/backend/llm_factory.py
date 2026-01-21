@@ -20,8 +20,8 @@ OLLAMA_OPENAI_BASE_URL = os.getenv(
 )
 
 # Эти env теперь НЕ обязательны. Если не заданы, модель выберется динамически.
-LLM_MODEL_ENV = os.getenv("LLM_MODEL_NAME")          # для vLLM
-OLLAMA_MODEL_ENV = os.getenv("OLLAMA_MODEL_NAME")    # для Ollama
+LLM_MODEL_ENV = os.getenv("LLM_MODEL_NAME")  # для vLLM
+OLLAMA_MODEL_ENV = os.getenv("OLLAMA_MODEL_NAME")  # для Ollama
 
 LLM_TEMPERATURE = float(os.getenv("EXPLAIN_LLM_TEMPERATURE", "0.2"))
 LLM_MAX_TOKENS = int(os.getenv("EXPLAIN_LLM_MAX_TOKENS", "768"))
@@ -70,7 +70,9 @@ def select_model_name() -> Tuple[str, str]:
 
     # По умолчанию используем Ollama OpenAI-режим.
     provider = "ollama-openai"
-    model_name = _pick_model_from_openai_server(OLLAMA_OPENAI_BASE_URL, OLLAMA_MODEL_ENV)
+    model_name = _pick_model_from_openai_server(
+        OLLAMA_OPENAI_BASE_URL, OLLAMA_MODEL_ENV
+    )
     return provider, model_name
 
 

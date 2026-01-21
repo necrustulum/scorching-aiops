@@ -166,7 +166,9 @@ async def startup_event():
             asyncio.create_task(autonomous_devinfra_loop())
             logger.info("✅ Autonomous DevInfra loop started")
         except Exception as loop_error:
-            logger.warning(f"⚠️  Failed to start autonomous DevInfra loop: {loop_error}")
+            logger.warning(
+                f"⚠️  Failed to start autonomous DevInfra loop: {loop_error}"
+            )
 
     except Exception as e:
         logger.error(f"❌ Kafka connection failed: {e}")
@@ -1368,12 +1370,12 @@ async def health():
         "endpoints": {
             "sse_stream": "/api/devinfra/stream" if stream_router else None,
             "k8s_namespaces": "/api/k8s/namespaces" if k8s_router else None,
-            "predictive_alerts": "/api/predictive/alerts"
-            if predictive_router
-            else None,
-            "self_healing_stats": "/api/self-healing/stats"
-            if self_healing_router
-            else None,
+            "predictive_alerts": (
+                "/api/predictive/alerts" if predictive_router else None
+            ),
+            "self_healing_stats": (
+                "/api/self-healing/stats" if self_healing_router else None
+            ),
             "gitops_diff": "/api/gitops/diff" if gitops_router else None,
         },
     }
@@ -1649,9 +1651,11 @@ async def get_incidents(
                     "status": rca.get("status", "new"),
                     "remediation_playbook": rca.get("remediation_playbook"),
                     "remediation_success": rca.get("remediation_success"),
-                    "remediation_timestamp": str(rca.get("remediation_timestamp"))
-                    if rca.get("remediation_timestamp")
-                    else None,
+                    "remediation_timestamp": (
+                        str(rca.get("remediation_timestamp"))
+                        if rca.get("remediation_timestamp")
+                        else None
+                    ),
                     "tenant": rca.get("tenant"),
                     "root_cause": dict(cause) if cause else None,
                     "affected_services": [dict(s) for s in affected_services if s],

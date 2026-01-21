@@ -136,9 +136,11 @@ async def list_resources(kind: str, namespace: str):
                 {
                     "name": item.metadata.name,
                     "namespace": item.metadata.namespace,
-                    "created": item.metadata.creation_timestamp.isoformat()
-                    if item.metadata.creation_timestamp
-                    else None,
+                    "created": (
+                        item.metadata.creation_timestamp.isoformat()
+                        if item.metadata.creation_timestamp
+                        else None
+                    ),
                     "labels": item.metadata.labels or {},
                 }
             )

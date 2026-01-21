@@ -24,6 +24,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
 # ------------------------------
 # Neo4j connection
 # ------------------------------
@@ -64,6 +65,7 @@ REMEDIATION_URL = os.getenv(
     "REMEDIATION_URL",
     "http://remediation-controller.platform-remediation.svc:8080",
 )
+
 
 # ------------------------------
 # Helper: normalize Neo4j types (DateTime, etc.)
@@ -255,7 +257,11 @@ async def get_incidents(
                     "status": rca.get("status", "new"),
                     "remediation_playbook": rca.get("remediation_playbook"),
                     "remediation_success": rca.get("remediation_success"),
-                    "remediation_timestamp": str(rca.get("remediation_timestamp", "")) if rca.get("remediation_timestamp") else None,
+                    "remediation_timestamp": (
+                        str(rca.get("remediation_timestamp", ""))
+                        if rca.get("remediation_timestamp")
+                        else None
+                    ),
                     "tenant": rca.get("tenant"),
                     "root_cause": dict(record["cause"]) if record["cause"] else None,
                     "affected_services": [dict(node) for node in affected_nodes],
@@ -396,6 +402,7 @@ async def explain_incident_rca(incident_id: str):
             )
 
         import json
+
         graph_str = json.dumps(graph_json, ensure_ascii=False, indent=2)
 
         prompt = (
@@ -577,6 +584,7 @@ async def trigger_remediation(
 async def execute_remediation(incident_id: str, playbook: str):
     try:
         import asyncio
+
         await asyncio.sleep(10)
 
         with neo4j_conn.get_session() as session:
@@ -611,9 +619,7 @@ async def execute_remediation(incident_id: str, playbook: str):
                 id=incident_id,
                 error=str(e),
             )
-        ensure_ticket_for_incident(
-            incident_id=incident_id, owner=None, status="failed"
-        )
+        ensure_ticket_for_incident(incident_id=incident_id, owner=None, status="failed")
 
 
 @app.get("/api/metrics", response_model=PlatformMetrics)
@@ -894,9 +900,11 @@ async def process_approval(incident_id: str, body: ApprovalDecision):
             "status": "approved",
             "incident_id": incident_id,
             "playbook": playbook,
-            "controller_response": resp.json()
-            if resp.headers.get("content-type", "").startswith("application/json")
-            else resp.text,
+            "controller_response": (
+                resp.json()
+                if resp.headers.get("content-type", "").startswith("application/json")
+                else resp.text
+            ),
         }
 
     with neo4j_conn.get_session() as session:
@@ -1011,4 +1019,5 @@ def get_incident_schema():
 
 if __name__ == "__main__":
     import uvicorn
+
     uvicorn.run(app, host="0.0.0.0", port=8000)

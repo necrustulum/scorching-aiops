@@ -13,12 +13,16 @@ router = APIRouter()
 
 
 class RemediationTriggerRequest(BaseModel):
-    incident_id: str = Field(..., description="Идентификатор инцидента (из Neo4j/ClickHouse)")
+    incident_id: str = Field(
+        ..., description="Идентификатор инцидента (из Neo4j/ClickHouse)"
+    )
     service: str = Field(..., description="Имя сервиса/Deployment в Kubernetes")
     namespace: str = Field(..., description="Namespace сервиса в Kubernetes")
-    strategy: Literal["restart_pod", "scale_up", "scale_down", "canary_rollout"] = Field(
-        ...,
-        description="Стратегия ремедиации, выбираемая агентом",
+    strategy: Literal["restart_pod", "scale_up", "scale_down", "canary_rollout"] = (
+        Field(
+            ...,
+            description="Стратегия ремедиации, выбираемая агентом",
+        )
     )
 
 
@@ -51,6 +55,8 @@ async def trigger_remediation(
     try:
         await producer.send_and_wait(topic, event)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Failed to enqueue remediation command: {exc}")
+        raise HTTPException(
+            status_code=500, detail=f"Failed to enqueue remediation command: {exc}"
+        )
 
     return RemediationTriggerResponse(command_id=command_id)

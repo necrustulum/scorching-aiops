@@ -6,10 +6,12 @@ from pydantic import BaseModel
 
 from typing import Optional
 
+
 class DevInfraRequestBaseModel(BaseModel):
     description: str
     dryrun: bool = True
     model: Optional[str] = None
+
 
 router = APIRouter(prefix="/api/devinfra", tags=["devinfra"])
 
