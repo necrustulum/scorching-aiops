@@ -1,26 +1,46 @@
 {
   "compilerOptions": {
+    // ✅ ESNext для минимальной компиляции (Docker + Node 18+)
     "target": "ESNext",
     "lib": ["dom", "dom.iterable", "esnext"],
+
+    // Core settings
     "allowJs": true,
     "skipLibCheck": true,
     "strict": true,
     "noEmit": true,
     "esModuleInterop": true,
+
+    // Module resolution
     "module": "esnext",
     "moduleResolution": "bundler",
     "resolveJsonModule": true,
     "isolatedModules": true,
+
+    // JSX
     "jsx": "preserve",
+
+    // Performance
     "incremental": true,
+
+    // Next.js plugin
     "plugins": [
       {
         "name": "next",
       },
     ],
+
+    // Path mapping (ваш вариант удобнее!)
     "paths": {
       "@/*": ["./*"],
     },
+
+    // ✅ НОВОЕ: Дополнительные проверки качества
+    "forceConsistentCasingInFileNames": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+
     "types": ["node"],
   },
   "include": [
@@ -30,5 +50,5 @@
     ".next/types/**/*.ts",
     "src/types/jsx.d.ts",
   ],
-  "exclude": ["node_modules"],
+  "exclude": ["node_modules", ".next", "out", "build"],
 }
