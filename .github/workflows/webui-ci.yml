@@ -52,17 +52,20 @@ jobs:
         with:
           node-version: "18"
 
+      - name: Install pnpm
+        run: npm install -g pnpm@9
+
       - name: Install Node dependencies
         working-directory: apps/webui/frontend
-        run: npm ci
+        run: pnpm install --frozen-lockfile
 
       - name: Lint TypeScript
         working-directory: apps/webui/frontend
-        run: npm run lint
+        run: pnpm run lint
 
       - name: Type check
         working-directory: apps/webui/frontend
-        run: npm run type-check
+        run: pnpm run type-check
 
   build-and-push:
     name: Build & Push Docker Images
