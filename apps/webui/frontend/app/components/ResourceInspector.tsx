@@ -1,13 +1,7 @@
-"use client";
+'use client'
 
-/**
- * Resource Inspector - Property Inspector для K8s ресурсов
- * Боковая панель с YAML редактором и live apply
- * Использует Monaco Editor [web:256][web:260]
- */
-
-import React, { useState, useEffect } from "react";
-import Editor from "@monaco-editor/react";
+import React, { useState, useEffect, useCallback } from 'react'
+import { Editor } from '@monaco-editor/react'
 import {
   X,
   Save,
@@ -18,217 +12,207 @@ import {
   RefreshCw,
   Copy,
   Download,
-} from "lucide-react";
-import { toast } from "react-hot-toast";
-import yaml from "js-yaml";
+} from 'lucide-react'
+import { toast } from 'react-hot-toast'
+import yaml from 'js-yaml'
 
 interface K8sResource {
-  kind: string;
-  namespace: string;
-  name: string;
-  yaml: string;
-  data: any;
+  kind: string
+  namespace: string
+  name: string
+  yaml: string
+  data: unknown
 }
 
 interface ResourceInspectorProps {
-  kind: string;
-  namespace: string;
-  name: string;
-  onClose: () => void;
+  kind: string
+  namespace: string
+  name: string
+  onClose: () => void
 }
 
-export function ResourceInspector({
-  kind,
-  namespace,
-  name,
-  onClose,
-}: ResourceInspectorProps) {
-  const [resource, setResource] = useState<K8sResource | null>(null);
-  const [editedYaml, setEditedYaml] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [hasChanges, setHasChanges] = useState(false);
-  const [parseError, setParseError] = useState<string | null>(null);
+interface K8sApplyResponse {
+  detail?: string
+  message?: string
+}
 
-  // Fetch resource
-  useEffect(() => {
-    fetchResource();
-  }, [kind, namespace, name]);
+export function ResourceInspector({ kind, namespace, name, onClose }: ResourceInspectorProps) {
+  const [resource, setResource] = useState<K8sResource | null>(null)
+  const [editedYaml, setEditedYaml] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [hasChanges, setHasChanges] = useState(false)
+  const [parseError, setParseError] = useState<string | null>(null)
 
-  const fetchResource = async () => {
-    setLoading(true);
+  // ✅ FIX: Wrap fetchResource in useCallback and add to deps
+  const fetchResource = useCallback(async () => {
+    setLoading(true)
     try {
       const res = await fetch(
-        `http://localhost:8000/api/k8s/resources/${kind}/${namespace}/${name}`,
-      );
+        `http://localhost:8000/api/k8s/resources/${kind}/${namespace}/${name}`
+      )
 
-      if (!res.ok) throw new Error("Failed to fetch resource");
+      if (!res.ok) {
+        throw new Error('Failed to fetch resource')
+      }
 
-      const data: K8sResource = await res.json();
-      setResource(data);
-      setEditedYaml(data.yaml);
-      setHasChanges(false);
-    } catch (err: any) {
-      console.error("Resource fetch error:", err);
-      toast.error(err.message || "Failed to load resource");
+      const data = (await res.json()) as K8sResource
+      setResource(data)
+      setEditedYaml(data.yaml)
+      setHasChanges(false)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to load resource'
+      console.error('Resource fetch error:', err)
+      toast.error(message)
     } finally {
-      setLoading(false);
+      setLoading(false)
     }
-  };
+  }, [kind, namespace, name])
+
+  // ✅ FIX: Include fetchResource in deps
+  useEffect(() => {
+    void fetchResource()
+  }, [fetchResource])
 
   const handleYamlChange = (value: string | undefined) => {
-    if (!value) return;
+    if (!value) return
 
-    setEditedYaml(value);
-    setHasChanges(value !== resource?.yaml);
+    setEditedYaml(value)
+    setHasChanges(value !== resource?.yaml)
 
     // Validate YAML
     try {
-      yaml.load(value);
-      setParseError(null);
-    } catch (err: any) {
-      setParseError(err.message);
+      yaml.load(value)
+      setParseError(null)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'YAML parse error'
+      setParseError(message)
     }
-  };
+  }
 
   const handleSave = async () => {
     if (parseError) {
-      toast.error("Fix YAML syntax errors before saving");
-      return;
+      toast.error('Fix YAML syntax errors before saving')
+      return
     }
 
-    setSaving(true);
+    setSaving(true)
     try {
-      const res = await fetch("http://localhost:8000/api/k8s/apply", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          yaml: editedYaml,
-          namespace,
-        }),
-      });
+      const res = await fetch('http://localhost:8000/api/k8s/apply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ yaml: editedYaml, namespace }),
+      })
 
       if (!res.ok) {
-        const error = await res.json();
-        throw new Error(error.detail || "Failed to apply changes");
+        const error = (await res.json()) as K8sApplyResponse
+        throw new Error(error.detail || 'Failed to apply changes')
       }
 
-      toast.success(`✅ ${kind}/${name} updated successfully!`);
+      toast.success(`${kind}/${name} updated successfully!`)
 
       // Refresh resource
-      await fetchResource();
-    } catch (err: any) {
-      console.error("Apply error:", err);
-      toast.error(err.message || "Failed to apply changes");
+      await fetchResource()
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to apply changes'
+      console.error('Apply error:', err)
+      toast.error(message)
     } finally {
-      setSaving(false);
+      setSaving(false)
     }
-  };
+  }
 
   const handleCopy = () => {
-    navigator.clipboard.writeText(editedYaml);
-    toast.success("📋 Copied to clipboard");
-  };
+    navigator.clipboard.writeText(editedYaml)
+    toast.success('Copied to clipboard')
+  }
 
   const handleDownload = () => {
-    const blob = new Blob([editedYaml], { type: "text/yaml" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${kind}-${name}.yaml`;
-    a.click();
-    URL.revokeObjectURL(url);
-    toast.success("📥 Downloaded");
-  };
+    const blob = new Blob([editedYaml], { type: 'text/yaml' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${kind}-${name}.yaml`
+    a.click()
+    URL.revokeObjectURL(url)
+    toast.success('Downloaded')
+  }
 
   return (
-    <div className="fixed inset-y-0 right-0 w-[600px] bg-slate-900 border-l border-white/10 shadow-2xl flex flex-col z-50">
+    <div className="fixed inset-y-0 right-0 z-50 flex w-[600px] flex-col border-l border-white/10 bg-slate-900 shadow-2xl">
       {/* Header */}
-      <div className="flex items-center justify-between px-6 py-4 bg-black/40 backdrop-blur-md border-b border-white/10">
+      <div className="flex items-center justify-between border-b border-white/10 bg-black/40 px-6 py-4 backdrop-blur-md">
         <div className="flex items-center gap-3">
-          <FileCode className="w-6 h-6 text-indigo-400" />
+          <FileCode className="h-6 w-6 text-indigo-400" />
           <div>
-            <h3 className="text-lg font-semibold text-white">
-              Property Inspector
-            </h3>
-            <p className="text-xs text-slate-400 font-mono">
+            <h3 className="text-lg font-semibold text-white">Property Inspector</h3>
+            <p className="font-mono text-xs text-slate-400">
               {kind}/{name}
             </p>
           </div>
         </div>
-
         <div className="flex items-center gap-2">
           <button
-            onClick={fetchResource}
+            onClick={() => void fetchResource()}
             disabled={loading}
-            className="p-2 hover:bg-white/10 rounded-lg transition-colors"
+            className="rounded-lg p-2 transition-colors hover:bg-white/10"
             title="Refresh"
           >
-            <RefreshCw
-              className={`w-4 h-4 text-white ${loading ? "animate-spin" : ""}`}
-            />
+            <RefreshCw className={`h-4 w-4 text-white ${loading ? 'animate-spin' : ''}`} />
           </button>
-
           <button
             onClick={handleCopy}
-            className="p-2 hover:bg-white/10 rounded-lg transition-colors"
+            className="rounded-lg p-2 transition-colors hover:bg-white/10"
             title="Copy YAML"
           >
-            <Copy className="w-4 h-4 text-white" />
+            <Copy className="h-4 w-4 text-white" />
           </button>
-
           <button
             onClick={handleDownload}
-            className="p-2 hover:bg-white/10 rounded-lg transition-colors"
+            className="rounded-lg p-2 transition-colors hover:bg-white/10"
             title="Download YAML"
           >
-            <Download className="w-4 h-4 text-white" />
+            <Download className="h-4 w-4 text-white" />
           </button>
-
           <button
             onClick={onClose}
-            className="p-2 hover:bg-white/10 rounded-lg transition-colors"
+            className="rounded-lg p-2 transition-colors hover:bg-white/10"
             title="Close"
           >
-            <X className="w-5 h-5 text-white" />
+            <X className="h-5 w-5 text-white" />
           </button>
         </div>
       </div>
 
       {/* Content */}
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex flex-1 flex-col overflow-hidden">
         {loading ? (
-          <div className="flex-1 flex items-center justify-center">
-            <Loader2 className="w-8 h-8 text-indigo-400 animate-spin" />
+          <div className="flex flex-1 items-center justify-center">
+            <Loader2 className="h-8 w-8 animate-spin text-indigo-400" />
           </div>
         ) : (
           <>
             {/* Status Bar */}
-            <div className="px-6 py-3 bg-black/20 border-b border-white/5 flex items-center justify-between">
+            <div className="flex items-center justify-between border-b border-white/5 bg-black/20 px-6 py-3">
               <div className="flex items-center gap-4">
                 <span className="text-xs text-slate-400">Namespace:</span>
-                <span className="text-xs font-mono text-white">
-                  {namespace}
-                </span>
+                <span className="font-mono text-xs text-white">{namespace}</span>
               </div>
-
               {hasChanges && (
                 <div className="flex items-center gap-2 text-yellow-400">
-                  <AlertTriangle className="w-4 h-4" />
+                  <AlertTriangle className="h-4 w-4" />
                   <span className="text-xs font-medium">Unsaved changes</span>
                 </div>
               )}
-
               {parseError && (
                 <div className="flex items-center gap-2 text-red-400">
-                  <AlertTriangle className="w-4 h-4" />
+                  <AlertTriangle className="h-4 w-4" />
                   <span className="text-xs font-medium">Syntax error</span>
                 </div>
               )}
-
               {!hasChanges && !parseError && resource && (
                 <div className="flex items-center gap-2 text-emerald-400">
-                  <CheckCircle className="w-4 h-4" />
+                  <CheckCircle className="h-4 w-4" />
                   <span className="text-xs font-medium">Valid YAML</span>
                 </div>
               )}
@@ -245,76 +229,72 @@ export function ResourceInspector({
                 options={{
                   minimap: { enabled: false },
                   fontSize: 13,
-                  lineNumbers: "on",
+                  lineNumbers: 'on',
                   scrollBeyondLastLine: false,
-                  wordWrap: "on",
+                  wordWrap: 'on',
                   automaticLayout: true,
                   tabSize: 2,
                   insertSpaces: true,
                   folding: true,
-                  renderWhitespace: "boundary",
+                  renderWhitespace: 'boundary',
                 }}
               />
             </div>
 
             {/* Error Message */}
             {parseError && (
-              <div className="px-6 py-3 bg-red-500/10 border-t border-red-500/20">
-                <p className="text-xs font-mono text-red-400">{parseError}</p>
+              <div className="border-t border-red-500/20 bg-red-500/10 px-6 py-3">
+                <p className="font-mono text-xs text-red-400">{parseError}</p>
               </div>
             )}
-
-            {/* Footer Actions */}
-            <div className="px-6 py-4 bg-black/40 backdrop-blur-md border-t border-white/10 flex items-center justify-between">
-              <div className="text-xs text-slate-400">
-                Press{" "}
-                <kbd className="px-1.5 py-0.5 bg-white/10 rounded">Ctrl+S</kbd>{" "}
-                to save
-              </div>
-
-              <div className="flex gap-3">
-                <button
-                  onClick={() => {
-                    setEditedYaml(resource?.yaml || "");
-                    setHasChanges(false);
-                    setParseError(null);
-                  }}
-                  disabled={!hasChanges}
-                  className="px-4 py-2 text-sm text-white hover:bg-white/10 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  Discard
-                </button>
-
-                <button
-                  onClick={handleSave}
-                  disabled={!hasChanges || !!parseError || saving}
-                  className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {saving ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      Applying...
-                    </>
-                  ) : (
-                    <>
-                      <Save className="w-4 h-4" />
-                      Apply Changes
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
           </>
         )}
       </div>
 
+      {/* Footer Actions */}
+      <div className="flex items-center justify-between border-t border-white/10 bg-black/40 px-6 py-4 backdrop-blur-md">
+        <div className="text-xs text-slate-400">
+          Press <kbd className="rounded bg-white/10 px-1.5 py-0.5">Ctrl+S</kbd> to save
+        </div>
+        <div className="flex gap-3">
+          <button
+            onClick={() => {
+              setEditedYaml(resource?.yaml || '')
+              setHasChanges(false)
+              setParseError(null)
+            }}
+            disabled={!hasChanges}
+            className="rounded-lg px-4 py-2 text-sm text-white transition-colors hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Discard
+          </button>
+          <button
+            onClick={() => void handleSave()}
+            disabled={!hasChanges || !!parseError || saving}
+            className="flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {saving ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Applying...
+              </>
+            ) : (
+              <>
+                <Save className="h-4 w-4" />
+                Apply Changes
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
       {/* Keyboard shortcut handler */}
       <div
-        onKeyDown={(e) => {
-          if ((e.ctrlKey || e.metaKey) && e.key === "s") {
-            e.preventDefault();
+        onKeyDown={e => {
+          if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+            e.preventDefault()
             if (hasChanges && !parseError && !saving) {
-              handleSave();
+              void handleSave()
             }
           }
         }}
@@ -322,5 +302,5 @@ export function ResourceInspector({
         className="sr-only"
       />
     </div>
-  );
+  )
 }

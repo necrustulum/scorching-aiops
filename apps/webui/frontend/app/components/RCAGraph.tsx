@@ -1,270 +1,172 @@
-"use client";
+'use client'
 
-import React, { useEffect, useRef } from "react";
-// ✅ ИСПРАВЛЕНО: правильный import для vis-network [web:513]
-import { DataSet, Network } from "vis-network/standalone";
-import type { Data, Node, Edge } from "vis-network/standalone";
-import "vis-network/styles/vis-network.css";
+import React, { useEffect, useRef, useState } from 'react'
+import cytoscape, { type EventObject, type NodeSingular } from 'cytoscape'
 
-interface RCANode {
-  id: string;
-  type?: string;
-  labels: string[];
-  properties: Record<string, any>;
+interface GraphNode {
+  id: string
+  type?: string
+  labels: string[]
+  properties: Record<string, unknown>
 }
 
-interface RCARelationship {
-  id: string;
-  type: string;
-  source?: string;
-  target?: string;
-  start?: string;
-  end?: string;
-  properties: Record<string, any>;
+interface GraphRelationship {
+  id: string
+  type: string
+  source: string
+  target: string
+  properties: Record<string, unknown>
+}
+
+interface RcaGraphData {
+  nodes: GraphNode[]
+  relationships: GraphRelationship[]
 }
 
 interface RCAGraphProps {
-  nodes: RCANode[];
-  relationships: RCARelationship[];
-  height?: string;
+  data: RcaGraphData
 }
 
-function LegendDot({ color, label }: { color: string; label: string }) {
-  return (
-    <span className="inline-flex items-center gap-1 text-[11px] text-slate-200/85">
-      <span
-        className="inline-block h-2.5 w-2.5 rounded-full shadow"
-        style={{ backgroundColor: color }}
-      />
-      <span>{label}</span>
-    </span>
-  );
-}
-
-function getNodeColor(type?: string): string {
-  const normalized = (type ?? "").toLowerCase();
-  const colors: Record<string, string> = {
-    rca: "#fb7185",
-    rcafinding: "#fb7185",
-    service: "#34d399",
-    process: "#38bdf8",
-    resource: "#e5e7eb",
-  };
-  return colors[normalized] ?? "#f97316";
-}
-
-function getNodeShape(type?: string): string {
-  const normalized = (type ?? "").toLowerCase();
-  const shapes: Record<string, string> = {
-    rca: "diamond",
-    rcafinding: "diamond",
-    service: "box",
-    process: "ellipse",
-    resource: "database",
-  };
-  return shapes[normalized] ?? "box";
-}
-
-function getEdgeColor(etype: string): string {
-  const normalized = (etype ?? "").toUpperCase();
-  const colors: Record<string, string> = {
-    ROOTCAUSE: "#fb7185",
-    AFFECTS: "#fb923c",
-    CALLS: "#38bdf8",
-    DEPENDSON: "#22c55e",
-  };
-  return colors[normalized] ?? "#cbd5e1";
-}
-
-export default function RCAGraph({
-  nodes,
-  relationships,
-  height = "420px",
-}: RCAGraphProps) {
-  const graphRef = useRef<HTMLDivElement | null>(null);
-  const networkRef = useRef<Network | null>(null);
+export default function RCAGraph({ data }: RCAGraphProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const cyRef = useRef<cytoscape.Core | null>(null)
+  const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null)
 
   useEffect(() => {
-    if (!graphRef.current) return;
+    if (!containerRef.current || !data || data.nodes.length === 0) return
 
-    // Дедупликация узлов
-    const uniqueNodesMap = new Map<string, RCANode>();
-    for (const n of nodes) {
-      if (!uniqueNodesMap.has(n.id)) {
-        uniqueNodesMap.set(n.id, n);
-      }
-    }
-    const uniqueNodes = Array.from(uniqueNodesMap.values());
-
-    const visNodes = new DataSet<Node>(
-      uniqueNodes.map((node) => ({
-        id: node.id,
-        label:
-          node.properties?.name ??
-          node.properties?.service ??
-          node.properties?.pod ??
-          node.labels?.[0] ??
-          "node",
-        title: [
-          `Type: ${node.type ?? node.labels?.[0] ?? "unknown"}`,
-          node.labels?.length ? `Labels: ${node.labels.join(", ")}` : "",
-          ...Object.entries(node.properties ?? {}).map(
-            ([key, value]) => `${key}: ${value}`,
-          ),
-        ]
-          .filter(Boolean)
-          .join("\n"),
-        color: getNodeColor(node.type ?? node.labels?.[0]),
-        shape: getNodeShape(node.type ?? node.labels?.[0]),
-        font: {
-          size: 13,
-          color: "#e5e7eb",
-        },
-        margin: { top: 8, right: 10, bottom: 8, left: 10 },
-      })),
-    );
-
-    // Дедупликация рёбер
-    const edgeKey = (from: string, to: string, type: string) =>
-      `${from}::${to}::${type}`;
-    const uniqueEdgesMap = new Map<string, RCARelationship>();
-
-    for (const rel of relationships) {
-      const from = rel.source ?? rel.start ?? "";
-      const to = rel.target ?? rel.end ?? "";
-      if (!from || !to) continue;
-      const key = edgeKey(from, to, rel.type);
-      if (!uniqueEdgesMap.has(key)) {
-        uniqueEdgesMap.set(key, { ...rel, source: from, target: to });
-      }
+    const nodeColorMap: Record<string, string> = {
+      Pod: '#3b82f6',
+      Service: '#10b981',
+      Deployment: '#f59e0b',
+      Metric: '#ef4444',
+      Incident: '#8b5cf6',
+      default: '#64748b',
     }
 
-    const uniqueEdges = Array.from(uniqueEdgesMap.values());
-
-    const visEdges = new DataSet<Edge>(
-      uniqueEdges.map((rel) => ({
-        id: rel.id,
-        from: rel.source!,
-        to: rel.target!,
-        label: rel.type,
-        title: [
-          `Type: ${rel.type}`,
-          ...Object.entries(rel.properties ?? {}).map(
-            ([key, value]) => `${key}: ${value}`,
-          ),
-        ]
-          .filter(Boolean)
-          .join("\n"),
-        color: getEdgeColor(rel.type),
-        arrows: "to",
-        font: {
-          size: 11,
-          color: "#e5e7eb",
-          align: "horizontal",
-        },
-        smooth: {
-          enabled: true,
-          type: "dynamic",
-          roundness: 0.5,
+    const elements = [
+      ...data.nodes.map(n => ({
+        data: {
+          id: n.id,
+          label: n.properties.name || n.id,
+          type: n.labels[0] || 'Unknown',
+          ...n.properties,
         },
       })),
-    );
+      ...data.relationships.map(r => ({
+        data: {
+          id: r.id,
+          source: r.source,
+          target: r.target,
+          label: r.type,
+          ...r.properties,
+        },
+      })),
+    ]
 
-    const data: Data = {
-      nodes: visNodes,
-      edges: visEdges,
-    };
-
-    const options: any = {
+    const cy = cytoscape({
+      container: containerRef.current,
+      elements,
+      style: [
+        {
+          selector: 'node',
+          style: {
+            'background-color': (ele: NodeSingular) => {
+              const nodeType = ele.data('type') as string
+              return nodeColorMap[nodeType] || nodeColorMap.default
+            },
+            label: 'data(label)',
+            color: '#ffffff',
+            'text-valign': 'center',
+            'text-halign': 'center',
+            'font-size': '12px',
+            'font-weight': 'bold',
+            width: 80,
+            height: 80,
+            'border-width': 3,
+            'border-color': '#1e293b',
+          },
+        },
+        {
+          selector: 'edge',
+          style: {
+            width: 2,
+            'line-color': '#475569',
+            'target-arrow-color': '#475569',
+            'target-arrow-shape': 'triangle',
+            'curve-style': 'bezier',
+            label: 'data(label)',
+            'font-size': '10px',
+            color: '#94a3b8',
+            'text-background-color': '#0f172a',
+            'text-background-opacity': 0.8,
+            'text-background-padding': '3px',
+          },
+        },
+        {
+          selector: ':selected',
+          style: {
+            'border-width': 4,
+            'border-color': '#fbbf24',
+            'background-color': '#f59e0b',
+          },
+        },
+      ],
       layout: {
-        improvedLayout: true,
-        hierarchical: {
-          enabled: true,
-          direction: "UD",
-          sortMethod: "directed",
-          levelSeparation: 120,
-          nodeSpacing: 120,
-        },
+        name: 'cose',
+        animate: false,
+        padding: 30,
+        nodeDimensionsIncludeLabels: true,
       },
-      physics: {
-        enabled: true,
-        stabilization: {
-          iterations: 120,
-        },
-      },
-      interaction: {
-        dragNodes: true,
-        dragView: true,
-        zoomView: true,
-        tooltipDelay: 120,
-        hover: true,
-      },
-      nodes: {
-        borderWidth: 1,
-        shadow: {
-          enabled: true,
-          color: "rgba(15,23,42,0.85)",
-          size: 18,
-          x: 0,
-          y: 6,
-        },
-      },
-      edges: {
-        shadow: {
-          enabled: true,
-          color: "rgba(15,23,42,0.85)",
-          size: 12,
-          x: 0,
-          y: 4,
-        },
-      },
-    };
+      minZoom: 0.3,
+      maxZoom: 3,
+      wheelSensitivity: 0.2,
+    })
 
-    if (!networkRef.current) {
-      networkRef.current = new Network(graphRef.current, data, options);
-    } else {
-      networkRef.current.setData(data);
-      networkRef.current.setOptions(options);
-    }
+    // ✅ FIX: Properly type event parameter
+    cy.on('tap', 'node', (event: EventObject) => {
+      const node = event.target
+      const nodeId = node.data('id') as string
+      const foundNode = data.nodes.find(n => n.id === nodeId)
+      if (foundNode) {
+        setSelectedNode(foundNode)
+      }
+    })
 
-    networkRef.current.fit({ animation: true });
+    cyRef.current = cy
 
     return () => {
-      networkRef.current?.destroy();
-      networkRef.current = null;
-    };
-  }, [nodes, relationships]);
+      cy.destroy()
+      cyRef.current = null
+    }
+  }, [data])
 
   return (
-    <div>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-3 px-3 pt-3">
-        <div>
-          <h3 className="text-sm font-semibold text-slate-50">
-            Root Cause Analysis — Neo4j
-          </h3>
-          <p className="text-[11px] text-slate-300/85">
-            Визуализация каузального графа: RCA‑узел, сервисы, ресурсы и
-            зависимости.
-          </p>
+    <div className="relative h-full min-h-[500px] w-full overflow-hidden rounded-xl bg-slate-900">
+      <div ref={containerRef} className="h-full w-full" />
+      {selectedNode && (
+        <div className="absolute right-4 top-4 max-w-sm rounded-lg border border-slate-700 bg-slate-800/95 p-4">
+          <div className="mb-2 flex items-center justify-between">
+            <h3 className="text-lg font-bold text-white">{selectedNode.labels[0] || 'Node'}</h3>
+            <button
+              onClick={() => setSelectedNode(null)}
+              className="text-white/60 transition hover:text-white"
+            >
+              ✕
+            </button>
+          </div>
+          <div className="space-y-1 text-sm">
+            {Object.entries(selectedNode.properties).map(([key, value]) => (
+              <div key={key} className="flex gap-2">
+                <span className="text-slate-400">{key}:</span>
+                <span className="font-mono text-white">
+                  {typeof value === 'object' ? JSON.stringify(value) : String(value)}
+                </span>
+              </div>
+            ))}
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <LegendDot color="#fb7185" label="RCA" />
-          <LegendDot color="#34d399" label="Service" />
-          <LegendDot color="#38bdf8" label="Process" />
-          <LegendDot color="#e5e7eb" label="Resource" />
-        </div>
-      </div>
-
-      <div
-        ref={graphRef}
-        style={{ height, width: "100%" }}
-        className="overflow-hidden rounded-2xl border border-white/15 bg-slate-950/90"
-      />
-
-      <p className="mt-2 px-3 pb-3 text-[11px] text-slate-400">
-        Потяни за фон, чтобы перемещаться по графу; крути колесо для зума; клик
-        по узлу или ребру покажет подробности из Neo4j.
-      </p>
+      )}
     </div>
-  );
+  )
 }

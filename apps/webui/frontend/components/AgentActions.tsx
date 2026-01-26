@@ -1,170 +1,126 @@
-// apps/webui/frontend/components/AgentActions.tsx
-"use client";
+'use client'
 
-import React, { useCallback, useEffect, useState } from "react";
-import { AgentTimeline, AgentAuditEntry } from "./AgentTimeline";
+import React, { useState } from 'react'
+import { Play, Loader2, CheckCircle, XCircle } from 'lucide-react'
+import { toast } from 'react-hot-toast'
 
-type OrchestratorState = {
-  status?: string; // planned / applied / failed / ...
-  error?: string | null;
-  [key: string]: any;
-};
+interface AgentActionsProps {
+  incidentId: string
+  onComplete?: () => void
+}
 
-type Props = {
-  incidentId: string;
-};
+interface AgentRunResponse {
+  success: boolean
+  state?: Record<string, unknown>
+  error?: string
+}
 
-type ExplainResponse = {
-  explanation: string;
-  docs_urls?: string[];
-};
+interface ApiErrorResponse {
+  detail?: string
+}
 
-export const AgentActions: React.FC<Props> = ({ incidentId }) => {
-  const [running, setRunning] = useState(false);
-  const [orchestratorState, setOrchestratorState] =
-      useState<OrchestratorState | null>(null);
-  const [audit, setAudit] = useState<AgentAuditEntry[]>([]);
-  const [explain, setExplain] = useState<ExplainResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const loadAudit = useCallback(async () => {
-    try {
-      const res = await fetch(
-        `/api/incidents/${encodeURIComponent(incidentId)}/agent-audit`
-      );
-      if (!res.ok) throw new Error(await res.text());
-      const data = await res.json();
-      setAudit(data || []);
-    } catch (e: any) {
-      console.error("Failed to load agent audit", e);
-    }
-  }, [incidentId]);
-
-  const loadExplain = useCallback(async () => {
-    try {
-      const res = await fetch(
-        `/api/incidents/${encodeURIComponent(incidentId)}/explain`
-      );
-      if (!res.ok) return;
-      const data = (await res.json()) as ExplainResponse;
-      setExplain(data);
-    } catch (e) {
-      console.error("Failed to load explanation", e);
-    }
-  }, [incidentId]);
-
-  useEffect(() => {
-    loadAudit();
-    loadExplain();
-  }, [loadAudit, loadExplain]);
+export default function AgentActions({ incidentId, onComplete }: AgentActionsProps) {
+  const [running, setRunning] = useState(false)
+  const [result, setResult] = useState<AgentRunResponse | null>(null)
 
   const handleRun = async () => {
-    setRunning(true);
-    setError(null);
+    setRunning(true)
+    setResult(null)
+    const toastId = toast.loading('Running AIOps agent...')
+
     try {
-      const res = await fetch("/api/aiops/incidents/run", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
+      const res = await fetch('/api/aiops/incidents/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           incident_id: incidentId,
           max_attempts: 2,
-          auto_apply: false, // в проде держим только dry-run
+          auto_apply: false,
         }),
-      });
+      })
+
+      const data = (await res.json()) as AgentRunResponse | ApiErrorResponse
+
       if (!res.ok) {
-        const txt = await res.text();
-        throw new Error(txt || `HTTP ${res.status}`);
+        throw new Error((data as ApiErrorResponse).detail || 'Agent run failed')
       }
-      const data = await res.json();
-      setOrchestratorState(data.state || {});
-      // сразу перегружаем таймлайн
-      await loadAudit();
-    } catch (e: any) {
-      console.error("Agent run error", e);
-      setError(e.message || "Agent run failed");
+
+      const agentResult = data as AgentRunResponse
+      setResult(agentResult)
+      toast.success(
+        agentResult.success ? 'Agent completed successfully' : 'Agent completed with errors',
+        {
+          id: toastId,
+        }
+      )
+
+      onComplete?.()
+    } catch (e) {
+      const message = e instanceof Error ? e.message : 'Agent execution error'
+      console.error(e)
+      setResult({ success: false, error: message })
+      toast.error(`Agent error: ${message}`, { id: toastId })
     } finally {
-      setRunning(false);
+      setRunning(false)
     }
-  };
-
-  const status = orchestratorState?.status;
-  const statusColor =
-    status === "applied"
-      ? "text-green-700"
-      : status === "planned"
-      ? "text-blue-700"
-      : status === "failed"
-      ? "text-red-700"
-      : "text-gray-700";
-
-  const docsUrls =
-    explain?.docs_urls && explain.docs_urls.length > 0
-      ? explain.docs_urls
-      : [];
+  }
 
   return (
-    <div className="mt-4 border rounded p-4 bg-white shadow-sm">
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <h2 className="font-semibold text-sm">AIOps Orchestrator</h2>
-          <p className="text-xs text-gray-500">
-            Запуск агентского цикла Observe → Analyze → Plan → Apply → Verify.
-          </p>
-        </div>
-        <div className="flex items-center gap-3">
-          {status && (
-            <span className={`text-xs font-medium ${statusColor}`}>
-              state.status: {status}
-            </span>
-          )}
-          <button
-            type="button"
-            onClick={handleRun}
-            disabled={running}
-            className={`px-3 py-1 text-sm rounded ${
-              running
-                ? "bg-gray-300 text-gray-700 cursor-wait"
-                : "bg-blue-600 text-white hover:bg-blue-700"
-            }`}
-          >
-            {running ? "Running..." : "Run Agentic Remediation"}
-          </button>
-        </div>
-      </div>
+    <div className="space-y-4">
+      <button
+        onClick={() => void handleRun()}
+        disabled={running}
+        className="flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-3 font-medium text-white transition hover:bg-indigo-700 disabled:opacity-50"
+      >
+        {running ? (
+          <>
+            <Loader2 size={16} className="animate-spin" />
+            Running Agent...
+          </>
+        ) : (
+          <>
+            <Play size={16} />
+            Run AIOps Agent
+          </>
+        )}
+      </button>
 
-      {error && (
-        <div className="mt-2 text-xs text-red-600">
-          Ошибка запуска агента: {error}
+      {result && (
+        <div
+          className={`rounded-lg border p-4 ${
+            result.success
+              ? 'border-emerald-500/20 bg-emerald-500/10'
+              : 'border-red-500/20 bg-red-500/10'
+          }`}
+        >
+          <div className="mb-2 flex items-center gap-2">
+            {result.success ? (
+              <>
+                <CheckCircle size={16} className="text-emerald-400" />
+                <span className="text-sm font-semibold text-emerald-300">Agent Completed</span>
+              </>
+            ) : (
+              <>
+                <XCircle size={16} className="text-red-400" />
+                <span className="text-sm font-semibold text-red-300">Agent Failed</span>
+              </>
+            )}
+          </div>
+
+          {result.error && <p className="mt-2 text-xs text-white/70">{result.error}</p>}
+
+          {result.state && Object.keys(result.state).length > 0 && (
+            <details className="mt-3">
+              <summary className="cursor-pointer text-xs text-white/60 hover:text-white/80">
+                View State
+              </summary>
+              <pre className="mt-2 max-h-40 overflow-auto rounded bg-black/40 p-2 font-mono text-[10px] text-white/70">
+                {JSON.stringify(result.state, null, 2)}
+              </pre>
+            </details>
+          )}
         </div>
       )}
-
-      {/* Agent Timeline */}
-      <AgentTimeline items={audit} />
-
-      {/* Docs consulted */}
-      <div className="mt-4">
-        <h3 className="text-sm font-semibold mb-1">Docs consulted</h3>
-        {docsUrls.length === 0 ? (
-          <p className="text-xs text-gray-500">
-            Агент пока не запрашивал внешнюю документацию.
-          </p>
-        ) : (
-          <ul className="list-disc list-inside text-xs">
-            {docsUrls.map((u) => (
-              <li key={u}>
-                <a
-                  href={u}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-blue-600 hover:underline"
-                >
-                  {u}
-                </a>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
     </div>
-  );
-};
+  )
+}

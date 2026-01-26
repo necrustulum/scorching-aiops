@@ -1,203 +1,100 @@
 /**
- * Modern Fetch Wrapper with Runtime Env Support
- * Supports Next.js 15 standalone + Docker runtime env
+ * API utilities with proper TypeScript error handling
+ * ✅ Custom ApiError class (extends Error)
+ * ✅ Type-safe fetch wrapper
+ * ✅ Proper timeout handling
  */
 
+// ✅ Custom error class for API errors
 export class ApiError extends Error {
-  constructor(
-    message: string,
-    public status: number,
-    public code?: string,
-    public details?: unknown,
-  ) {
-    super(message);
-    this.name = "ApiError";
+  status: number
+  statusText: string
+  data?: unknown
+
+  constructor(message: string, status: number, statusText: string, data?: unknown) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.statusText = statusText
+    this.data = data
+
+    // Restore prototype chain (for instanceof checks)
+    Object.setPrototypeOf(this, ApiError.prototype)
   }
 }
 
 interface FetchOptions extends RequestInit {
-  timeout?: number;
+  timeout?: number
+  baseURL?: string
 }
 
-// ============================================
-// Runtime ENV Loader (client-side only)
-// ============================================
-let cachedApiBase: string | null = null;
-let envLoadPromise: Promise<string> | null = null;
-
-async function getApiBaseUrl(): Promise<string> {
-  // Server-side: use build-time value
-  if (typeof window === "undefined") {
-    return process.env.NEXT_PUBLIC_API_URL || "/api";
-  }
-
-  // Client-side: load from /api/env (runtime)
-  if (cachedApiBase) {
-    return cachedApiBase;
-  }
-
-  // ✅ ИСПРАВЛЕНО: гарантируем return string, не null
-  if (!envLoadPromise) {
-    envLoadPromise = fetch("/api/env", {
-      cache: "no-store",
-    })
-      .then((res) => res.json())
-      .then((env) => {
-        const url = env.NEXT_PUBLIC_API_URL || "/api";
-        cachedApiBase = url;
-        return url; // ← return string
-      })
-      .catch((error) => {
-        console.error("Failed to load runtime env:", error);
-        const fallback = "/api";
-        cachedApiBase = fallback;
-        return fallback; // ← return string
-      });
-  }
-
-  return envLoadPromise;
-}
-
-/**
- * Robust fetch wrapper with:
- * - Runtime env support (Docker)
- * - Automatic error handling
- * - Timeout support
- * - Type safety
- */
 export async function fetchAPI<T = unknown>(
   endpoint: string,
-  options: FetchOptions = {},
+  options: FetchOptions = {}
 ): Promise<T> {
-  const { timeout = 10000, ...fetchOptions } = options;
+  const {
+    timeout = 30000,
+    baseURL = process.env.NEXT_PUBLIC_API_URL || '',
+    ...fetchOptions
+  } = options
+  const url = endpoint.startsWith('http') ? endpoint : `${baseURL}${endpoint}`
 
-  // Get runtime API base URL
-  const apiBase = await getApiBaseUrl();
-
-  // Build full URL
-  const url = endpoint.startsWith("http") ? endpoint : `${apiBase}${endpoint}`;
-
-  // Create AbortController for timeout
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeout);
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), timeout)
 
   try {
     const response = await fetch(url, {
       ...fetchOptions,
       signal: controller.signal,
       headers: {
-        "Content-Type": "application/json",
+        'Content-Type': 'application/json',
         ...fetchOptions.headers,
       },
-    });
+    })
 
-    clearTimeout(timeoutId);
+    clearTimeout(timeoutId)
 
     if (!response.ok) {
-      let errorData: any = null;
-
+      let errorData: unknown
       try {
-        errorData = await response.json();
+        errorData = await response.json()
       } catch {
-        throw new ApiError(
-          response.statusText || "Request failed",
-          response.status,
-        );
+        errorData = await response.text()
       }
 
       throw new ApiError(
-        errorData?.detail || errorData?.message || "Request failed",
+        `API Error: ${response.statusText}`,
         response.status,
-        errorData?.code,
-        errorData,
-      );
+        response.statusText,
+        errorData
+      )
     }
 
-    const contentType = response.headers.get("content-type");
-
-    if (contentType?.includes("application/json")) {
-      return await response.json();
+    const contentType = response.headers.get('content-type')
+    if (contentType?.includes('application/json')) {
+      return (await response.json()) as T
     }
-
-    if (response.status === 204) {
-      return {} as T;
-    }
-
-    const text = await response.text();
-    return text as unknown as T;
+    return (await response.text()) as T
   } catch (error) {
-    clearTimeout(timeoutId);
+    clearTimeout(timeoutId)
 
-    if (error instanceof Error && error.name === "AbortError") {
-      throw new ApiError("Request timeout", 408, "TIMEOUT");
+    if (error instanceof Error && error.name === 'AbortError') {
+      throw new ApiError('Request timeout', 408, 'Request Timeout')
     }
-
     if (error instanceof TypeError) {
-      throw new ApiError(
-        "Network error. Please check your connection.",
-        0,
-        "NETWORK_ERROR",
-      );
+      throw new ApiError('Network error', 0, 'Network Error')
     }
-
     if (error instanceof ApiError) {
-      throw error;
+      throw error
     }
-
     throw new ApiError(
-      error instanceof Error ? error.message : "Unknown error",
+      error instanceof Error ? error.message : 'Unknown error',
       500,
-      "UNKNOWN_ERROR",
-    );
+      'Internal Error'
+    )
   }
 }
 
-/**
- * Helper для GET запросов
- */
-export async function get<T>(
-  endpoint: string,
-  options?: FetchOptions,
-): Promise<T> {
-  return fetchAPI<T>(endpoint, { ...options, method: "GET" });
-}
-
-/**
- * Helper для POST запросов
- */
-export async function post<T>(
-  endpoint: string,
-  data?: unknown,
-  options?: FetchOptions,
-): Promise<T> {
-  return fetchAPI<T>(endpoint, {
-    ...options,
-    method: "POST",
-    body: data ? JSON.stringify(data) : undefined,
-  });
-}
-
-/**
- * Helper для PUT запросов
- */
-export async function put<T>(
-  endpoint: string,
-  data?: unknown,
-  options?: FetchOptions,
-): Promise<T> {
-  return fetchAPI<T>(endpoint, {
-    ...options,
-    method: "PUT",
-    body: data ? JSON.stringify(data) : undefined,
-  });
-}
-
-/**
- * Helper для DELETE запросов
- */
-export async function del<T>(
-  endpoint: string,
-  options?: FetchOptions,
-): Promise<T> {
-  return fetchAPI<T>(endpoint, { ...options, method: "DELETE" });
+export function isApiError(error: unknown): error is ApiError {
+  return error instanceof ApiError
 }

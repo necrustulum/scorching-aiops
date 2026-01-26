@@ -1,348 +1,235 @@
-"use client";
+'use client'
 
-/**
- * Autonomous Operations Dashboard - NoOps Vision
- * Показывает статистику self-healing и автономности платформы
- */
+import React, { useEffect, useState } from 'react'
+import Link from 'next/link'
+import { Toaster, toast } from 'react-hot-toast'
+import { ArrowLeft, Bot, Play, Square, RefreshCw, Clock } from 'lucide-react'
 
-import React, { useState, useEffect } from "react";
-import {
-  Zap,
-  TrendingUp,
-  Activity,
-  Clock,
-  CheckCircle,
-  UserX,
-  BarChart3,
-  ArrowUp,
-  ArrowDown,
-  Loader2,
-} from "lucide-react";
-import {
-  LineChart,
-  Line,
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  Legend,
-  ResponsiveContainer,
-} from "recharts";
-
-interface SelfHealingStats {
-  total_incidents: number;
-  auto_resolved: number;
-  human_intervention: number;
-  autonomy_rate: number;
-  avg_time_to_auto_fix_seconds: number;
-  top_auto_fixes: { type: string; count: number }[];
+interface AutonomousStatus {
+  enabled: boolean
+  last_run?: string | null
+  total_runs: number
+  success_rate: number
 }
 
-interface AutonomousAction {
-  id: string;
-  timestamp: string;
-  incident_type: string;
-  action_taken: string;
-  success: boolean;
-  time_to_resolve_seconds: number;
-  service: string;
+interface ApiErrorResponse {
+  detail?: string
 }
 
 export default function AutonomousPage() {
-  const [stats, setStats] = useState<SelfHealingStats | null>(null);
-  const [history, setHistory] = useState<AutonomousAction[]>([]);
-  const [timeline, setTimeline] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [status, setStatus] = useState<AutonomousStatus | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [toggling, setToggling] = useState(false)
+
+  const fetchStatus = async () => {
+    setLoading(true)
+    try {
+      const res = await fetch('/api/autonomous/status', { cache: 'no-store' })
+      const data = (await res.json()) as AutonomousStatus | ApiErrorResponse
+
+      if (!res.ok) {
+        throw new Error((data as ApiErrorResponse).detail || 'Failed to load')
+      }
+
+      setStatus(data as AutonomousStatus)
+    } catch (e) {
+      const message = e instanceof Error ? e.message : 'Failed to load autonomous status'
+      console.error(e)
+      toast.error(message)
+    } finally {
+      setLoading(false)
+    }
+  }
 
   useEffect(() => {
-    fetchAllData();
-    const interval = setInterval(fetchAllData, 30000); // Refresh every 30s
-    return () => clearInterval(interval);
-  }, []);
+    fetchStatus().catch(console.error)
+  }, [])
 
-  const fetchAllData = async () => {
+  const handleToggle = async () => {
+    if (!status) return
+
+    setToggling(true)
+    const toastId = toast.loading(
+      status.enabled ? 'Disabling autonomous mode...' : 'Enabling autonomous mode...'
+    )
+
     try {
-      const [statsRes, historyRes, timelineRes] = await Promise.all([
-        fetch("http://localhost:8000/api/self-healing/stats"),
-        fetch("http://localhost:8000/api/self-healing/history"),
-        fetch("http://localhost:8000/api/self-healing/timeline"),
-      ]);
+      const res = await fetch('/api/autonomous/toggle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: !status.enabled }),
+      })
 
-      const statsData = await statsRes.json();
-      const historyData = await historyRes.json();
-      const timelineData = await timelineRes.json();
+      const data = (await res.json()) as AutonomousStatus | ApiErrorResponse
 
-      setStats(statsData);
-      setHistory(historyData);
-      setTimeline(timelineData.timeline || []);
-    } catch (err) {
-      console.error("Failed to fetch autonomous data:", err);
+      if (!res.ok) {
+        throw new Error((data as ApiErrorResponse).detail || 'Failed to toggle')
+      }
+
+      toast.success(status.enabled ? 'Autonomous mode disabled' : 'Autonomous mode enabled', {
+        id: toastId,
+      })
+      await fetchStatus()
+    } catch (e) {
+      const message = e instanceof Error ? e.message : 'Failed to toggle autonomous mode'
+      console.error(e)
+      toast.error(message, { id: toastId })
     } finally {
-      setLoading(false);
+      setToggling(false)
     }
-  };
-
-  if (loading || !stats) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-black">
-        <Loader2 className="w-12 h-12 text-indigo-400 animate-spin" />
-      </div>
-    );
   }
 
   return (
-    <div className="min-h-screen bg-black p-8">
+    <>
+      <Toaster position="top-right" />
+
       {/* Header */}
-      <header className="mb-8">
-        <div className="flex items-center gap-4 mb-2">
-          <Zap className="w-10 h-10 text-yellow-400" />
-          <h1 className="text-4xl font-bold text-white">
-            Autonomous Operations
-          </h1>
-        </div>
-        <p className="text-slate-400">
-          Self-healing platform statistics and autonomous remediation analytics
-        </p>
-      </header>
+      <section
+        className="glass-card rounded-28px"
+        style={{ padding: '2rem 2.5rem', marginBottom: '3rem' }}
+      >
+        <Link
+          href="/aiops/incidents"
+          className="glass-interactive inline-flex items-center rounded-2xl font-medium text-white transition-transform hover:scale-105"
+          style={{ padding: '0.625rem 1.25rem', marginBottom: '1.5rem' }}
+        >
+          <ArrowLeft size={20} style={{ marginRight: '0.5rem' }} />
+          <span>Back to AIOps</span>
+        </Link>
 
-      {/* KPI Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
-        {/* Autonomy Rate */}
-        <div className="glass-card rounded-3xl p-6">
-          <div className="flex items-start justify-between mb-4">
-            <div className="p-3 bg-gradient-to-br from-emerald-500/20 to-teal-500/20 rounded-2xl">
-              <TrendingUp className="w-6 h-6 text-emerald-400" />
-            </div>
-            <div className="flex items-center gap-1 text-emerald-400 text-sm font-semibold">
-              <ArrowUp className="w-4 h-4" />
-              +12%
-            </div>
+        <div className="flex items-center" style={{ gap: '1rem' }}>
+          <div
+            className="flex items-center justify-center rounded-28px bg-gradient-to-br from-purple-400 via-indigo-500 to-purple-600 shadow-xl shadow-purple-500/40"
+            style={{ height: '56px', width: '56px' }}
+          >
+            <Bot className="text-white" size={28} strokeWidth={1.5} />
           </div>
-          <div className="mb-1">
-            <div className="text-4xl font-bold text-white mb-1">
-              {stats.autonomy_rate.toFixed(1)}%
-            </div>
-            <div className="text-sm text-slate-400">Autonomy Rate</div>
-          </div>
-          <div className="mt-4 h-2 bg-white/10 rounded-full overflow-hidden">
-            <div
-              className="h-full bg-gradient-to-r from-emerald-500 to-teal-400"
-              style={{ width: `${stats.autonomy_rate}%` }}
-            />
-          </div>
-        </div>
-
-        {/* Auto-Resolved */}
-        <div className="glass-card rounded-3xl p-6">
-          <div className="flex items-start justify-between mb-4">
-            <div className="p-3 bg-gradient-to-br from-blue-500/20 to-indigo-500/20 rounded-2xl">
-              <CheckCircle className="w-6 h-6 text-blue-400" />
-            </div>
-            <div className="flex items-center gap-1 text-blue-400 text-sm font-semibold">
-              <ArrowUp className="w-4 h-4" />
-              +18
-            </div>
-          </div>
-          <div className="mb-1">
-            <div className="text-4xl font-bold text-white mb-1">
-              {stats.auto_resolved}
-            </div>
-            <div className="text-sm text-slate-400">Auto-Resolved</div>
-          </div>
-          <div className="text-xs text-slate-500 mt-2">
-            of {stats.total_incidents} total incidents
-          </div>
-        </div>
-
-        {/* Avg Time to Fix */}
-        <div className="glass-card rounded-3xl p-6">
-          <div className="flex items-start justify-between mb-4">
-            <div className="p-3 bg-gradient-to-br from-purple-500/20 to-pink-500/20 rounded-2xl">
-              <Clock className="w-6 h-6 text-purple-400" />
-            </div>
-            <div className="flex items-center gap-1 text-emerald-400 text-sm font-semibold">
-              <ArrowDown className="w-4 h-4" />
-              -23%
-            </div>
-          </div>
-          <div className="mb-1">
-            <div className="text-4xl font-bold text-white mb-1">
-              {Math.floor(stats.avg_time_to_auto_fix_seconds / 60)}m
-            </div>
-            <div className="text-sm text-slate-400">Avg Time to Fix</div>
-          </div>
-          <div className="text-xs text-slate-500 mt-2">
-            {stats.avg_time_to_auto_fix_seconds}s average
-          </div>
-        </div>
-
-        {/* Human Intervention */}
-        <div className="glass-card rounded-3xl p-6">
-          <div className="flex items-start justify-between mb-4">
-            <div className="p-3 bg-gradient-to-br from-orange-500/20 to-red-500/20 rounded-2xl">
-              <UserX className="w-6 h-6 text-orange-400" />
-            </div>
-            <div className="flex items-center gap-1 text-orange-400 text-sm font-semibold">
-              <ArrowDown className="w-4 h-4" />
-              -8
-            </div>
-          </div>
-          <div className="mb-1">
-            <div className="text-4xl font-bold text-white mb-1">
-              {stats.human_intervention}
-            </div>
-            <div className="text-sm text-slate-400">Human Intervention</div>
-          </div>
-          <div className="text-xs text-slate-500 mt-2">
-            {((stats.human_intervention / stats.total_incidents) * 100).toFixed(
-              1,
-            )}
-            % of total
-          </div>
-        </div>
-      </div>
-
-      {/* Charts */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
-        {/* Autonomy Trend */}
-        <div className="glass-card rounded-3xl p-6">
-          <h3 className="text-xl font-semibold text-white mb-4 flex items-center gap-2">
-            <Activity className="w-5 h-5 text-indigo-400" />
-            Autonomy Rate Trend
-          </h3>
-          <ResponsiveContainer width="100%" height={300}>
-            <LineChart data={timeline}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
-              <XAxis
-                dataKey="week"
-                stroke="#94a3b8"
-                style={{ fontSize: "12px" }}
-              />
-              <YAxis stroke="#94a3b8" style={{ fontSize: "12px" }} />
-              <Tooltip
-                contentStyle={{
-                  backgroundColor: "#1e293b",
-                  border: "1px solid #334155",
-                  borderRadius: "8px",
-                }}
-              />
-              <Legend />
-              <Line
-                type="monotone"
-                dataKey="autonomy_rate"
-                stroke="#6366f1"
-                strokeWidth={3}
-                name="Autonomy Rate (%)"
-                dot={{ fill: "#6366f1", r: 4 }}
-              />
-            </LineChart>
-          </ResponsiveContainer>
-        </div>
-
-        {/* Top Auto-Fixes */}
-        <div className="glass-card rounded-3xl p-6">
-          <h3 className="text-xl font-semibold text-white mb-4 flex items-center gap-2">
-            <BarChart3 className="w-5 h-5 text-emerald-400" />
-            Top Auto-Fix Actions
-          </h3>
-          <ResponsiveContainer width="100%" height={300}>
-            <BarChart data={stats.top_auto_fixes}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
-              <XAxis
-                dataKey="type"
-                stroke="#94a3b8"
-                style={{ fontSize: "11px" }}
-                angle={-15}
-                textAnchor="end"
-                height={80}
-              />
-              <YAxis stroke="#94a3b8" style={{ fontSize: "12px" }} />
-              <Tooltip
-                contentStyle={{
-                  backgroundColor: "#1e293b",
-                  border: "1px solid #334155",
-                  borderRadius: "8px",
-                }}
-              />
-              <Bar
-                dataKey="count"
-                fill="#10b981"
-                radius={[8, 8, 0, 0]}
-                name="Incidents Fixed"
-              />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-      </div>
-
-      {/* Recent Autonomous Actions */}
-      <div className="glass-card rounded-3xl p-6">
-        <h3 className="text-xl font-semibold text-white mb-6 flex items-center gap-2">
-          <Zap className="w-5 h-5 text-yellow-400" />
-          Recent Autonomous Actions
-        </h3>
-
-        <div className="space-y-3">
-          {history.slice(0, 8).map((action) => (
-            <div
-              key={action.id}
-              className="flex items-center justify-between p-4 bg-white/5 border border-white/10 rounded-xl hover:bg-white/10 transition-colors"
+          <div>
+            <h1
+              className="text-4xl font-bold tracking-tight text-white"
+              style={{ marginBottom: '0.5rem' }}
             >
-              <div className="flex items-center gap-4 flex-1">
-                <div
-                  className={`p-2 rounded-lg ${
-                    action.success ? "bg-emerald-500/20" : "bg-red-500/20"
-                  }`}
-                >
-                  {action.success ? (
-                    <CheckCircle className="w-5 h-5 text-emerald-400" />
-                  ) : (
-                    <UserX className="w-5 h-5 text-red-400" />
-                  )}
-                </div>
+              Autonomous Remediation
+            </h1>
+            <p className="text-base text-white/60">
+              AI-driven automatic incident detection and remediation with GitOps integration.
+            </p>
+          </div>
+        </div>
+      </section>
 
-                <div className="flex-1">
-                  <div className="flex items-center gap-3 mb-1">
-                    <span className="text-white font-medium">
-                      {action.incident_type}
-                    </span>
-                    <span className="text-slate-400">→</span>
-                    <span className="text-indigo-400 text-sm">
-                      {action.action_taken}
-                    </span>
-                  </div>
-                  <div className="text-xs text-slate-500">
-                    {action.service} •{" "}
-                    {new Date(action.timestamp).toLocaleString()}
-                  </div>
-                </div>
+      {loading ? (
+        <div className="glass-card rounded-28px text-center" style={{ padding: '4rem 2.5rem' }}>
+          <div
+            className="mx-auto h-14 w-14 animate-spin rounded-full border-4 border-white/20 border-t-indigo-400"
+            style={{ marginBottom: '1.5rem' }}
+          />
+          <p className="text-lg text-white">Loading autonomous status...</p>
+        </div>
+      ) : status ? (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+          {/* Status Card */}
+          <div className="glass-card rounded-28px" style={{ padding: '2rem' }}>
+            <div className="flex items-center justify-between" style={{ marginBottom: '1.5rem' }}>
+              <h2 className="text-lg font-semibold text-white">Current Status</h2>
+              <div
+                className={`rounded-full border px-3 py-1 text-xs font-bold ${
+                  status.enabled
+                    ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-400'
+                    : 'border-slate-500/50 bg-slate-500/20 text-slate-400'
+                }`}
+              >
+                {status.enabled ? 'ACTIVE' : 'INACTIVE'}
+              </div>
+            </div>
+
+            <button
+              onClick={() => void handleToggle()}
+              disabled={toggling}
+              className={`flex w-full items-center justify-center gap-2 rounded-lg px-4 py-3 font-medium transition ${
+                status.enabled
+                  ? 'bg-red-600 text-white hover:bg-red-700'
+                  : 'bg-emerald-600 text-white hover:bg-emerald-700'
+              } disabled:opacity-50`}
+            >
+              {status.enabled ? (
+                <>
+                  <Square size={16} />
+                  {toggling ? 'Disabling...' : 'Disable Autonomous Mode'}
+                </>
+              ) : (
+                <>
+                  <Play size={16} />
+                  {toggling ? 'Enabling...' : 'Enable Autonomous Mode'}
+                </>
+              )}
+            </button>
+
+            <button
+              onClick={() => void fetchStatus()}
+              disabled={loading}
+              className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg bg-white/10 px-4 py-2 font-medium text-white transition hover:bg-white/20 disabled:opacity-50"
+            >
+              <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
+              Refresh Status
+            </button>
+          </div>
+
+          {/* Statistics */}
+          <div className="glass-card rounded-28px lg:col-span-2" style={{ padding: '2rem' }}>
+            <h2 className="text-lg font-semibold text-white" style={{ marginBottom: '1.5rem' }}>
+              Statistics
+            </h2>
+
+            <div className="grid grid-cols-3 gap-4">
+              <div className="rounded-lg bg-white/5 p-4">
+                <p className="mb-1 text-sm text-white/60">Total Runs</p>
+                <p className="text-3xl font-bold text-white">{status.total_runs}</p>
               </div>
 
-              <div className="flex items-center gap-4">
-                <div className="text-right">
-                  <div className="text-white font-mono text-sm">
-                    {Math.floor(action.time_to_resolve_seconds / 60)}m{" "}
-                    {action.time_to_resolve_seconds % 60}s
-                  </div>
-                  <div className="text-xs text-slate-500">Time to resolve</div>
-                </div>
+              <div className="rounded-lg bg-white/5 p-4">
+                <p className="mb-1 text-sm text-white/60">Success Rate</p>
+                <p className="text-3xl font-bold text-white">
+                  {(status.success_rate * 100).toFixed(0)}%
+                </p>
+              </div>
 
-                <div
-                  className={`px-3 py-1 rounded-full text-xs font-semibold ${
-                    action.success
-                      ? "bg-emerald-500/20 text-emerald-400"
-                      : "bg-red-500/20 text-red-400"
-                  }`}
-                >
-                  {action.success ? "Success" : "Failed"}
+              <div className="rounded-lg bg-white/5 p-4">
+                <p className="mb-1 text-sm text-white/60">Last Run</p>
+                <div className="flex items-center gap-2">
+                  <Clock size={20} className="text-white/60" />
+                  <p className="font-mono text-sm text-white">
+                    {status.last_run ? new Date(status.last_run).toLocaleString() : 'Never'}
+                  </p>
                 </div>
               </div>
             </div>
-          ))}
+
+            <div className="mt-6 rounded-lg border border-indigo-500/20 bg-indigo-500/10 p-4">
+              <h3 className="mb-2 text-sm font-semibold text-indigo-300">How it works</h3>
+              <ul className="space-y-1 text-sm text-white/70">
+                <li>• Continuously monitors system health and performance metrics</li>
+                <li>• Detects anomalies and incidents using ML models</li>
+                <li>• Automatically generates remediation plans via DevInfra</li>
+                <li>• Applies changes through GitOps workflow with validation</li>
+                <li>• Tracks results and learns from feedback</li>
+              </ul>
+            </div>
+          </div>
         </div>
-      </div>
-    </div>
-  );
+      ) : (
+        <div className="glass-card rounded-28px text-center" style={{ padding: '5rem 2.5rem' }}>
+          <Bot
+            className="mx-auto h-24 w-24 text-amber-400"
+            strokeWidth={1.5}
+            style={{ marginBottom: '2rem' }}
+          />
+          <p className="text-3xl font-semibold text-white" style={{ marginBottom: '1rem' }}>
+            Status unavailable
+          </p>
+          <p className="text-lg text-white/50">Could not load autonomous mode status.</p>
+        </div>
+      )}
+    </>
+  )
 }
