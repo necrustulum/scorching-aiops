@@ -1,0 +1,74 @@
+apiVersion: aiops.refact.io/v1alpha1
+kind: SelfHealingPolicy
+metadata:
+  name: auto-restart-on-oom
+  namespace: production
+spec:
+  selector:
+    matchLabels:
+      tier: backend
+      app: api-gateway
+  
+  triggers:
+    - type: eBPF
+      pattern: "OOM_KILL"
+      duration: "1m"
+    
+    - type: Metric
+      pattern: "memory_percent"
+      threshold: 95.0
+      duration: "5m"
+    
+    - type: K8sEvent
+      pattern: "OOMKilled"
+  
+  actions:
+    - type: Restart
+      maxRetries: 3
+      backoff: exponential
+    
+    - type: Scale
+      parameters:
+        min: "2"
+        max: "10"
+    
+    - type: CreateTicket
+      parameters:
+        severity: "high"
+        assignee: "platform-team"
+  
+  safety:
+    dryRun: false
+    requireApproval: false
+    blastRadius: namespace
+    maxConcurrentActions: 3
+
+---
+apiVersion: aiops.refact.io/v1alpha1
+kind: SelfHealingPolicy
+metadata:
+  name: auto-rollback-on-errors
+  namespace: production
+spec:
+  selector:
+    matchLabels:
+      tier: frontend
+  
+  triggers:
+    - type: Metric
+      pattern: "error_rate"
+      threshold: 0.05  # 5% error rate
+      duration: "3m"
+  
+  actions:
+    - type: Rollback
+      maxRetries: 1
+    
+    - type: CreateTicket
+      parameters:
+        severity: "critical"
+  
+  safety:
+    dryRun: false
+    blastRadius: namespace
+

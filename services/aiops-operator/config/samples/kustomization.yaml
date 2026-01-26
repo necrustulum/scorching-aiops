@@ -1,0 +1,5 @@
+## Append samples of your project ##
+resources:
+- aiops_v1alpha1_selfhealingpolicy.yaml
+- aiops_v1alpha1_healingaction.yaml
+# +kubebuilder:scaffold:manifestskustomizesamples

@@ -78,3 +78,5 @@ Thumbs.db
 .idea/
 *.swp
 *.swo
+
+export-aiops-project.py

@@ -1,0 +1,9 @@
+apiVersion: aiops.aiops.refact.io/v1alpha1
+kind: HealingAction
+metadata:
+  labels:
+    app.kubernetes.io/name: aiops-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: healingaction-sample
+spec:
+  # TODO(user): Add fields here
