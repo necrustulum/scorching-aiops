@@ -1,7 +1,17 @@
 version: "3.8"
 
-# Production configuration for standalone deployment
-# Use with: ENV_MODE=prod ./aiops-stack.sh start
+# ═══════════════════════════════════════════════════════════
+# 🚀 PRODUCTION CONFIGURATION - ИСПРАВЛЕНО!
+# ═══════════════════════════════════════════════════════════
+#
+# ПРОБЛЕМА: depends_on не работает с внешними сервисами!
+# РЕШЕНИЕ: Убрать depends_on, использовать restart: on-failure
+#
+# Запуск:
+#   1. ENV_MODE=prod ./aiops-stack.sh start
+#   2. Скрипт сначала запустит deps (neo4j, clickhouse)
+#   3. Потом запустит prod сервисы (backend, frontend)
+# ═══════════════════════════════════════════════════════════
 
 services:
   frontend:
@@ -10,7 +20,7 @@ services:
       dockerfile: Dockerfile
       target: production
     container_name: aiops-frontend-prod
-    restart: always
+    restart: on-failure # ✅ Автоматически перезапустится если упадет
     ports:
       - "3003:3003"
     environment:
@@ -19,20 +29,27 @@ services:
       - NEXT_TELEMETRY_DISABLED=1
     networks:
       - aiops-network
-    depends_on:
-      - backend
+    # ❌ УБРАЛИ depends_on - не работает с внешними контейнерами!
+    # depends_on:
+    #   - backend
     logging:
       driver: "json-file"
       options:
         max-size: "10m"
         max-file: "3"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3003"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
 
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
     container_name: aiops-backend-prod
-    restart: always
+    restart: on-failure # ✅ Автоматически перезапустится если упадет
     ports:
       - "8000:8000"
     environment:
@@ -46,15 +63,17 @@ services:
       - KAFKA_ENABLED=false
     networks:
       - aiops-network
-    depends_on:
-      - aiops-neo4j-dev
-      - aiops-clickhouse-dev
+    # ❌ УБРАЛИ depends_on - не работает с внешними контейнерами!
+    # Вместо этого используем restart + healthcheck
+    # depends_on:
+    #   - aiops-neo4j-dev
+    #   - aiops-clickhouse-dev
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]
       interval: 30s
       timeout: 10s
-      retries: 3
-      start_period: 40s
+      retries: 5
+      start_period: 60s # ✅ Дает время базам данных запуститься
     logging:
       driver: "json-file"
       options:
@@ -63,4 +82,31 @@ services:
 
 networks:
   aiops-network:
-    external: true
+    external: true # ✅ Использует сеть созданную deps
+
+
+# ═══════════════════════════════════════════════════════════
+# 📝 ПОЧЕМУ ТАК?
+# ═══════════════════════════════════════════════════════════
+#
+# Docker Compose НЕ ПОДДЕРЖИВАЕТ depends_on для сервисов
+# из других compose файлов! Это известное ограничение:
+# https://github.com/docker/compose/issues/3951
+#
+# РЕШЕНИЯ:
+#
+# ✅ ВАРИАНТ 1 (текущий):
+#    - Запускаем deps отдельно (neo4j, clickhouse)
+#    - Запускаем prod без depends_on
+#    - restart: on-failure автоматически перезапустит если упадет
+#    - start_period: 60s дает время базам данных запуститься
+#
+# ✅ ВАРИАНТ 2 (альтернатива):
+#    docker-compose -f docker-compose.deps.yml -f docker-compose.prod.yml up -d
+#    (объединяет файлы, depends_on будет работать)
+#
+# ✅ ВАРИАНТ 3 (не рекомендуется):
+#    Переопределить neo4j и clickhouse в prod файле
+#    (дублирование кода, не DRY)
+#
+# ═══════════════════════════════════════════════════════════

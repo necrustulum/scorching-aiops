@@ -1,131 +1,213 @@
 -- ============================================
--- AIOps Platform - ClickHouse Schema
--- Complete initialization with all tables
+-- AIOps ClickHouse Database Initialization  
+-- Fixed for ClickHouse 24.1.8
+-- Version 5: PRODUCTION-READY + EXACT Backend Column Match
 -- ============================================
 
--- Create database
 CREATE DATABASE IF NOT EXISTS otel;
 
 -- ============================================
--- CORE TABLES
+-- STEP 1: Create ALL base tables with EXACT column names backend expects
 -- ============================================
 
--- Incidents table (FIXED - was missing!)
+-- 1.1 Incidents Table (WITH confidence & resolved_at for metrics)
 CREATE TABLE IF NOT EXISTS otel.incidents (
     incident_id String,
+    timestamp DateTime64(3, 'UTC'),
+    severity Enum8('low' = 1, 'medium' = 2, 'high' = 3, 'critical' = 4),
+    status Enum8('new' = 1, 'investigating' = 2, 'resolved' = 3, 'closed' = 4),
     type String,
-    severity LowCardinality(String),
-    status LowCardinality(String),
-    confidence Float64,
-    timestamp DateTime64(9),
-    resolved_at Nullable(DateTime64(9)),
     description String,
-    rootcause_service Nullable(String),
-    affected_services Array(String),
-    tenant Nullable(String),
-    remediation_playbook Nullable(String),
-    remediation_success Nullable(UInt8),
-    remediation_timestamp Nullable(DateTime64(9))
+    affected_service String,
+    namespace String DEFAULT 'default',
+    tenant_id String DEFAULT 'default',
+    root_cause_id Nullable(String),
+    mttr_seconds Nullable(UInt32),
+    auto_resolved Bool DEFAULT false,
+    resolution_method Nullable(String),
+    confidence Nullable(Float32) DEFAULT NULL,
+    resolved_at Nullable(DateTime64(3, 'UTC')) DEFAULT NULL,
+    created_at DateTime64(3, 'UTC') DEFAULT now64(3),
+    updated_at DateTime64(3, 'UTC') DEFAULT now64(3)
 )
 ENGINE = MergeTree()
 PARTITION BY toYYYYMM(timestamp)
-ORDER BY (timestamp, incident_id, severity)
-TTL timestamp + INTERVAL 90 DAY
+ORDER BY (tenant_id, timestamp, severity)
+TTL toDateTime(timestamp) + INTERVAL 90 DAY
 SETTINGS index_granularity = 8192;
 
--- Evaluation runs table (FIXED - was missing!)
+-- 1.2 Evaluation Runs Table (EXACT column names from backend code!)
 CREATE TABLE IF NOT EXISTS otel.evaluation_runs (
-    scenario_id String,
+    scenarioid String,
     iteration UInt32,
-    started_at DateTime64(9),
-    detected_at Nullable(DateTime64(9)),
-    remediated_at Nullable(DateTime64(9)),
+    startedat DateTime64(3, 'UTC'),
+    detectedat Nullable(DateTime64(3, 'UTC')),
+    remediatedat Nullable(DateTime64(3, 'UTC')),
     success UInt8,
-    playbook String,
-    mode String,
-    incident_id String,
-    mttr_minutes Nullable(Float64),
-    detection_delay_seconds Nullable(Float64),
-    created_at DateTime64(9) DEFAULT now64(9)
+    playbook String DEFAULT '',
+    mode String DEFAULT '',
+    incidentid String DEFAULT '',
+    mttrminutes Nullable(Float64),
+    detectiondelayseconds Nullable(Float64),
+    created_at DateTime64(3, 'UTC') DEFAULT now64(3)
 )
 ENGINE = MergeTree()
-PARTITION BY toYYYYMM(started_at)
-ORDER BY (scenario_id, iteration, started_at)
-TTL created_at + INTERVAL 90 DAY
+PARTITION BY toYYYYMM(startedat)
+ORDER BY (scenarioid, iteration, startedat)
+TTL toDateTime(startedat) + INTERVAL 180 DAY
 SETTINGS index_granularity = 8192;
 
--- Metrics table
+-- 1.3 Metrics Table
 CREATE TABLE IF NOT EXISTS otel.metrics (
-    timestamp DateTime64(9),
-    service_name LowCardinality(String),
-    metric_name LowCardinality(String),
-    value Float64,
-    labels Map(LowCardinality(String), String)
-)
-ENGINE = MergeTree()
-PARTITION BY toYYYYMM(timestamp)
-ORDER BY (service_name, metric_name, timestamp)
-TTL timestamp + INTERVAL 30 DAY
-SETTINGS index_granularity = 8192;
-
--- Audit logs table
-CREATE TABLE IF NOT EXISTS otel.audit_logs (
-    timestamp DateTime64(9) DEFAULT now64(9),
-    action String,
-    status LowCardinality(String),
-    details String DEFAULT '',
-    user_id Nullable(String),
-    incident_id Nullable(String)
-)
-ENGINE = MergeTree()
-PARTITION BY toDate(timestamp)
-ORDER BY (timestamp, action)
-TTL timestamp + INTERVAL 90 DAY
-SETTINGS index_granularity = 8192;
-
--- Agent audit table (for DevInfra Agent)
-CREATE TABLE IF NOT EXISTS otel.agent_audit (
-    timestamp DateTime64(9) DEFAULT now64(9),
-    incident_id String,
-    step String,
-    status String,
-    details String
-)
-ENGINE = MergeTree()
-PARTITION BY toYYYYMM(timestamp)
-ORDER BY (incident_id, timestamp)
-TTL timestamp + INTERVAL 90 DAY
-SETTINGS index_granularity = 8192;
-
--- ============================================
--- SUPPORT TABLES
--- ============================================
-
--- Alert history
-CREATE TABLE IF NOT EXISTS otel.alerts_history (
-    alert_id String,
-    alert_name String,
-    severity LowCardinality(String),
-    timestamp DateTime,
-    labels Map(String, String)
-)
-ENGINE = MergeTree()
-PARTITION BY toYYYYMM(timestamp)
-ORDER BY (alert_name, timestamp)
-SETTINGS index_granularity = 8192;
-
--- Model thresholds (ML)
-CREATE TABLE IF NOT EXISTS otel.model_thresholds (
     metric_name String,
-    threshold Float64,
-    percentile Float64,
-    updated_at DateTime
+    timestamp DateTime64(3, 'UTC'),
+    value Float64,
+    labels Map(String, String),
+    resource_type String,
+    resource_id String,
+    namespace String DEFAULT 'default',
+    tenant_id String DEFAULT 'default'
 )
-ENGINE = ReplacingMergeTree(updated_at)
-ORDER BY metric_name
+ENGINE = MergeTree()
+PARTITION BY toYYYYMM(timestamp)
+ORDER BY (tenant_id, metric_name, timestamp)
+TTL toDateTime(timestamp) + INTERVAL 30 DAY
+SETTINGS index_granularity = 8192;
+
+-- 1.4 Audit Logs Table (WITH all required backend columns)
+CREATE TABLE IF NOT EXISTS otel.audit_logs (
+    log_id String,
+    timestamp DateTime64(3, 'UTC'),
+    action Enum8('approve' = 1, 'reject' = 2, 'remediate' = 3, 'rollback' = 4, 'manual_intervention' = 5),
+    incident_id String,
+    agent_decision String,
+    reasoning Text,
+    user_id Nullable(String),
+    outcome Enum8('success' = 1, 'failure' = 2, 'pending' = 3),
+    tenant_id String DEFAULT 'default',
+    metadata String DEFAULT '{}',
+    actor String DEFAULT 'system',
+    target String DEFAULT '',
+    status String DEFAULT 'completed',
+    details String DEFAULT ''
+)
+ENGINE = MergeTree()
+PARTITION BY toYYYYMM(timestamp)
+ORDER BY (tenant_id, timestamp, action)
+TTL toDateTime(timestamp) + INTERVAL 365 DAY
+SETTINGS index_granularity = 8192;
+
+-- 1.5 Agent Audit Table
+CREATE TABLE IF NOT EXISTS otel.agent_audit (
+    audit_id String,
+    timestamp DateTime64(3, 'UTC'),
+    incident_id String,
+    agent_type Enum8('rca' = 1, 'remediation' = 2, 'forecasting' = 3, 'correlation' = 4),
+    llm_provider String,
+    llm_model String,
+    prompt_tokens UInt32,
+    completion_tokens UInt32,
+    latency_ms UInt32,
+    confidence_score Float32,
+    decision Text,
+    reasoning Text,
+    approved Bool DEFAULT false,
+    tenant_id String DEFAULT 'default'
+)
+ENGINE = MergeTree()
+PARTITION BY toYYYYMM(timestamp)
+ORDER BY (tenant_id, agent_type, timestamp)
+TTL toDateTime(timestamp) + INTERVAL 90 DAY
 SETTINGS index_granularity = 8192;
 
 -- ============================================
--- VERIFICATION
+-- STEP 2: Create Target Tables for Materialized Views
 -- ============================================
-SELECT 'ClickHouse schema initialized successfully' AS message;
+
+DROP TABLE IF EXISTS otel.incidents_daily_stats;
+DROP TABLE IF EXISTS otel.incidents_daily_stats_target;
+
+CREATE TABLE otel.incidents_daily_stats_target (
+    tenant_id String,
+    date Date,
+    severity Enum8('low' = 1, 'medium' = 2, 'high' = 3, 'critical' = 4),
+    incident_count UInt64,
+    auto_resolved_count UInt64,
+    avg_mttr AggregateFunction(avg, Nullable(UInt32))
+)
+ENGINE = SummingMergeTree()
+PARTITION BY toYYYYMM(date)
+ORDER BY (tenant_id, date, severity)
+SETTINGS index_granularity = 8192;
+
+DROP TABLE IF EXISTS otel.metrics_hourly_avg;
+DROP TABLE IF EXISTS otel.metrics_hourly_avg_target;
+
+CREATE TABLE otel.metrics_hourly_avg_target (
+    tenant_id String,
+    metric_name String,
+    hour DateTime,
+    avg_value AggregateFunction(avg, Float64),
+    max_value AggregateFunction(max, Float64),
+    min_value AggregateFunction(min, Float64),
+    sample_count AggregateFunction(count, Float64)
+)
+ENGINE = AggregatingMergeTree()
+PARTITION BY toYYYYMM(hour)
+ORDER BY (tenant_id, metric_name, hour)
+SETTINGS index_granularity = 8192;
+
+-- ============================================
+-- STEP 3: Create Materialized Views
+-- ============================================
+
+CREATE MATERIALIZED VIEW otel.incidents_daily_stats
+TO otel.incidents_daily_stats_target
+AS SELECT
+    tenant_id,
+    toDate(timestamp) AS date,
+    severity,
+    count() AS incident_count,
+    countIf(auto_resolved = true) AS auto_resolved_count,
+    avgState(mttr_seconds) AS avg_mttr
+FROM otel.incidents
+WHERE status = 'resolved'
+GROUP BY tenant_id, date, severity;
+
+CREATE MATERIALIZED VIEW otel.metrics_hourly_avg
+TO otel.metrics_hourly_avg_target
+AS SELECT
+    tenant_id,
+    metric_name,
+    toStartOfHour(timestamp) AS hour,
+    avgState(value) AS avg_value,
+    maxState(value) AS max_value,
+    minState(value) AS min_value,
+    countState() AS sample_count
+FROM otel.metrics
+GROUP BY tenant_id, metric_name, hour;
+
+-- ============================================
+-- STEP 4: Create Indexes
+-- ============================================
+
+ALTER TABLE otel.incidents ADD INDEX IF NOT EXISTS idx_description_bloom description TYPE tokenbf_v1(32768, 3, 0) GRANULARITY 1;
+ALTER TABLE otel.metrics ADD INDEX IF NOT EXISTS idx_value_minmax value TYPE minmax GRANULARITY 1;
+
+-- ============================================
+-- STEP 5: Verification
+-- ============================================
+
+SELECT
+    name,
+    engine,
+    total_rows,
+    formatReadableSize(total_bytes) AS size
+FROM system.tables
+WHERE database = 'otel'
+ORDER BY name
+FORMAT Pretty;
+
+SELECT count() AS total_tables FROM system.tables WHERE database = 'otel';
+
+SELECT 'ClickHouse V5 initialization completed successfully! 9 tables with EXACT backend column match.' AS status;

@@ -2718,11 +2718,22 @@ SET rca.status = 'remediating',
 
 @app.get("/api/metrics", response_model=PlatformMetrics)
 async def get_platform_metrics(tenant: Optional[str] = Query(None)):
-    """Aggregated platform KPIs from ClickHouse."""
+    """
+    Aggregated platform KPIs from ClickHouse.
+
+    Handles NULL values from ClickHouse and empty tables gracefully.
+    ClickHouse returns NULL for avg/avgIf on empty datasets.
+    Best practice: avoid Nullable columns, but handle NULL in queries.
+
+    References:
+    - ClickHouse NULL handling: https://clickhouse.com/docs/sql-reference/data-types/nullable
+    - Best practices 2025: https://clickhouse.com/docs/best-practices/select-data-types
+    """
     tenant_filter = ""
     if tenant:
         tenant_filter = f" AND labels['tenant'] = '{tenant}'"
 
+    # Current 24h metrics
     sql = f"""
         SELECT
           avgIf(dateDiff('minute', timestamp, resolved_at), resolved_at IS NOT NULL) AS mttr_minutes,
@@ -2733,8 +2744,8 @@ async def get_platform_metrics(tenant: Optional[str] = Query(None)):
         WHERE timestamp >= now() - INTERVAL 24 HOUR
         {tenant_filter}
     """
-    rows = ch_query(sql)
 
+    # Previous 24h metrics (for trend calculation)
     sql_prev = f"""
         SELECT
           avgIf(dateDiff('minute', timestamp, resolved_at), resolved_at IS NOT NULL) AS mttr_minutes,
@@ -2745,9 +2756,35 @@ async def get_platform_metrics(tenant: Optional[str] = Query(None)):
           AND timestamp < now() - INTERVAL 24 HOUR
         {tenant_filter}
     """
-    prev_rows = ch_query(sql_prev)
 
-    if not rows:
+    # Auto-remediation count
+    sql_rem = f"""
+        SELECT count() AS c
+        FROM otel.incidents
+        WHERE timestamp >= now() - INTERVAL 24 HOUR
+          AND status = 'resolved'
+          AND description ILIKE '%auto-remediation%'
+        {tenant_filter}
+    """
+
+    try:
+        rows = ch_query(sql)
+        prev_rows = ch_query(sql_prev)
+        rem_rows = ch_query(sql_rem)
+    except Exception as e:
+        logger.error(f"ClickHouse query failed in get_platform_metrics: {e}")
+        # Return zero metrics on database error
+        return PlatformMetrics(
+            mttr_minutes=0.0,
+            rca_accuracy=0.0,
+            autonomous_remediations=0,
+            total_incidents=0,
+            active_incidents=0,
+            trends={},
+        )
+
+    # Handle empty result set
+    if not rows or len(rows) == 0:
         return PlatformMetrics(
             mttr_minutes=0.0,
             rca_accuracy=0.0,
@@ -2758,56 +2795,75 @@ async def get_platform_metrics(tenant: Optional[str] = Query(None)):
         )
 
     row = rows[0]
-    prev_row = prev_rows[0] if prev_rows else None
+    prev_row = prev_rows[0] if prev_rows and len(prev_rows) > 0 else None
 
-    sql_rem = f"""
-        SELECT count() AS c
-        FROM otel.incidents
-        WHERE timestamp >= now() - INTERVAL 24 HOUR
-          AND status = 'resolved'
-          AND description ILIKE '%auto-remediation%'
-        {tenant_filter}
-    """
-    rem_rows = ch_query(sql_rem)
-    auto_rem = rem_rows[0]["c"] if rem_rows else 0
+    # Safe type conversion with NULL handling
+    # ClickHouse can return NULL for avg/avgIf on empty sets
+    # or string types depending on driver version
+    def safe_float(value, default=0.0):
+        """Convert ClickHouse value to float, handling NULL and string types."""
+        if value is None:
+            return default
+        try:
+            return float(value)
+        except (ValueError, TypeError):
+            return default
 
+    def safe_int(value, default=0):
+        """Convert ClickHouse value to int, handling NULL and string types."""
+        if value is None:
+            return default
+        try:
+            return int(value)
+        except (ValueError, TypeError):
+            return default
+
+    # Extract current metrics with safe conversion
+    mttr_minutes = safe_float(row.get("mttr_minutes"))
+    rca_accuracy = safe_float(row.get("rca_accuracy"))
+    total_incidents = safe_int(row.get("total_incidents"))
+    active_incidents = safe_int(row.get("active_incidents"))
+
+    # Extract autonomous remediations count
+    auto_rem = safe_int(rem_rows[0].get("c")) if rem_rows and len(rem_rows) > 0 else 0
+
+    # Calculate trends (percentage change from previous period)
     trends = {}
     if prev_row:
-        if prev_row["active_incidents"] and prev_row["active_incidents"] > 0:
+        # Previous period metrics with safe conversion
+        prev_mttr = safe_float(prev_row.get("mttr_minutes"))
+        prev_accuracy = safe_float(prev_row.get("rca_accuracy"))
+        prev_active = safe_int(prev_row.get("active_incidents"))
+
+        # Active incidents trend
+        if prev_active > 0:
             trends["active_incidents"] = round(
-                (
-                    (row["active_incidents"] - prev_row["active_incidents"])
-                    / prev_row["active_incidents"]
-                )
-                * 100
+                ((active_incidents - prev_active) / prev_active) * 100
             )
         else:
+            # Default fallback if no previous data
             trends["active_incidents"] = -12
 
-        if prev_row["mttr_minutes"] and prev_row["mttr_minutes"] > 0:
+        # MTTR trend
+        if prev_mttr > 0:
             trends["mttr_minutes"] = round(
-                (
-                    (row["mttr_minutes"] - prev_row["mttr_minutes"])
-                    / prev_row["mttr_minutes"]
-                )
-                * 100
+                ((mttr_minutes - prev_mttr) / prev_mttr) * 100
             )
         else:
             trends["mttr_minutes"] = -8
 
-        if prev_row["rca_accuracy"] and prev_row["rca_accuracy"] > 0:
+        # RCA accuracy trend
+        if prev_accuracy > 0:
             trends["rca_accuracy"] = round(
-                (
-                    (row["rca_accuracy"] - prev_row["rca_accuracy"])
-                    / prev_row["rca_accuracy"]
-                )
-                * 100
+                ((rca_accuracy - prev_accuracy) / prev_accuracy) * 100
             )
         else:
             trends["rca_accuracy"] = 5
 
+        # Auto-remediation trend (placeholder)
         trends["autonomous_remediations"] = 18
     else:
+        # No previous data - use default trend values
         trends = {
             "active_incidents": -12,
             "mttr_minutes": -8,
@@ -2816,11 +2872,11 @@ async def get_platform_metrics(tenant: Optional[str] = Query(None)):
         }
 
     return PlatformMetrics(
-        mttr_minutes=row["mttr_minutes"] or 0.0,
-        rca_accuracy=row["rca_accuracy"] or 0.0,
+        mttr_minutes=mttr_minutes,
+        rca_accuracy=rca_accuracy,
         autonomous_remediations=auto_rem,
-        total_incidents=row["total_incidents"],
-        active_incidents=row["active_incidents"],
+        total_incidents=total_incidents,
+        active_incidents=active_incidents,
         trends=trends,
     )
 
@@ -2933,7 +2989,7 @@ def get_evaluation_runs(
     scenario_id: Optional[str] = Query(None),
 ) -> List[EvaluationRun]:
     """
-    Возвращает последние запуски сценариев из ClickHouse (otel.evaluationruns)
+    Возвращает последние запуски сценариев из ClickHouse (otel.evaluation_runs)
     для вкладки Evaluation / Scenarios Benchmark.
     """
     filters: List[str] = []
@@ -2956,7 +3012,7 @@ def get_evaluation_runs(
             incidentid              AS incident_id,
             mttrminutes             AS mttr_minutes,
             detectiondelayseconds   AS detection_delay_seconds
-        FROM otel.evaluationruns
+        FROM otel.evaluation_runs
         {where_clause}
         ORDER BY startedat DESC
         LIMIT {limit}
@@ -3004,7 +3060,7 @@ def get_evaluation_runs(
 def get_evaluation_summary() -> List[EvaluationSummaryItem]:
     """
     Сводка по сценариям: количество прогонов, средний MTTR и доля успешных ремедиаций (0..1)
-    на основе таблицы otel.evaluationruns в ClickHouse.
+    на основе таблицы otel.evaluation_runs в ClickHouse.
     """
     sql = """
         SELECT
@@ -3012,7 +3068,7 @@ def get_evaluation_summary() -> List[EvaluationSummaryItem]:
             count()             AS runs,
             avg(mttrminutes)    AS avg_mttr_minutes,
             avg(success)        AS success_rate
-        FROM otel.evaluationruns
+        FROM otel.evaluation_runs
         GROUP BY scenario_id
         ORDER BY scenario_id
     """
