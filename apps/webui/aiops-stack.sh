@@ -192,7 +192,16 @@ start_webui() {
     log "⏳ Ожидание (20 сек)..."
     sleep 20
 
-    for container in aiops-backend-dev aiops-frontend-dev; do
+    # ✅ ИСПРАВЛЕНО: динамические имена контейнеров
+    local CONTAINER_SUFFIX
+    if [ "$ENV_MODE" = "prod" ]; then
+        CONTAINER_SUFFIX="prod"
+    else
+        CONTAINER_SUFFIX="dev"
+    fi
+
+    for service in backend frontend; do
+        container="aiops-${service}-${CONTAINER_SUFFIX}"
         if podman ps --filter "name=$container" --filter "status=running" --format '{{.Names}}' | grep -q "$container"; then
             print_success "$container запущен"
         else
