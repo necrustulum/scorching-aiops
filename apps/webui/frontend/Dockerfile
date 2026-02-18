@@ -36,7 +36,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml* .npmrc* ./
 # ✅ КРИТИЧНО: Используем --no-frozen-lockfile в dev [web:653]
 # Для production: используем обновленный lockfile
 RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
-    pnpm install --frozen-lockfile --prefer-offline
+    pnpm install --no-frozen-lockfile --prefer-offline
 
 # ==================================================
 # Builder [web:637]
@@ -49,7 +49,7 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 
 # Copy source
-COPY . .
+COPY .eslintrc.json .npmrc .prettierrc.json next-env.d.ts next.config.mjs package.json pnpm-lock.yaml pnpm-workspace.yaml* postcss.config.mjs tailwind.config.js tsconfig.json . .
 
 # Build with standalone output
 ENV NEXT_TELEMETRY_DISABLED=1
@@ -69,6 +69,8 @@ ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV HOSTNAME="0.0.0.0"
 ENV PORT=3000
+# Use 3000 for server, but expose 3003 for frontend
+EXPOSE 3003
 
 # Create user [web:655]
 RUN addgroup --system --gid 1001 nodejs && \
@@ -78,6 +80,8 @@ RUN addgroup --system --gid 1001 nodejs && \
 COPY --from=builder --chown=nextjs:nodejs /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+COPY --from=builder --chown=nextjs:nodejs /app/postcss.config.mjs ./
+COPY --from=builder --chown=nextjs:nodejs /app/tailwind.config.js ./
 
 # Copy entrypoint if exists
 COPY --chown=nextjs:nodejs docker-entrypoint.sh* ./
@@ -85,7 +89,7 @@ RUN test -f docker-entrypoint.sh && chmod +x docker-entrypoint.sh || true
 
 USER nextjs
 
-EXPOSE 3000
+EXPOSE 3003
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=3s --start-period=40s --retries=3 \

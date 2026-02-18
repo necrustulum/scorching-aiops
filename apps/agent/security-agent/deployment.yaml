@@ -1,0 +1,92 @@
+# =============================================================================
+# ПУТЬ: apps/agent/security-agent/deployment.yaml
+# =============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: security-agent
+  namespace: platform-ml
+  labels:
+    app: security-agent
+    component: security
+    tier: agent
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: security-agent
+  template:
+    metadata:
+      labels:
+        app: security-agent
+        component: security
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+      - name: security
+        image: ghcr.io/necrustulum/security-agent:latest
+        imagePullPolicy: Always
+        ports:
+        - containerPort: 8080
+          name: http
+          protocol: TCP
+        env:
+        - name: TETRAGON_URL
+          value: "http://tetragon.kube-system:2112"
+        - name: REMEDIATION_CONTROLLER_URL
+          value: "http://remediation-controller.platform-remediation-controller:8080"
+        - name: GOVERNANCE_AGENT_URL
+          value: "http://governance-agent.platform-ml:8080"
+        - name: LOG_LEVEL
+          value: "INFO"
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "100m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 20
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 10
+          periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: false
+          runAsNonRoot: true
+          runAsUser: 1000
+          capabilities:
+            drop:
+            - ALL
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: security-agent
+  namespace: platform-ml
+  labels:
+    app: security-agent
+spec:
+  type: ClusterIP
+  selector:
+    app: security-agent
+  ports:
+  - port: 8080
+    targetPort: 8080
+    protocol: TCP
+    name: http

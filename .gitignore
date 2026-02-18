@@ -62,9 +62,12 @@ kind-config.yaml
 **/dist/
 
 # Dumps & exports
-*.txt
-export-*.sh
 aiops-project-dump-*.txt
+aiops-export-*.txt
+aiops-doctor-report-*.txt
+export-*.sh
+export-aiops-project.py
+!requirements.txt
 
 # Dependencies
 **/node_modules/

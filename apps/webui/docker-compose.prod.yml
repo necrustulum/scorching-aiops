@@ -18,14 +18,16 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
-      target: production
+      target: runner
     container_name: aiops-frontend-prod
     restart: on-failure # ✅ Автоматически перезапустится если упадет
     ports:
-      - "3003:3003"
+      - "3003:3000"
     environment:
       - NODE_ENV=production
       - NEXT_PUBLIC_BACKEND_URL=http://localhost:8000
+      - BACKEND_URL=http://aiops-backend-prod:8000
+      - BACKENDBASEURL=http://aiops-backend-prod:8000
       - NEXT_TELEMETRY_DISABLED=1
     networks:
       - aiops-network

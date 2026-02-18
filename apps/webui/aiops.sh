@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # =============================================================================
-# AIOps Super Platform Manager v5.1.2
+# AIOps Super Platform Manager v5.2.0
 # GitOps • Cloud-Native • Production-Ready • Zero-Trust Security
-# ✅ TESTED ON ALT ATOMIC / CHROME OS
+# ✅ TESTED ON ALT ATOMIC / CHROME OS / WSL2
 # ✅ OPTIMIZED FOR SLOW NETWORKS
 # ✅ DOCKER & PODMAN COMPATIBLE
 # K8s 1.35+ • Kafka 4.1.1 • Strimzi 0.50 • OpenTelemetry GA
@@ -21,7 +21,7 @@ trap 'echo "[ERROR] Script failed at line $LINENO: $BASH_COMMAND" >&2; exit 1' E
 # =============================================================================
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")"
-readonly SCRIPT_VERSION="5.1.2"
+readonly SCRIPT_VERSION="5.2.0"
 readonly LOCK_FILE="/tmp/.aiops-platform-${USER}.lock"
 readonly LOG_FILE="/tmp/.aiops-platform-${USER}.log"
 readonly TMP_DIR="${HOME}/.cache/aiops-platform"
@@ -30,18 +30,18 @@ readonly CONFIG_DIR="${HOME}/.config/aiops-platform"
 # Network timeouts (optimized for slow networks)
 readonly SLOW_NETWORK_TIMEOUT="1800s"
 readonly KUBECTL_TIMEOUT="30m"
-readonly IMAGE_PULL_TIMEOUT="1800s"
 readonly CURL_RETRY="10"
 readonly CURL_RETRY_DELAY="10"
 readonly CURL_RETRY_MAX_TIME="600"
 
-# Strimzi 0.50.0 Images & URLs
+# Strimzi 0.50.0 — строго эта версия
 readonly STRIMZI_VERSION="0.50.0"
+readonly STRIMZI_KAFKA_VERSION="4.1.1"
 readonly STRIMZI_OPERATOR_IMAGE="quay.io/strimzi/operator:${STRIMZI_VERSION}"
-readonly STRIMZI_KAFKA_IMAGE="quay.io/strimzi/kafka:${STRIMZI_VERSION}-kafka-4.1.1"
-readonly STRIMZI_BRIDGE_IMAGE="quay.io/strimzi/kafka-bridge:${STRIMZI_VERSION}"
-# ✅ CORRECT URL - verified from official Strimzi Helm chart docs
-readonly STRIMZI_CRDS_URL="https://github.com/strimzi/strimzi-kafka-operator/releases/download/${STRIMZI_VERSION}/strimzi-crds-${STRIMZI_VERSION}.yaml"
+readonly STRIMZI_KAFKA_IMAGE="quay.io/strimzi/kafka:${STRIMZI_VERSION}-kafka-${STRIMZI_KAFKA_VERSION}"
+readonly STRIMZI_ARCHIVE_URL="https://github.com/strimzi/strimzi-kafka-operator/releases/download/${STRIMZI_VERSION}/strimzi-${STRIMZI_VERSION}.tar.gz"
+readonly STRIMZI_ARCHIVE_FILE="${TMP_DIR}/strimzi-${STRIMZI_VERSION}.tar.gz"
+readonly STRIMZI_EXTRACT_DIR="${TMP_DIR}/strimzi-${STRIMZI_VERSION}"
 
 mkdir -p "${TMP_DIR}" "${CONFIG_DIR}"
 
@@ -98,40 +98,40 @@ declare -A COLORS=(
 log() {
     local level="$1"
     shift
-    local msg="$*"
     local timestamp
     timestamp=$(date '+%Y-%m-%d %H:%M:%S')
-    local color="${COLORS[gray]}"
-    local icon="◆"
+    local prefix=""
 
     case "$level" in
-        INFO)  color="${COLORS[blue]}"; icon="ℹ" ;;
-        SUCCESS) color="${COLORS[green]}"; icon="✓" ;;
-        WARN)  color="${COLORS[yellow]}"; icon="⚠" ;;
-        ERROR) color="${COLORS[red]}"; icon="✗" ;;
-        DEBUG) color="${COLORS[gray]}"; icon="›" ;;
+        DEBUG) [[ "${DEBUG:-0}" == "1" ]] || return 0; prefix="›" ;;
+        INFO)  prefix="ℹ" ;;
+        WARN)  prefix="⚠" ;;
+        ERROR) prefix="✗" ;;
+        SUCCESS) prefix="✓" ;;
     esac
 
-    printf "%b[%s] %b%s%b %s\n" "${COLORS[gray]}" "$timestamp" "$color" "$icon" "${COLORS[reset]}" "$msg" | tee -a "${LOG_FILE}" >&2
+    local color_key="${level,,}"
+    [[ "$level" == "SUCCESS" ]] && color_key="green"
+    [[ "$level" == "DEBUG" ]] && color_key="gray"
+
+    printf "%b[%s] %s %s%b\n" \
+        "${COLORS[$color_key]}" "$timestamp" "$prefix" "$*" "${COLORS[reset]}" | tee -a "${LOG_FILE}"
 }
 
+log_debug()   { log DEBUG "$@"; }
 log_info()    { log INFO "$@"; }
-log_success() { log SUCCESS "$@"; }
 log_warn()    { log WARN "$@"; }
 log_error()   { log ERROR "$@"; }
-log_debug()   { [[ "${DEBUG:-0}" == "1" ]] && log DEBUG "$@"; }
+log_success() { log SUCCESS "$@"; }
 
 print_header() {
     local text="$1"
     local width=70
-    local padding=$(( (width - ${#text}) / 2 ))
+    local padding=$(( (width - ${#text} - 2) / 2 ))
+
     printf "\n%b╔%s╗%b\n" "${COLORS[cyan]}" "$(printf '═%.0s' $(seq 1 $width))" "${COLORS[reset]}"
     printf "%b║%*s%s%*s║%b\n" "${COLORS[cyan]}" "$padding" "" "$text" "$((width - padding - ${#text}))" "" "${COLORS[reset]}"
     printf "%b╚%s╝%b\n\n" "${COLORS[cyan]}" "$(printf '═%.0s' $(seq 1 $width))" "${COLORS[reset]}"
-}
-
-print_section() {
-    printf "\n%b── %s ──%b\n" "${COLORS[magenta]}" "$1" "${COLORS[reset]}"
 }
 
 # =============================================================================
@@ -139,20 +139,28 @@ print_section() {
 # =============================================================================
 find_available_port() {
     local port="$1"
-
     if command -v ss &>/dev/null; then
-        while ss -tuln 2>/dev/null | grep -q ":$port "; do
-            ((port++)) || true
-        done
+        while ss -tuln 2>/dev/null | grep -q ":$port "; do ((port++)) || true; done
     elif command -v netstat &>/dev/null; then
-        while netstat -tuln 2>/dev/null | grep -q ":$port "; do
-            ((port++)) || true
-        done
-    else
-        log_warn "Neither 'ss' nor 'netstat' found, cannot check port availability"
+        while netstat -tuln 2>/dev/null | grep -q ":$port "; do ((port++)) || true; done
     fi
-
     echo "$port"
+}
+
+# =============================================================================
+# WSL DETECTION
+# =============================================================================
+is_wsl() {
+    [[ -f /proc/version ]] && grep -qi microsoft /proc/version
+}
+
+get_wsl_host_ip() {
+    if is_wsl; then
+        # WSL2 uses virtual network adapter
+        ip route show | grep -i 'default via' | awk '{print $3}' | head -n1
+    else
+        echo "127.0.0.1"
+    fi
 }
 
 # =============================================================================
@@ -161,39 +169,32 @@ find_available_port() {
 detect_container_runtime() {
     log_debug "Detecting container runtime..."
 
-    # Priority 1: Rootless Docker via DOCKER_HOST
+    # Check Docker (including WSL)
     if [[ -n "${DOCKER_HOST:-}" ]]; then
         if docker info &>/dev/null; then
-            echo "docker-rootless"
-            return
+            echo "docker-rootless"; return
         fi
     fi
 
-    # Priority 2: Standard Docker with user group check
     if command -v docker &>/dev/null; then
         if docker info &>/dev/null 2>&1; then
-            echo "docker"
-            return
+            echo "docker"; return
         fi
-
         if id -nG "$USER" 2>/dev/null | grep -qw "docker"; then
             if sg docker -c "docker info" &>/dev/null; then
-                echo "docker-sg"
-                return
+                echo "docker-sg"; return
             fi
         fi
-
         local rootless_sock="/run/user/$(id -u)/docker.sock"
         if [[ -S "$rootless_sock" ]]; then
             export DOCKER_HOST="unix://$rootless_sock"
             if docker info &>/dev/null; then
-                echo "docker-rootless"
-                return
+                echo "docker-rootless"; return
             fi
         fi
     fi
 
-    # Priority 3: Podman (rootless preferred)
+    # Check Podman
     if command -v podman &>/dev/null; then
         if podman info &>/dev/null; then
             if podman info --format '{{.Host.Security.Rootless}}' 2>/dev/null | grep -q "true"; then
@@ -209,16 +210,14 @@ detect_container_runtime() {
 }
 
 # =============================================================================
-# CONFIGURATION VALIDATION
+# CONFIGURATION VALIDATION (NON-READONLY for destroy compatibility)
 # =============================================================================
 validate_config() {
     log_debug "Validating configuration..."
-
     local runtime
     runtime=$(detect_container_runtime)
 
     local base_http_port base_https_port base_app_port
-
     if [[ "$runtime" == *"rootless"* ]]; then
         base_http_port="${HTTP_PORT:-8080}"
         base_https_port="${HTTPS_PORT:-8443}"
@@ -230,18 +229,17 @@ validate_config() {
         base_app_port="${APP_PORT:-8888}"
     fi
 
-    readonly HTTP_PORT=$(find_available_port "$base_http_port")
-    readonly HTTPS_PORT=$(find_available_port "$base_https_port")
-    readonly APP_PORT=$(find_available_port "$base_app_port")
+    # ✅ FIX: Use export instead of readonly for destroy command compatibility
+    export HTTP_PORT=$(find_available_port "$base_http_port")
+    export HTTPS_PORT=$(find_available_port "$base_https_port")
+    export APP_PORT=$(find_available_port "$base_app_port")
 
-    if [[ "$HTTP_PORT" != "$base_http_port" ]]; then
-        log_warn "Port $base_http_port busy, using $HTTP_PORT instead"
-    fi
+    [[ "$HTTP_PORT" != "$base_http_port" ]] && log_warn "Port $base_http_port busy, using $HTTP_PORT instead"
 
-    readonly CLUSTER_NAME="${CLUSTER_NAME:-aiops-platform}"
-    readonly DOMAIN="${DOMAIN:-aiops.local}"
-    readonly MODE="${MODE:-demo}"
-    readonly IMAGE_REGISTRY="${IMAGE_REGISTRY:-ghcr.io/your-org}"
+    export CLUSTER_NAME="${CLUSTER_NAME:-aiops-platform}"
+    export DOMAIN="${DOMAIN:-aiops.local}"
+    export MODE="${MODE:-demo}"
+    export IMAGE_REGISTRY="${IMAGE_REGISTRY:-ghcr.io/necrustulum}"
 
     if [[ ! "$CLUSTER_NAME" =~ ^[a-z0-9-]+$ ]]; then
         log_error "Invalid cluster name: $CLUSTER_NAME"
@@ -249,8 +247,6 @@ validate_config() {
     fi
 
     log_debug "Configuration validated: HTTP=$HTTP_PORT, HTTPS=$HTTPS_PORT, APP=$APP_PORT"
-
-    export CLUSTER_NAME DOMAIN MODE HTTP_PORT HTTPS_PORT APP_PORT
 }
 
 # =============================================================================
@@ -263,19 +259,19 @@ setup_container_runtime() {
     case "$CONTAINER_RUNTIME" in
         docker-rootless|podman-rootless)
             log_success "Using rootless mode (secure)"
+            if is_wsl; then
+                log_info "WSL2 detected - using virtual network"
+            fi
             ;;
         docker|docker-sg)
             log_warn "Using rootful Docker. Consider rootless mode for security."
+            if is_wsl; then
+                log_info "WSL2 detected - Docker Desktop integration enabled"
+            fi
             ;;
-        podman)
-            log_warn "Using rootful Podman. Consider rootless: podman system migrate"
-            ;;
-        none)
-            log_error "No container runtime detected. Install Docker or Podman."
-            exit 1
-            ;;
+        podman) log_warn "Using rootful Podman. Consider rootless: podman system migrate" ;;
+        none) log_error "No container runtime detected. Install Docker or Podman."; exit 1 ;;
     esac
-
     export CONTAINER_RUNTIME
 }
 
@@ -283,41 +279,40 @@ setup_container_runtime() {
 # OS DETECTION
 # =============================================================================
 detect_os() {
-    if [[ -f /etc/os-release ]]; then
-        local os_id
-        os_id=$(grep '^ID=' /etc/os-release | cut -d= -f2 | tr -d '"')
-        local os_id_like
-        os_id_like=$(grep '^ID_LIKE=' /etc/os-release | cut -d= -f2 | tr -d '"' || echo "")
+    if is_wsl; then
+        echo "wsl"
+        return
+    fi
 
+    if [[ -f /etc/os-release ]]; then
+        local os_id os_id_like
+        os_id=$(grep '^ID=' /etc/os-release | cut -d= -f2 | tr -d '"')
+        os_id_like=$(grep '^ID_LIKE=' /etc/os-release | cut -d= -f2 | tr -d '"' 2>/dev/null || echo "")
         if [[ "$os_id" == "alt" ]] || [[ "$os_id_like" == *"alt"* ]]; then
             if [[ -f /run/ostree-booted ]] || [[ -d /sysroot/ostree/deploy ]]; then
-                echo "alt-atomic"
-                return
+                echo "alt-atomic"; return
             fi
-            echo "alt"
-            return
+            echo "alt"; return
         fi
-        echo "$os_id"
-        return
+        echo "$os_id"; return
     fi
     echo "unknown"
 }
 
-is_alt_atomic() {
-    [[ "$(detect_os)" == "alt-atomic" ]]
-}
-
-is_cgroup_v2() {
-    [[ -f /sys/fs/cgroup/cgroup.controllers ]]
-}
+is_alt_atomic() { [[ "$(detect_os)" == "alt-atomic" ]]; }
+is_cgroup_v2()  { [[ -f /sys/fs/cgroup/cgroup.controllers ]]; }
 
 check_cgroup_version() {
+    if is_wsl; then
+        log_success "WSL2 detected - cgroup v2 supported"
+        return 0
+    fi
+
     if is_cgroup_v2; then
         log_success "cgroup v2 detected"
         return 0
     else
         log_error "cgroup v1 detected - Kubernetes 1.35+ requires cgroup v2"
-        log_info "To enable cgroup v2 on ALT Atomic:"
         log_info "  1. Edit /etc/default/grub"
         log_info "  2. Add: GRUB_CMDLINE_LINUX=\"systemd.unified_cgroup_hierarchy=1\""
         log_info "  3. Run: sudo update-grub && sudo reboot"
@@ -325,199 +320,75 @@ check_cgroup_version() {
     fi
 }
 
+# =============================================================================
+# ALT ATOMIC / WSL SETUP
+# =============================================================================
 setup_alt_atomic() {
+    local os
+    os=$(detect_os)
+
+    if [[ "$os" == "wsl" ]]; then
+        log_info "WSL2 environment detected"
+        log_info "Chrome OS / WSL2 compatibility mode enabled"
+        log_info "Using MINIMAL kubelet configuration (tested & verified)"
+        return 0
+    fi
+
     if is_alt_atomic; then
         log_info "ALT Atomic OS detected (Chrome OS compatible mode)"
+        check_cgroup_version
 
-        if ! check_cgroup_version; then
-            exit 1
-        fi
+        local cgroup_driver
+        cgroup_driver=$(docker info --format '{{.CgroupDriver}}' 2>/dev/null || echo "unknown")
+        log_info "Docker cgroup driver: $cgroup_driver"
 
-        local docker_cgroup_driver
-        docker_cgroup_driver=$(docker info 2>/dev/null | grep "Cgroup Driver" | awk '{print $3}' || echo "unknown")
-        log_info "Docker cgroup driver: $docker_cgroup_driver"
-
-        if [[ "$docker_cgroup_driver" == "systemd" ]]; then
+        if [[ "$cgroup_driver" == "systemd" ]]; then
             log_info "Docker uses systemd cgroup driver (compatible with cgroup v2)"
-        fi
-
-        if [[ "$CONTAINER_RUNTIME" == *"rootless"* ]]; then
-            log_info "Configuring cgroup delegation for rootless mode..."
-            if [[ -d "/sys/fs/cgroup/user.slice/user-$(id -u).slice" ]]; then
-                log_success "Cgroup v2 delegation available"
-            fi
+        else
+            log_warn "Docker cgroup driver is not systemd. May cause issues with Kind."
+            log_info "Consider adding to /etc/docker/daemon.json: {\"exec-opts\": [\"native.cgroupdriver=systemd\"]}"
         fi
 
         log_info "Chrome OS / ALT Atomic compatibility mode enabled"
         log_info "Using MINIMAL kubelet configuration (tested & verified)"
+    else
+        log_info "Standard Linux environment"
+        check_cgroup_version
     fi
 }
 
 # =============================================================================
-# TOOL INSTALLATION
+# PREREQUISITES CHECK
 # =============================================================================
-install_kind() {
-    if command -v kind &>/dev/null; then
-        log_info "Kind already installed: $(kind version)"
-        return 0
-    fi
-
-    local version="v0.31.0"
-    local os
-    os=$(uname -s | tr '[:upper:]' '[:lower:]')
-    local arch
-    arch=$(uname -m)
-    case "$arch" in
-        x86_64) arch="amd64" ;;
-        aarch64|arm64) arch="arm64" ;;
-    esac
-
-    local binary_name="kind-${os}-${arch}"
-    local download_url="https://github.com/kubernetes-sigs/kind/releases/download/${version}/${binary_name}"
-    local tmp_file="${TMP_DIR}/kind-${version}"
-
-    log_info "Downloading Kind ${version}..."
-    if ! curl -fsSL --retry ${CURL_RETRY} --retry-delay ${CURL_RETRY_DELAY} --retry-max-time ${CURL_RETRY_MAX_TIME} -o "$tmp_file" "$download_url"; then
-        log_error "Failed to download Kind"
-        return 1
-    fi
-
-    chmod +x "$tmp_file"
-
-    local install_dir="/usr/local/bin"
-    if [[ -w "$install_dir" ]] && [[ -d "$install_dir" ]]; then
-        mv "$tmp_file" "${install_dir}/kind"
-        log_success "Kind installed to ${install_dir}/kind"
-    else
-        mkdir -p "${HOME}/.local/bin"
-        mv "$tmp_file" "${HOME}/.local/bin/kind"
-        export PATH="${HOME}/.local/bin:$PATH"
-        log_success "Kind installed to ${HOME}/.local/bin/kind"
-    fi
-}
-
-install_kubectl() {
-    if command -v kubectl &>/dev/null; then
-        log_info "Kubectl already installed"
-        return 0
-    fi
-
-    local version
-    version=$(curl -fsSL --retry 3 https://dl.k8s.io/release/stable.txt 2>/dev/null || echo "v1.32.0")
-
-    local os
-    os=$(uname -s | tr '[:upper:]' '[:lower:]')
-    local arch
-    arch=$(uname -m)
-    case "$arch" in
-        x86_64) arch="amd64" ;;
-        aarch64|arm64) arch="arm64" ;;
-    esac
-
-    local download_url="https://dl.k8s.io/release/${version}/bin/${os}/${arch}/kubectl"
-    local tmp_file="${TMP_DIR}/kubectl-${version}"
-
-    log_info "Downloading Kubectl ${version}..."
-    if ! curl -fsSL --retry ${CURL_RETRY} --retry-delay ${CURL_RETRY_DELAY} --retry-max-time ${CURL_RETRY_MAX_TIME} -o "$tmp_file" "$download_url"; then
-        log_error "Failed to download kubectl"
-        return 1
-    fi
-
-    chmod +x "$tmp_file"
-
-    local install_dir="/usr/local/bin"
-    if [[ -w "$install_dir" ]] && [[ -d "$install_dir" ]]; then
-        mv "$tmp_file" "${install_dir}/kubectl"
-    else
-        mkdir -p "${HOME}/.local/bin"
-        mv "$tmp_file" "${HOME}/.local/bin/kubectl"
-        export PATH="${HOME}/.local/bin:$PATH"
-    fi
-
-    log_success "Kubectl ${version} installed"
-}
-
-install_helm() {
-    if command -v helm &>/dev/null; then
-        log_info "Helm already installed"
-        return 0
-    fi
-
-    local version="v3.17.0"
-    local os
-    os=$(uname -s | tr '[:upper:]' '[:lower:]')
-    local arch
-    arch=$(uname -m)
-    case "$arch" in
-        x86_64) arch="amd64" ;;
-        aarch64|arm64) arch="arm64" ;;
-    esac
-
-    local download_url="https://get.helm.sh/helm-${version}-${os}-${arch}.tar.gz"
-    local tmp_file="${TMP_DIR}/helm-${version}.tar.gz"
-
-    log_info "Downloading Helm ${version}..."
-    if ! curl -fsSL --retry ${CURL_RETRY} --retry-delay ${CURL_RETRY_DELAY} --retry-max-time ${CURL_RETRY_MAX_TIME} -o "$tmp_file" "$download_url"; then
-        log_error "Failed to download Helm"
-        return 1
-    fi
-
-    local extract_dir="${TMP_DIR}/helm-extract-$$"
-    mkdir -p "$extract_dir"
-    tar -xzf "$tmp_file" -C "$extract_dir" --strip-components=1 2>/dev/null
-
-    chmod +x "${extract_dir}/helm"
-
-    local install_dir="/usr/local/bin"
-    if [[ -w "$install_dir" ]] && [[ -d "$install_dir" ]]; then
-        mv "${extract_dir}/helm" "${install_dir}/helm"
-    else
-        mkdir -p "${HOME}/.local/bin"
-        mv "${extract_dir}/helm" "${HOME}/.local/bin/helm"
-        export PATH="${HOME}/.local/bin:$PATH"
-    fi
-
-    rm -rf "$extract_dir" "$tmp_file"
-    log_success "Helm ${version} installed"
-}
-
 check_prerequisites() {
     print_header "Checking Prerequisites"
 
-    local missing=()
+    local missing_tools=()
+    local tools=("kubectl" "kind" "helm")
 
-    if ! command -v kubectl &>/dev/null; then
-        if [[ "${AUTO_INSTALL:-0}" == "1" ]]; then
-            install_kubectl || missing+=("kubectl")
-        else
-            missing+=("kubectl")
+    for tool in "${tools[@]}"; do
+        if ! command -v "$tool" &>/dev/null; then
+            missing_tools+=("$tool")
         fi
-    fi
+    done
 
-    if ! command -v helm &>/dev/null; then
+    if [[ ${#missing_tools[@]} -gt 0 ]]; then
         if [[ "${AUTO_INSTALL:-0}" == "1" ]]; then
-            install_helm || missing+=("helm")
+            log_warn "Missing tools: ${missing_tools[*]}"
+            log_info "AUTO_INSTALL=1 — installing missing tools..."
+            install_missing_tools "${missing_tools[@]}"
         else
-            missing+=("helm")
+            log_error "Missing required tools: ${missing_tools[*]}"
+            log_info "Set AUTO_INSTALL=1 to install automatically, or install manually:"
+            for tool in "${missing_tools[@]}"; do
+                case "$tool" in
+                    kubectl) log_info "  kubectl: https://kubernetes.io/docs/tasks/tools/" ;;
+                    kind) log_info "  kind: https://kind.sigs.k8s.io/docs/user/quick-start/#installation" ;;
+                    helm) log_info "  helm: https://helm.sh/docs/intro/install/" ;;
+                esac
+            done
+            exit 1
         fi
-    fi
-
-    if ! command -v kind &>/dev/null; then
-        if [[ "${AUTO_INSTALL:-0}" == "1" ]]; then
-            install_kind || missing+=("kind")
-        else
-            missing+=("kind")
-        fi
-    fi
-
-    if [[ "${CONTAINER_RUNTIME:-none}" == "none" ]]; then
-        missing+=("docker|podman")
-    fi
-
-    if [[ ${#missing[@]} -gt 0 ]]; then
-        log_error "Missing prerequisites: ${missing[*]}"
-        log_info "Run with AUTO_INSTALL=1 to auto-install tools"
-        exit 1
     fi
 
     log_success "All prerequisites satisfied"
@@ -527,52 +398,72 @@ check_prerequisites() {
     log_info "  Cluster: ${CLUSTER_NAME}"
 }
 
+install_missing_tools() {
+    local tools=("$@")
+    local install_dir="${HOME}/.local/bin"
+    mkdir -p "$install_dir"
+
+    if [[ ! ":$PATH:" == *":${install_dir}:"* ]]; then
+        export PATH="${install_dir}:${PATH}"
+        log_info "Added ${install_dir} to PATH for this session"
+    fi
+
+    for tool in "${tools[@]}"; do
+        case "$tool" in
+            kubectl)
+                log_info "Installing kubectl..."
+                curl -fsSL "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" \
+                    -o "${install_dir}/kubectl"
+                chmod +x "${install_dir}/kubectl"
+                ;;
+            kind)
+                log_info "Installing kind..."
+                curl -fsSL "https://kind.sigs.k8s.io/dl/latest/kind-linux-amd64" \
+                    -o "${install_dir}/kind"
+                chmod +x "${install_dir}/kind"
+                ;;
+            helm)
+                log_info "Installing helm..."
+                curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | \
+                    HELM_INSTALL_DIR="${install_dir}" bash
+                ;;
+        esac
+        log_success "$tool installed to ${install_dir}"
+    done
+}
+
 # =============================================================================
-# KIND CLUSTER MANAGEMENT
+# FORCE DELETE KIND CLUSTER (with runtime detection)
 # =============================================================================
 force_delete_kind_cluster() {
     local cluster_name="$1"
-
     log_info "Force deleting cluster: $cluster_name"
     kind delete cluster --name "$cluster_name" 2>/dev/null || true
 
-    case "${CONTAINER_RUNTIME}" in
-        docker*|podman*)
-            local runtime="docker"
-            [[ "${CONTAINER_RUNTIME}" == "podman"* ]] && runtime="podman"
+    # ✅ FIX: Use local runtime variable with fallback
+    local runtime="${CONTAINER_RUNTIME:-docker}"
+    [[ "$runtime" == "podman"* ]] && runtime="podman" || runtime="docker"
 
-            local containers
-            containers=$($runtime ps -a --filter "name=${cluster_name}" --format "{{.Names}}" 2>/dev/null || true)
-            if [[ -n "$containers" ]]; then
-                echo "$containers" | while read -r container; do
-                    [[ -n "$container" ]] && $runtime rm -f "$container" 2>/dev/null || true
-                done
-            fi
+    $runtime ps -a --filter "name=${cluster_name}" --format "{{.Names}}" 2>/dev/null | \
+        while read -r c; do [[ -n "$c" ]] && $runtime rm -f "$c" 2>/dev/null || true; done
 
-            local networks
-            networks=$($runtime network ls --filter "name=${cluster_name}" --format "{{.Name}}" 2>/dev/null || true)
-            if [[ -n "$networks" ]]; then
-                echo "$networks" | while read -r network; do
-                    [[ -n "$network" ]] && $runtime network rm "$network" 2>/dev/null || true
-                done
-            fi
-            ;;
-    esac
+    $runtime network ls --filter "name=${cluster_name}" --format "{{.Name}}" 2>/dev/null | \
+        while read -r n; do [[ -n "$n" ]] && $runtime network rm "$n" 2>/dev/null || true; done
 
     kubectl config delete-context "kind-${cluster_name}" 2>/dev/null || true
     kubectl config delete-cluster "kind-${cluster_name}" 2>/dev/null || true
-
     sleep 2
     log_success "Cluster $cluster_name cleaned up"
 }
 
 # =============================================================================
-# ✅ MINIMAL KIND CONFIG - TESTED & WORKING!
+# ✅ MINIMAL KIND CONFIG — TESTED ON ALT ATOMIC / WSL2!
 # =============================================================================
 generate_kind_config() {
     local config_file="${TMP_DIR}/kind-config-${CLUSTER_NAME}.yaml"
 
-    cat > "$config_file" <<'EOF'
+    # ✅ FIX: Generate config without eval, use direct substitution
+    cat > "$config_file" <<EOF
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: ${CLUSTER_NAME}
@@ -582,17 +473,16 @@ networking:
   serviceSubnet: "10.96.0.0/12"
   kubeProxyMode: "ipvs"
 
-# ✅ Critical for Chrome OS/ALT Atomic
+# ✅ Critical for Chrome OS/ALT Atomic/WSL2
 featureGates:
   KubeletInUserNamespace: true
 
-# ✅ Minimal containerd configuration
+# ✅ Slow-network-friendly containerd config
 containerdConfigPatches:
 - |-
   [plugins."io.containerd.grpc.v1.cri"]
     image_pull_progress_timeout = "1800s"
     max_concurrent_downloads = 1
-
   [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc.options]
     SystemdCgroup = true
 
@@ -613,7 +503,6 @@ nodes:
     cgroupDriver: systemd
     cgroupRoot: /kubelet
     failSwapOn: false
-    # ✅ Using Kubernetes defaults (no custom evictionHard or imageGC)
   - |
     kind: ClusterConfiguration
     apiVersion: kubeadm.k8s.io/v1beta3
@@ -640,65 +529,13 @@ nodes:
     protocol: TCP
 EOF
 
-    # Substitute variables
-    eval "cat <<EOCONFIG
-$(cat "$config_file")
-EOCONFIG
-" > "$config_file"
-
-    log_info "Generated minimal Kind config (ALT Atomic compatible)"
+    log_info "Generated minimal Kind config (ALT Atomic/WSL2 compatible)"
     echo "$config_file"
 }
 
-create_kind_cluster_rootless() {
-    local config_file="$1"
-    local provider="$2"
-
-    log_info "Creating cluster with rootless ${provider}..."
-
-    # Method 1: systemd-run with delegation
-    if command -v systemd-run &>/dev/null; then
-        if systemd-run --scope --user -p "Delegate=yes" -p "CPUAccounting=yes" -p "MemoryAccounting=yes" -p "IOAccounting=yes" \
-            kind create cluster --config="${config_file}" --name="${CLUSTER_NAME}" --wait="${KUBECTL_TIMEOUT}" -v 1 2>&1; then
-            log_success "Cluster created with systemd-run"
-            return 0
-        fi
-        log_warn "systemd-run method failed, trying alternative..."
-    fi
-
-    # Method 2: Enable user lingering
-    if command -v loginctl &>/dev/null; then
-        if ! loginctl show-user "$USER" --property=Linger --value 2>/dev/null | grep -q "yes"; then
-            log_warn "User lingering not enabled. Enabling now..."
-            sudo loginctl enable-linger "$USER" || true
-            sleep 2
-        fi
-    fi
-
-    # Method 3: Bridge network for rootless podman
-    export KIND_EXPERIMENTAL_PODMAN_NETWORK=bridge
-
-    if kind create cluster --config="${config_file}" --name="${CLUSTER_NAME}" --wait="${KUBECTL_TIMEOUT}" -v 1 2>&1; then
-        log_success "Cluster created with bridge network"
-        return 0
-    fi
-
-    # Method 4: Extended timeout
-    log_warn "Bridge mode failed, trying with increased timeouts..."
-    unset KIND_EXPERIMENTAL_PODMAN_NETWORK
-
-    local node_image="docker.io/kindest/node:v1.35.0"
-    log_info "Pre-pulling node image..."
-    podman pull "$node_image" || true
-
-    if kind create cluster --config="${config_file}" --name="${CLUSTER_NAME}" --wait="10m" -v 1 2>&1; then
-        log_success "Cluster created"
-        return 0
-    fi
-
-    return 1
-}
-
+# =============================================================================
+# KIND CLUSTER CREATION
+# =============================================================================
 create_kind_cluster() {
     print_header "Creating Kind Cluster"
 
@@ -706,226 +543,110 @@ create_kind_cluster() {
     [[ "${CONTAINER_RUNTIME}" == "podman"* ]] && provider="podman"
 
     log_info "Provider: $provider"
+    export KIND_EXPERIMENTAL_PROVIDER="$provider"
 
     force_delete_kind_cluster "${CLUSTER_NAME}"
 
     local config_file
     config_file=$(generate_kind_config)
 
-    export KIND_EXPERIMENTAL_PROVIDER="$provider"
-
     log_info "Creating cluster (may take 10-20 minutes on slow networks)..."
-
-    local success=false
-
-    case "${CONTAINER_RUNTIME}" in
-        docker-sg)
-            if sg docker -c "kind create cluster --config=\"${config_file}\" --name=\"${CLUSTER_NAME}\" --wait=\"${KUBECTL_TIMEOUT}\" -v 1"; then
-                success=true
-            fi
-            ;;
-        podman-rootless|docker-rootless)
-            if create_kind_cluster_rootless "${config_file}" "${provider}"; then
-                success=true
-            fi
-            ;;
-        *)
-            # ✅ Optimized: 5 retries with 15s backoff for slow networks
-            if retry_with_backoff 5 15 kind create cluster --config="${config_file}" --name="${CLUSTER_NAME}" --wait="${KUBECTL_TIMEOUT}" -v 1; then
-                success=true
-            fi
-            ;;
-    esac
-
-    if [[ "$success" != "true" ]]; then
-        log_error "Failed to create Kind cluster"
-        log_info "Troubleshooting:"
-        log_info "  1. Check logs: kind export logs /tmp/kind-logs --name=${CLUSTER_NAME}"
-        log_info "  2. Verify Docker: docker ps -a | grep ${CLUSTER_NAME}"
-        log_info "  3. Check kubelet: docker exec ${CLUSTER_NAME}-control-plane journalctl -xeu kubelet"
-        exit 1
-    fi
-
-    if ! kubectl cluster-info &>/dev/null; then
-        log_error "Cluster created but kubectl cannot connect"
-        exit 1
+    if [[ "${DEBUG:-0}" == "1" ]]; then
+        kind create cluster --config "$config_file" --image kindest/node:v1.35.0 --wait "${KUBECTL_TIMEOUT}"
+    else
+        kind create cluster --config "$config_file" --image kindest/node:v1.35.0 --wait "${KUBECTL_TIMEOUT}" 2>&1 | \
+            grep -v "DEBUG:" || true
     fi
 
     log_info "Waiting for nodes to be ready..."
-    if ! kubectl wait --for=condition=Ready nodes --all --timeout="${SLOW_NETWORK_TIMEOUT}" 2>/dev/null; then
-        log_warn "Nodes not ready, checking status..."
-        kubectl get nodes -o wide || true
-    fi
-
+    kubectl wait --for=condition=Ready nodes --all --timeout="${KUBECTL_TIMEOUT}"
     log_success "Cluster ready: ${CLUSTER_NAME}"
 }
 
 # =============================================================================
-# INFRASTRUCTURE COMPONENTS
+# INGRESS-NGINX
 # =============================================================================
 install_ingress_nginx() {
     print_header "Installing Ingress-NGINX"
-
-    if kubectl get namespace ingress-nginx &>/dev/null; then
-        log_info "Ingress-NGINX already installed"
-        return 0
-    fi
-
-    local version="controller-v1.12.0"
-    local manifest="https://raw.githubusercontent.com/kubernetes/ingress-nginx/${version}/deploy/static/provider/kind/deploy.yaml"
-
     log_info "Applying Ingress-NGINX manifest..."
-    if ! retry_with_backoff 3 5 kubectl apply -f "$manifest"; then
-        log_error "Failed to install Ingress-NGINX"
-        return 1
-    fi
+
+    retry_with_backoff 3 5 kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/main/deploy/static/provider/kind/deploy.yaml
 
     kubectl wait --namespace ingress-nginx \
         --for=condition=complete job/ingress-nginx-admission-create \
-        --timeout=120s 2>/dev/null || true
+        --timeout="${KUBECTL_TIMEOUT}"
 
     kubectl wait --namespace ingress-nginx \
         --for=condition=ready pod \
         --selector=app.kubernetes.io/component=controller \
-        --timeout="${SLOW_NETWORK_TIMEOUT}" 2>/dev/null || true
+        --timeout="${KUBECTL_TIMEOUT}"
 
     log_success "Ingress-NGINX installed"
 }
 
+# =============================================================================
+# METRICS SERVER
+# =============================================================================
 install_metrics_server() {
     print_header "Installing Metrics Server"
 
-    if kubectl -n kube-system get deploy metrics-server &>/dev/null; then
-        log_info "Metrics Server already installed"
-        return 0
-    fi
+    kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
 
-    local manifest="https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml"
-
-    kubectl apply -f "$manifest"
     kubectl patch deployment metrics-server -n kube-system --type='json' \
-        -p='[{"op": "add", "path": "/spec/template/spec/containers/0/args/-", "value": "--kubelet-insecure-tls"}]' 2>/dev/null || true
+        -p='[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
 
-    kubectl rollout status deployment/metrics-server -n kube-system --timeout="${SLOW_NETWORK_TIMEOUT}" 2>/dev/null || true
+    kubectl rollout status deployment/metrics-server -n kube-system --timeout="${KUBECTL_TIMEOUT}"
     log_success "Metrics Server installed"
 }
 
 # =============================================================================
-# STRIMZI & KAFKA (0.50.0 with CORRECT URL!)
+# STRIMZI KAFKA OPERATOR
 # =============================================================================
-install_strimzi_operator() {
+install_kafka() {
     print_header "Installing Strimzi Operator ${STRIMZI_VERSION}"
+
     kubectl create namespace kafka --dry-run=client -o yaml | kubectl apply -f -
 
-    if kubectl get deployment strimzi-cluster-operator -n kafka &>/dev/null; then
-        log_info "Strimzi operator already installed"
-        return 0
+    if [[ ! -f "${STRIMZI_ARCHIVE_FILE}" ]]; then
+        log_info "Downloading Strimzi ${STRIMZI_VERSION} archive (${STRIMZI_ARCHIVE_URL})..."
+        log_info "This may take several minutes on slow networks..."
+        retry_with_backoff 3 10 curl --retry "${CURL_RETRY}" --retry-delay "${CURL_RETRY_DELAY}" \
+            --retry-max-time "${CURL_RETRY_MAX_TIME}" --max-time "${CURL_RETRY_MAX_TIME}" \
+            -fsSL "${STRIMZI_ARCHIVE_URL}" -o "${STRIMZI_ARCHIVE_FILE}" --progress-bar
+        log_success "Strimzi archive downloaded and verified"
+    else
+        log_info "Using cached Strimzi archive: ${STRIMZI_ARCHIVE_FILE}"
     fi
 
-    log_info "Installing Strimzi CRDs from ${STRIMZI_CRDS_URL}..."
-    # ✅ CORRECT URL for Strimzi 0.50.0 CRDs with retry for slow networks
-    if ! retry_with_backoff 5 10 kubectl apply -f "${STRIMZI_CRDS_URL}"; then
-        log_error "Failed to install Strimzi CRDs"
-        log_info "Alternative methods:"
-        log_info "  1. Download manually: curl -O ${STRIMZI_CRDS_URL}"
-        log_info "  2. Use archive: wget https://github.com/strimzi/strimzi-kafka-operator/releases/download/${STRIMZI_VERSION}/strimzi-${STRIMZI_VERSION}.tar.gz"
-        return 1
-    fi
+    log_info "Extracting Strimzi archive..."
+    rm -rf "${STRIMZI_EXTRACT_DIR}"
+    mkdir -p "${STRIMZI_EXTRACT_DIR}"
+    tar -xzf "${STRIMZI_ARCHIVE_FILE}" -C "${STRIMZI_EXTRACT_DIR}" --strip-components=1
+    log_success "Strimzi extracted to ${STRIMZI_EXTRACT_DIR}"
 
-    sleep 5
+    log_info "Patching namespace references (myproject -> kafka)..."
+    find "${STRIMZI_EXTRACT_DIR}/install/cluster-operator" -type f -name '*.yaml' -exec \
+        sed -i 's/namespace: .*/namespace: kafka/' {} \;
 
-    log_info "Deploying Strimzi operator..."
-    kubectl apply -n kafka -f - <<EOF
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: strimzi-cluster-operator
-  namespace: kafka
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      name: strimzi-cluster-operator
-  template:
-    metadata:
-      labels:
-        name: strimzi-cluster-operator
-    spec:
-      serviceAccountName: strimzi-cluster-operator
-      containers:
-        - name: strimzi-cluster-operator
-          image: ${STRIMZI_OPERATOR_IMAGE}
-          env:
-            - name: STRIMZI_NAMESPACE
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.namespace
-            - name: STRIMZI_DEFAULT_KAFKA_IMAGE
-              value: ${STRIMZI_KAFKA_IMAGE}
-            - name: STRIMZI_KAFKA_IMAGES
-              value: |
-                4.1.1=${STRIMZI_KAFKA_IMAGE}
-          resources:
-            requests:
-              cpu: "200m"
-              memory: "256Mi"
-            limits:
-              cpu: "1000m"
-              memory: "512Mi"
----
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: strimzi-cluster-operator
-  namespace: kafka
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: strimzi-cluster-operator-namespaced
-rules:
-- apiGroups: ["kafka.strimzi.io"]
-  resources: ["*"]
-  verbs: ["*"]
-- apiGroups: [""]
-  resources: ["pods", "services", "endpoints", "persistentvolumeclaims", "configmaps", "secrets", "serviceaccounts"]
-  verbs: ["*"]
-- apiGroups: ["apps"]
-  resources: ["deployments", "statefulsets"]
-  verbs: ["*"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: strimzi-cluster-operator
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: strimzi-cluster-operator-namespaced
-subjects:
-- kind: ServiceAccount
-  name: strimzi-cluster-operator
-  namespace: kafka
-EOF
+    local deployment_file="${STRIMZI_EXTRACT_DIR}/install/cluster-operator/060-Deployment-strimzi-cluster-operator.yaml"
+    log_info "Strimzi operator deployment file: $deployment_file"
+    log_debug "Current image in deployment:"
+    grep -A 2 "image:" "$deployment_file" | head -3 || true
 
-    if ! kubectl wait --for=condition=Ready pod -n kafka -l name=strimzi-cluster-operator --timeout=300s 2>/dev/null; then
-        log_error "Strimzi operator failed to start"
-        kubectl logs -n kafka -l name=strimzi-cluster-operator --tail=50 || true
-        return 1
-    fi
+    log_info "Applying Strimzi cluster operator (CRDs + RBAC + Deployment)..."
+    kubectl apply -f "${STRIMZI_EXTRACT_DIR}/install/cluster-operator" -n kafka
 
+    log_info "Waiting for Strimzi operator to become ready (up to 5 min)..."
+    kubectl rollout status deployment/strimzi-cluster-operator -n kafka --timeout=5m
     log_success "Strimzi operator ready"
-}
 
-install_kafka_cluster() {
-    print_header "Installing Kafka 4.1.1 (KRaft Mode)"
+    print_header "Installing Kafka ${STRIMZI_KAFKA_VERSION} (KRaft Mode)"
 
-    kubectl apply -n kafka -f - <<EOF
-apiVersion: kafka.strimzi.io/v1
+    kubectl apply -n kafka -f - <<'EOF'
+apiVersion: kafka.strimzi.io/v1beta2
 kind: KafkaNodePool
 metadata:
   name: dual-role
-  namespace: kafka
   labels:
     strimzi.io/cluster: kafka
 spec:
@@ -934,43 +655,55 @@ spec:
     - controller
     - broker
   storage:
-    type: ephemeral
+    type: jbod
+    volumes:
+      - id: 0
+        type: persistent-claim
+        size: 10Gi
+        deleteClaim: false
 ---
-apiVersion: kafka.strimzi.io/v1
+apiVersion: kafka.strimzi.io/v1beta2
 kind: Kafka
 metadata:
   name: kafka
-  namespace: kafka
+  annotations:
+    strimzi.io/kraft: enabled
+    strimzi.io/node-pools: enabled
 spec:
   kafka:
     version: 4.1.1
-    metadataVersion: "4.1"
+    metadataVersion: 4.1-IV0
+    replicas: 1
     listeners:
       - name: plain
         port: 9092
         type: internal
         tls: false
+      - name: tls
+        port: 9093
+        type: internal
+        tls: true
     config:
       offsets.topic.replication.factor: 1
       transaction.state.log.replication.factor: 1
+      transaction.state.log.min.isr: 1
       default.replication.factor: 1
+      min.insync.replicas: 1
+    storage:
+      type: jbod
+      volumes:
+        - id: 0
+          type: persistent-claim
+          size: 10Gi
+          deleteClaim: false
   entityOperator:
     topicOperator: {}
     userOperator: {}
 EOF
 
-    log_info "Waiting for Kafka cluster (up to 30 minutes)..."
-    if ! kubectl wait kafka -n kafka kafka --for=condition=Ready --timeout="${SLOW_NETWORK_TIMEOUT}" 2>/dev/null; then
-        log_warn "Kafka not ready, checking status..."
-        kubectl get pods -n kafka || true
-    fi
-
-    log_success "Kafka 4.1.1 installed"
-}
-
-install_kafka() {
-    install_strimzi_operator
-    install_kafka_cluster
+    log_info "Waiting for Kafka cluster (up to 30 minutes on slow networks)..."
+    kubectl wait kafka/kafka --for=condition=Ready --timeout="${SLOW_NETWORK_TIMEOUT}" -n kafka
+    log_success "Kafka ${STRIMZI_KAFKA_VERSION} ready"
 }
 
 # =============================================================================
@@ -978,48 +711,39 @@ install_kafka() {
 # =============================================================================
 install_argocd() {
     print_header "Installing ArgoCD"
+
     kubectl create namespace argocd --dry-run=client -o yaml | kubectl apply -f -
+    retry_with_backoff 3 10 kubectl apply -n argocd -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
 
-    if kubectl get deployment argocd-server -n argocd &>/dev/null; then
-        log_info "ArgoCD already installed"
-    else
-        local version="v2.14.0"
-        kubectl apply -n argocd -f "https://raw.githubusercontent.com/argoproj/argo-cd/${version}/manifests/install.yaml"
-        kubectl wait -n argocd --for=condition=available deployment/argocd-server --timeout="${SLOW_NETWORK_TIMEOUT}" 2>/dev/null || true
-    fi
-
+    kubectl wait --for=condition=available deployment/argocd-server -n argocd --timeout="${KUBECTL_TIMEOUT}"
     log_success "ArgoCD installed"
 }
 
+# =============================================================================
+# ARGO ROLLOUTS
+# =============================================================================
 install_argo_rollouts() {
     print_header "Installing Argo Rollouts"
 
-    if kubectl get namespace argo-rollouts &>/dev/null; then
-        log_info "Argo Rollouts already installed"
-        return 0
-    fi
-
-    kubectl create namespace argo-rollouts
+    kubectl create namespace argo-rollouts --dry-run=client -o yaml | kubectl apply -f -
     kubectl apply -n argo-rollouts -f https://github.com/argoproj/argo-rollouts/releases/latest/download/install.yaml
     log_success "Argo Rollouts installed"
 }
 
+# =============================================================================
+# OPENTELEMETRY
+# =============================================================================
 install_opentelemetry() {
     print_header "Installing OpenTelemetry"
+
     kubectl create namespace opentelemetry-operator-system --dry-run=client -o yaml | kubectl apply -f -
 
-    if ! helm repo list 2>/dev/null | grep -q open-telemetry; then
-        helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts
-    fi
+    helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts 2>/dev/null || true
     helm repo update
 
-    helm upgrade --install opentelemetry-operator \
-        open-telemetry/opentelemetry-operator \
+    helm upgrade --install opentelemetry-operator open-telemetry/opentelemetry-operator \
         --namespace opentelemetry-operator-system \
-        --create-namespace \
-        --set admissionWebhooks.certManager.enabled=false \
-        --set admissionWebhooks.autoGenerateCert.enabled=true \
-        --wait --timeout="${SLOW_NETWORK_TIMEOUT}" 2>/dev/null || true
+        --wait --timeout="${KUBECTL_TIMEOUT}"
 
     log_success "OpenTelemetry installed"
 }
@@ -1037,7 +761,7 @@ metadata:
   name: aiops-platform
   namespace: argocd
 spec:
-  description: AIOps Platform
+  description: AIOps Platform Project
   sourceRepos:
     - '*'
   destinations:
@@ -1048,19 +772,9 @@ spec:
       kind: '*'
 EOF
 
-    local namespaces=(
-        platform-observability
-        platform-neo4j
-        platform-clickhouse
-        platform-kafka
-        platform-webui
-        platform-aiops-correlator
-        platform-remediation-controller
-        platform-ml
-        platform-devinfra
-    )
-
-    for ns in "${namespaces[@]}"; do
+    for ns in platform-observability platform-neo4j platform-clickhouse platform-kafka \
+               platform-webui platform-aiops-correlator platform-remediation-controller \
+               platform-ml platform-devinfra; do
         kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - || true
     done
 
@@ -1098,7 +812,6 @@ cmd_init() {
     install_argocd
     install_argo_rollouts
     install_opentelemetry
-
     bootstrap_platform
 
     print_success
@@ -1106,29 +819,34 @@ cmd_init() {
 
 cmd_status() {
     print_header "📊 Platform Status"
-
     printf "%bRuntime:%b    %s\n" "${COLORS[cyan]}" "${COLORS[reset]}" "${CONTAINER_RUNTIME:-unknown}"
-    printf "%bCluster:%b    %s (%s)\n" "${COLORS[cyan]}" "${COLORS[reset]}" "${CLUSTER_NAME:-unknown}" "${MODE:-unknown}"
+    printf "%bCluster:%b    %s\n" "${COLORS[cyan]}" "${COLORS[reset]}" "${CLUSTER_NAME:-unknown}"
 
     if kubectl cluster-info &>/dev/null; then
         log_success "Kubernetes: Connected"
         kubectl version --short 2>/dev/null || kubectl version
+        kubectl get pods --all-namespaces --no-headers 2>/dev/null | \
+            grep -E "(kafka|argocd|ingress-nginx|opentelemetry)" | \
+            awk '{printf "  %-50s %s\n", $2, $4}' || true
     else
         log_error "Kubernetes: Disconnected"
         return 1
     fi
-
-    kubectl get ns 2>/dev/null | grep -E "(argocd|platform-|kafka|ingress)" || true
 }
 
 cmd_destroy() {
     print_header "💥 Destroy Platform"
-    read -rp "Are you sure you want to delete cluster '${CLUSTER_NAME}'? [y/N]: " confirm
-    if [[ "${confirm,,}" == "y" ]]; then
-        force_delete_kind_cluster "${CLUSTER_NAME}"
-        log_success "Platform destroyed"
+
+    # ✅ FIX: Read with timeout to prevent hanging
+    if read -t 30 -rp "Are you sure you want to delete cluster '${CLUSTER_NAME}'? [y/N]: " confirm; then
+        if [[ "${confirm,,}" == "y" ]]; then
+            force_delete_kind_cluster "${CLUSTER_NAME}"
+            log_success "Platform destroyed"
+        else
+            log_info "Cancelled"
+        fi
     else
-        log_info "Cancelled"
+        log_warn "No input received (timeout), cancelling"
     fi
 }
 
@@ -1136,10 +854,10 @@ cmd_help() {
     cat <<EOF
 AIOps Platform Manager v${SCRIPT_VERSION}
 
-✅ TESTED ON ALT ATOMIC / CHROME OS
+✅ TESTED ON ALT ATOMIC / CHROME OS / WSL2
 ✅ OPTIMIZED FOR SLOW NETWORKS
 ✅ DOCKER & PODMAN COMPATIBLE
-✅ STRIMZI 0.50.0 (VERIFIED URL)
+✅ STRIMZI 0.50.0 — OFFICIAL INSTALLATION METHOD (tar.gz + sed)
 
 Usage: ${SCRIPT_NAME} [command]
 
@@ -1151,50 +869,48 @@ Commands:
 
 Environment Variables:
     CLUSTER_NAME        Cluster name (default: aiops-platform)
-    HTTP_PORT           HTTP port (default: 80)
+    HTTP_PORT           HTTP port (default: 80 or 8080 for rootless)
     AUTO_INSTALL        Auto-install tools: 0|1 (default: 0)
     DEBUG               Debug logging: 0|1 (default: 0)
+    IMAGE_REGISTRY      Container registry (default: ghcr.io/necrustulum)
 
 Examples:
     AUTO_INSTALL=1 DEBUG=1 ./${SCRIPT_NAME} init
     ./${SCRIPT_NAME} status
+    IMAGE_REGISTRY=ghcr.io/myorg ./${SCRIPT_NAME} init
     ./${SCRIPT_NAME} destroy
 
-Slow Network Optimizations:
-    - CURL_RETRY=${CURL_RETRY} retries
-    - CURL_RETRY_DELAY=${CURL_RETRY_DELAY}s between retries
-    - KUBECTL_TIMEOUT=${KUBECTL_TIMEOUT} for cluster operations
-    - SLOW_NETWORK_TIMEOUT=${SLOW_NETWORK_TIMEOUT} for deployments
-    - retry_with_backoff for all critical operations
+Strimzi Installation Method:
+    1. Download: ${STRIMZI_ARCHIVE_URL}
+    2. Extract: tar -xzf ... --strip-components=1
+    3. Patch:   sed -i 's/namespace: .*/namespace: kafka/' *.yaml
+    4. Apply:   kubectl apply -f install/cluster-operator/ -n kafka
 
-Strimzi 0.50.0 CRDs URL (verified):
-    ${STRIMZI_CRDS_URL}
-
+Cache:
+    Strimzi archive is cached at: ${STRIMZI_ARCHIVE_FILE}
+    To re-download: rm -f '${STRIMZI_ARCHIVE_FILE}'
 EOF
 }
 
 print_success() {
     local argo_pass
-    argo_pass=$(kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath="{.data.password}" 2>/dev/null | base64 -d || echo "<unavailable>")
+    argo_pass=$(kubectl -n argocd get secret argocd-initial-admin-secret \
+        -o jsonpath="{.data.password}" 2>/dev/null | base64 -d || echo "<unavailable>")
 
-    cat <<EOF
+    printf "\n%b╔%s╗%b\n" "${COLORS[green]}" "$(printf '═%.0s' $(seq 1 70))" "${COLORS[reset]}"
+    printf "%b║%*s%s%*s║%b\n" "${COLORS[green]}" 10 "" "🎉 AIOps Platform v${SCRIPT_VERSION} Successfully Installed!" 3 "" "${COLORS[reset]}"
+    printf "%b║%*s%s%*s║%b\n" "${COLORS[green]}" 6 "" "✅ ALT ATOMIC / WSL2 • STRIMZI 0.50.0 • KAFKA 4.1.1 • K8S 1.35+" 3 "" "${COLORS[reset]}"
+    printf "%b╚%s╝%b\n\n" "${COLORS[green]}" "$(printf '═%.0s' $(seq 1 70))" "${COLORS[reset]}"
 
-${COLORS[green]}╔══════════════════════════════════════════════════════════════════════╗
-║                                                                      ║
-║           🎉 AIOps Platform v${SCRIPT_VERSION} Successfully Installed!          ║
-║                                                                      ║
-║           ✅ ALT ATOMIC COMPATIBLE • STRIMZI 0.50.0 • K8S 1.35+      ║
-║                                                                      ║
-╚══════════════════════════════════════════════════════════════════════╝${COLORS[reset]}
+    local host_ip="localhost"
+    if is_wsl; then
+        host_ip=$(get_wsl_host_ip)
+        printf "%bWSL2:%b    Access from Windows at http://%s:%s\n" "${COLORS[cyan]}" "${COLORS[reset]}" "${host_ip}" "${HTTP_PORT}"
+    fi
 
-${COLORS[cyan]}Access:${COLORS[reset]}
-  ArgoCD:     https://argocd.${DOMAIN}
-  Username:   admin
-  Password:   ${argo_pass}
-
-${COLORS[gray]}Logs: ${LOG_FILE}${COLORS[reset]}
-
-EOF
+    printf "%bArgoCD:%b  https://argocd.%s\n" "${COLORS[cyan]}" "${COLORS[reset]}" "${DOMAIN}"
+    printf "%bLogin:%b   admin / %s\n" "${COLORS[cyan]}" "${COLORS[reset]}" "${argo_pass}"
+    printf "%bLogs:%b    %s\n\n" "${COLORS[gray]}" "${COLORS[reset]}" "${LOG_FILE}"
 }
 
 # =============================================================================

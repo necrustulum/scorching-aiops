@@ -1,0 +1,90 @@
+# =============================================================================
+# ПУТЬ: services/business-impact-predictor/deployment.yaml
+# =============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: business-impact-predictor
+  namespace: platform-ml
+  labels:
+    app: business-impact-predictor
+    component: prediction
+    tier: ml
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: business-impact-predictor
+  template:
+    metadata:
+      labels:
+        app: business-impact-predictor
+        component: prediction
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+      - name: business-impact
+        image: ghcr.io/necrustulum/business-impact-predictor:latest
+        imagePullPolicy: Always
+        ports:
+        - containerPort: 8080
+          name: http
+          protocol: TCP
+        env:
+        - name: CLICKHOUSE_URL
+          value: "http://clickhouse.platform-clickhouse:8123"
+        - name: GRAFANA_URL
+          value: "http://grafana.platform-observability:3000"
+        - name: LOG_LEVEL
+          value: "INFO"
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+          limits:
+            memory: "1Gi"
+            cpu: "500m"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 15
+          periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: false
+          runAsNonRoot: true
+          runAsUser: 1000
+          capabilities:
+            drop:
+            - ALL
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: business-impact-predictor
+  namespace: platform-ml
+  labels:
+    app: business-impact-predictor
+spec:
+  type: ClusterIP
+  selector:
+    app: business-impact-predictor
+  ports:
+  - port: 8080
+    targetPort: 8080
+    protocol: TCP
+    name: http

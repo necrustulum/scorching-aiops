@@ -97,26 +97,23 @@ ORDER BY (tenant_id, timestamp, action)
 TTL toDateTime(timestamp) + INTERVAL 365 DAY
 SETTINGS index_granularity = 8192;
 
--- 1.5 Agent Audit Table
+-- 1.5 Agent Audit Table (FIXED: added tenant_id for ORDER BY)
 CREATE TABLE IF NOT EXISTS otel.agent_audit (
-    audit_id String,
-    timestamp DateTime64(3, 'UTC'),
+    audit_id String DEFAULT generateUUIDv4(),
+    timestamp DateTime64(3, 'UTC') DEFAULT now64(3),
     incident_id String,
-    agent_type Enum8('rca' = 1, 'remediation' = 2, 'forecasting' = 3, 'correlation' = 4),
-    llm_provider String,
-    llm_model String,
-    prompt_tokens UInt32,
-    completion_tokens UInt32,
-    latency_ms UInt32,
-    confidence_score Float32,
-    decision Text,
-    reasoning Text,
-    approved Bool DEFAULT false,
+    step String,
+    status String,
+    details String DEFAULT '',
+    agent_type Enum8('rca' = 1, 'remediation' = 2, 'forecasting' = 3, 'correlation' = 4) DEFAULT 'rca',
+    llm_provider String DEFAULT '',
+    llm_model String DEFAULT '',
+    confidence_score Float32 DEFAULT 0.0,
     tenant_id String DEFAULT 'default'
 )
 ENGINE = MergeTree()
 PARTITION BY toYYYYMM(timestamp)
-ORDER BY (tenant_id, agent_type, timestamp)
+ORDER BY (tenant_id, incident_id, timestamp)
 TTL toDateTime(timestamp) + INTERVAL 90 DAY
 SETTINGS index_granularity = 8192;
 

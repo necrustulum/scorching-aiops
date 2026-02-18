@@ -6,7 +6,7 @@ const nextConfig = {
   reactStrictMode: true,
 
   // ✅ Monorepo support [web:1229]
-  outputFileTracingRoot: "/var/home/alexey/Downloads/refact-agent",
+  // outputFileTracingRoot: "/var/home/alexey/Downloads/refact-agent", // Удалено для корректной сборки в Docker
 
   // ✅ Исключаем ненужное из Docker образа [web:1225]
   outputFileTracingExcludes: {
@@ -30,7 +30,6 @@ const nextConfig = {
   // Performance optimizations
   poweredByHeader: false,
   compress: true,
-  swcMinify: true,
 
   // ✅ vis-network для серверных компонентов
   serverExternalPackages: ["vis-network", "vis-data", "vis-util"],

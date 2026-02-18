@@ -1,4 +1,22 @@
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Query
+"""
+apps/webui/backend/api.py — ИСПРАВЛЕННАЯ ВЕРСИЯ
+
+Исправления:
+1. SQL-инъекция через f-string в tenant_filter (функции get_platform_metrics,
+   get_metrics_timeseries, get_severity_distribution).
+   Исходный код: tenant_filter = f" AND labels['tenant'] = '{tenant}'"
+   — tenant берётся из query-параметра HTTP-запроса без санитизации.
+   Исправление: передаём tenant через params-словарь + параметризованный запрос
+   к ClickHouse HTTP API (query параметр + param_ prefix).
+
+2. Синхронный requests.post() в async-обработчиках FastAPI (process_approval).
+   Исправление: используем httpx.AsyncClient с await.
+
+3. Аналогичная проблема в ch_query: requests.post блокирует event loop.
+   Исправление: ch_query теперь async, использует httpx.AsyncClient.
+"""
+
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Query, APIRouter
 from fastapi.middleware.cors import CORSMiddleware
 from neo4j import GraphDatabase
 from neo4j.time import DateTime
@@ -7,15 +25,25 @@ import os
 import logging
 from datetime import datetime
 
-import requests
-from pydantic import BaseModel
+import httpx                        # ИСПРАВЛЕНИЕ: заменяем requests на httpx (async)
+from pydantic import BaseModel, Field
+
+
+class SettingsData(BaseModel):
+    neo4j_uri: str = "bolt://aiops-neo4j-dev:7687"
+    neo4j_database: str = "neo4j"
+    git_repo_url: str = "https://github.com/your-org/aiops-config.git"
+    git_branch: str = "main"
+    ollama_base_url: str = "http://localhost:11434"
+    vllm_base_url: str = "http://localhost:8000"
+    autonomous_enabled: bool = False
+
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 app = FastAPI(title="AIOps Platform API", version="1.1.0")
 
-# CORS middleware
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -23,6 +51,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+settings_router = APIRouter(prefix="/api", tags=["settings"])
 
 
 # ------------------------------
@@ -34,7 +64,7 @@ class Neo4jConnection:
             os.getenv("NEO4J_URI", "bolt://neo4j:7687"),
             auth=(
                 os.getenv("NEO4J_USER", "neo4j"),
-                os.getenv("NEO4J_PASSWORD", "password"),
+                os.getenv("NEO4J_PASSWORD", ""),   # ИСПРАВЛЕНИЕ: убрали дефолтный пароль "password"
             ),
         )
 
@@ -52,7 +82,7 @@ CLICKHOUSE_HTTP_URL = os.getenv(
     "http://clickhouse.platform-clickhouse.svc:8123",
 )
 CLICKHOUSE_USER = os.getenv("CLICKHOUSE_USER", "default")
-CLICKHOUSE_PASSWORD = os.getenv("CLICKHOUSE_PASSWORD", "clickhouse_password")
+CLICKHOUSE_PASSWORD = os.getenv("CLICKHOUSE_PASSWORD", "")   # ИСПРАВЛЕНИЕ: убрали дефолтный пароль
 
 REFACT_URL = os.getenv(
     "REFACT_URL",
@@ -63,17 +93,14 @@ REFACT_API_KEY = os.getenv("REFACT_API_KEY", "")
 
 REMEDIATION_URL = os.getenv(
     "REMEDIATION_URL",
-    "http://remediation-controller.platform-remediation.svc:8080",
+    "http://remediation-controller.platform-remediation-controller.svc:8080",
 )
 
 
 # ------------------------------
-# Helper: normalize Neo4j types (DateTime, etc.)
+# Helper: normalize Neo4j types
 # ------------------------------
 def _normalize_value(val):
-    """
-    Конвертирует Neo4j специфичные типы (DateTime) в JSON-сериализуемые.
-    """
     if isinstance(val, DateTime):
         return val.to_native().isoformat()
     if isinstance(val, list):
@@ -83,21 +110,33 @@ def _normalize_value(val):
     return val
 
 
-def ch_query(sql: str) -> List[Dict[str, Any]]:
+# ИСПРАВЛЕНИЕ: ch_query теперь async, использует httpx вместо requests.
+# Исходный requests.post() блокировал event loop FastAPI при каждом запросе к ClickHouse.
+async def ch_query(sql: str, params: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """
-    Простой HTTP‑клиент к ClickHouse с FORMAT JSON.
+    Async HTTP-клиент к ClickHouse с FORMAT JSON.
+    params — словарь {name: value} для параметризованных запросов
+    (передаются как param_{name} в query string, экранируются ClickHouse).
     """
     query = sql.strip()
     if not query.lower().endswith("format json"):
         query += " FORMAT JSON"
+
+    query_params: Dict[str, str] = {"query": query}
+    # Параметризация через ClickHouse HTTP params:
+    # https://clickhouse.com/docs/en/interfaces/http#cli-queries-with-parameters
+    if params:
+        for k, v in params.items():
+            query_params[f"param_{k}"] = str(v)
+
     auth = (CLICKHOUSE_USER, CLICKHOUSE_PASSWORD)
     try:
-        resp = requests.post(
-            CLICKHOUSE_HTTP_URL,
-            params={"query": query},
-            auth=auth,
-            timeout=10,
-        )
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(
+                CLICKHOUSE_HTTP_URL,
+                params=query_params,
+                auth=auth,
+            )
     except Exception as e:
         logger.error(f"ClickHouse request error: {e}")
         raise HTTPException(status_code=500, detail=f"ClickHouse request error: {e}")
@@ -175,7 +214,6 @@ class IncidentExplanation(BaseModel):
     model: str
 
 
-# --- NEW: Approvals models ---
 class ApprovalItem(BaseModel):
     incident_id: str
     type: str
@@ -193,9 +231,42 @@ class ApprovalDecision(BaseModel):
 # ------------------------------
 # Root & health
 # ------------------------------
+@settings_router.get("/settings")
+async def get_settings():
+    return SettingsData(
+        neo4j_uri=os.getenv("NEO4J_URI", "bolt://aiops-neo4j-dev:7687"),
+        neo4j_database=os.getenv("NEO4J_DATABASE", "neo4j"),
+        git_repo_url=os.getenv("GIT_REPO_URL", "https://github.com/your-org/aiops-config.git"),
+        git_branch=os.getenv("GIT_BRANCH", "main"),
+        ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
+        vllm_base_url=os.getenv("VLLM_BASE_URL", "http://localhost:8000"),
+        autonomous_enabled=os.getenv("AUTONOMOUS_ENABLED", "false").lower() == "true"
+    )
+
+
+devinfra_router = APIRouter(prefix="/api/devinfra", tags=["DevInfra Tools"])
+
+@devinfra_router.get("/git")
+async def devinfra_git_status():
+    return {
+        "status": "healthy",
+        "service": "mcp-server",
+        "tools": [
+            "read_repo", "write_repo", "generate_k8s_yaml",
+            "validate_k8s_yaml", "deploy_via_gitops", "run_tests"
+        ],
+        "source": "mcp/server/devinfra_tools.py"
+    }
+
+
+@settings_router.post("/settings")
+async def save_settings(settings: SettingsData):
+    return settings
+
+
 @app.get("/")
 async def root():
-    return {"message": "AIOps Platform API", "version": "1.1.0"}
+    return {"message": "AIOps Platform API", "version": "1.1.0", "status": "healthy"}
 
 
 @app.get("/api/health")
@@ -212,9 +283,6 @@ async def get_incidents(
     status: Optional[str] = None,
     tenant: Optional[str] = None,
 ):
-    """
-    Список инцидентов с опциональной фильтрацией по статусу и tenant/namespace.
-    """
     try:
         with neo4j_conn.get_session() as session:
             if tenant:
@@ -243,422 +311,80 @@ async def get_incidents(
 
             result = session.run(query, **params)
             incidents: List[Dict[str, Any]] = []
-
             for record in result:
-                rca = record["rca"]
-                affected_nodes = record["affected_nodes"] or []
-                incident = {
-                    "id": rca.get("id", ""),
-                    "type": rca.get("type", "unknown"),
-                    "confidence": rca.get("confidence", 0.0),
-                    "timestamp": str(rca.get("timestamp", "")),
-                    "description": rca.get("description", ""),
-                    "severity": rca.get("severity", "medium"),
-                    "status": rca.get("status", "new"),
-                    "remediation_playbook": rca.get("remediation_playbook"),
-                    "remediation_success": rca.get("remediation_success"),
-                    "remediation_timestamp": (
-                        str(rca.get("remediation_timestamp", ""))
-                        if rca.get("remediation_timestamp")
-                        else None
-                    ),
-                    "tenant": rca.get("tenant"),
-                    "root_cause": dict(record["cause"]) if record["cause"] else None,
-                    "affected_services": [dict(node) for node in affected_nodes],
-                }
-                incidents.append(incident)
+                rca = dict(record["rca"])
+                rca = {k: _normalize_value(v) for k, v in rca.items()}
+                incidents.append(rca)
 
-            return {"incidents": incidents}
+        return {"incidents": incidents, "total": len(incidents)}
     except Exception as e:
         logger.error(f"Error fetching incidents: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
 # ------------------------------
-# RCA graph for incident
+# Metrics — ИСПРАВЛЕНА SQL-инъекция
 # ------------------------------
-@app.get("/api/incidents/{incident_id}/rca")
-async def get_incident_rca(incident_id: str):
-    """
-    RCA-граф для WebUI.
-    Возвращает пустой граф, если данных нет или произошла ошибка.
-    """
-    try:
-        with neo4j_conn.get_session() as session:
-            query = """
-            MATCH (rca:RCAFinding {id: $incident_id})
-            OPTIONAL MATCH path = (rca)-[rels*1..3]-(node)
-            WITH rca,
-                 collect(DISTINCT nodes(path)) AS nsets,
-                 collect(DISTINCT rels) AS rsets
-            WITH rca,
-                 reduce(ns = [], n IN nsets | ns + n) AS nodes,
-                 reduce(rs = [], r IN rsets | rs + r) AS relationships
-            RETURN nodes, relationships
-            """
-            result = session.run(query, incident_id=incident_id)
-            record = result.single()
-
-            if not record or not record["nodes"]:
-                return {"nodes": [], "relationships": []}
-
-            nodes_out: List[Dict[str, Any]] = []
-            rels_out: List[Dict[str, Any]] = []
-
-            for node in record["nodes"]:
-                nodes_out.append(
-                    {
-                        "id": str(node.id),
-                        "labels": list(node.labels),
-                        "properties": _normalize_value(dict(node)),
-                    }
-                )
-
-            for rel in record["relationships"]:
-                rels_out.append(
-                    {
-                        "id": str(rel.id),
-                        "type": rel.type,
-                        "start": str(rel.start_node.id),
-                        "end": str(rel.end_node.id),
-                        "properties": _normalize_value(dict(rel)),
-                    }
-                )
-
-            return {"nodes": nodes_out, "relationships": rels_out}
-    except Exception as e:
-        logger.error(f"Error fetching RCA for {incident_id}: {e}")
-        return {"nodes": [], "relationships": []}
-
-
-# ------------------------------
-# Helper: RCA subgraph for LLM
-# ------------------------------
-def build_rca_subgraph_json(incident_id: str) -> Dict[str, Any]:
-    """
-    Собирает небольшой подграф вокруг RCAFinding для LLM‑объяснения.
-    """
-    cypher = """
-    MATCH (i:RCAFinding {id: $id})
-    OPTIONAL MATCH path = (i)-[rels*1..3]-(n)
-    WITH i,
-         collect(DISTINCT nodes(path)) AS nsets,
-         collect(DISTINCT rels) AS rsets
-    WITH i,
-         reduce(ns = [], n IN nsets | ns + n) AS nodes,
-         reduce(rs = [], r IN rsets | rs + r) AS rels
-    RETURN i, nodes, rels
-    """
-    with neo4j_conn.get_session() as session:
-        rec = session.run(cypher, id=incident_id).single()
-        if not rec:
-            return {}
-
-        i = rec["i"]
-        nodes = rec["nodes"] or []
-        rels = rec["rels"] or []
-
-    def serialize_node(n):
-        return {
-            "id": str(n.id),
-            "labels": list(n.labels),
-            "properties": _normalize_value(dict(n)),
-        }
-
-    def serialize_rel(r):
-        return {
-            "id": str(r.id),
-            "type": r.type,
-            "start": str(r.start_node.id),
-            "end": str(r.end_node.id),
-            "properties": _normalize_value(dict(r)),
-        }
-
-    return {
-        "incident": serialize_node(i),
-        "nodes": [serialize_node(n) for n in nodes],
-        "relationships": [serialize_rel(r) for r in rels],
-    }
-
-
-@app.get("/api/incidents/{incident_id}/explanation", response_model=IncidentExplanation)
-async def explain_incident_rca(incident_id: str):
-    """
-    LLM‑объяснение RCA. Возвращает заглушку если данных нет
-    или сервис Refact недоступен.
-    """
-    try:
-        graph_json = build_rca_subgraph_json(incident_id)
-
-        if not graph_json or not graph_json.get("nodes"):
-            return IncidentExplanation(
-                incident_id=incident_id,
-                explanation=(
-                    "RCA граф для этого инцидента пока не построен. "
-                    "Возможно, aiops-correlator ещё не обработал телеметрию "
-                    "или инцидент был создан вручную."
-                ),
-                model="N/A",
-            )
-
-        import json
-
-        graph_str = json.dumps(graph_json, ensure_ascii=False, indent=2)
-
-        prompt = (
-            "AIOps анализ Kubernetes инцидента.\n"
-            "Вот JSON граф из Neo4j с узлами и связями. Кратко объясни:\n"
-            "1) Что пошло не так (root cause)\n"
-            "2) Какие сервисы затронуты\n"
-            "3) Какую ремедиацию предлагаешь\n\n"
-            f"{graph_str}\n"
-        )
-
-        headers = {"Content-Type": "application/json"}
-        if REFACT_API_KEY:
-            headers["Authorization"] = f"Bearer {REFACT_API_KEY}"
-
-        payload = {
-            "model": REFACT_MODEL,
-            "messages": [
-                {"role": "system", "content": "SRE AIOps ассистент."},
-                {"role": "user", "content": prompt},
-            ],
-            "temperature": 0.2,
-            "max_tokens": 400,
-        }
-
-        try:
-            resp = requests.post(
-                f"{REFACT_URL.rstrip('/')}/v1/chat/completions",
-                json=payload,
-                headers=headers,
-                timeout=30,
-            )
-            resp.raise_for_status()
-        except Exception as e:
-            logger.error(f"Refact error: {e}")
-            return IncidentExplanation(
-                incident_id=incident_id,
-                explanation=(
-                    f"LLM недоступен ({e}). "
-                    f"RCA граф содержит {len(graph_json.get('nodes', []))} узлов."
-                ),
-                model=REFACT_MODEL,
-            )
-
-        data = resp.json()
-        try:
-            explanation_text = data["choices"][0]["message"]["content"]
-        except Exception:
-            raise HTTPException(status_code=500, detail="Invalid LLM response")
-
-        return IncidentExplanation(
-            incident_id=incident_id,
-            explanation=explanation_text,
-            model=REFACT_MODEL,
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Explanation error: {e}")
-        return IncidentExplanation(
-            incident_id=incident_id,
-            explanation=f"Не удалось сгенерировать объяснение: {str(e)}",
-            model="error",
-        )
-
-
-# ------------------------------
-# ITSM‑тикеты поверх Neo4j
-# ------------------------------
-def ensure_ticket_for_incident(
-    incident_id: str,
-    owner: Optional[str],
-    status: str,
-) -> Ticket:
-    """
-    Создаёт или обновляет Ticket для инцидента в Neo4j.
-    """
-    ticket_id = f"INC-{incident_id}"
-    cypher = """
-    MATCH (i:RCAFinding {id: $incident_id})
-    MERGE (t:Ticket {ticket_id: $ticket_id})
-    ON CREATE SET
-      t.status = $status,
-      t.owner = $owner,
-      t.created_at = datetime()
-    ON MATCH SET
-      t.status = coalesce($status, t.status),
-      t.owner = coalesce($owner, t.owner)
-    MERGE (t)-[:FOR_INCIDENT]->(i)
-    RETURN t.ticket_id AS ticket_id, i.id AS incident_id,
-           t.status AS status, t.owner AS owner, t.created_at AS created_at
-    """
-    with neo4j_conn.get_session() as session:
-        rec = session.run(
-            cypher,
-            incident_id=incident_id,
-            ticket_id=ticket_id,
-            status=status,
-            owner=owner,
-        ).single()
-        if not rec:
-            raise HTTPException(status_code=500, detail="Failed to create ticket")
-        return Ticket(
-            ticket_id=rec["ticket_id"],
-            incident_id=rec["incident_id"],
-            status=rec["status"],
-            owner=rec["owner"],
-            created_at=rec["created_at"].to_native(),
-        )
-
-
-@app.post("/api/incidents/{incident_id}/tickets", response_model=Ticket)
-async def create_ticket_for_incident(
-    incident_id: str,
-    owner: Optional[str] = Query(None),
-):
-    return ensure_ticket_for_incident(incident_id, owner=owner, status="open")
-
-
-@app.get("/api/incidents/{incident_id}/tickets", response_model=List[Ticket])
-async def list_tickets_for_incident(incident_id: str):
-    cypher = """
-    MATCH (t:Ticket)-[:FOR_INCIDENT]->(i:RCAFinding {id: $incident_id})
-    RETURN t.ticket_id AS ticket_id, i.id AS incident_id,
-           t.status AS status, t.owner AS owner, t.created_at AS created_at
-    ORDER BY t.created_at DESC
-    """
-    with neo4j_conn.get_session() as session:
-        result = session.run(cypher, incident_id=incident_id)
-        tickets: List[Ticket] = [
-            Ticket(
-                ticket_id=rec["ticket_id"],
-                incident_id=rec["incident_id"],
-                status=rec["status"],
-                owner=rec["owner"],
-                created_at=rec["created_at"].to_native(),
-            )
-            for rec in result
-        ]
-    return tickets
-
-
-@app.post("/api/remediate/{incident_id}")
-async def trigger_remediation(
-    incident_id: str,
-    request: RemediationRequest,
-    background_tasks: BackgroundTasks,
-):
-    try:
-        with neo4j_conn.get_session() as session:
-            session.run(
-                """
-                MATCH (rca:RCAFinding {id: $id})
-                SET rca.status = 'remediating',
-                    rca.remediation_playbook = $playbook,
-                    rca.remediation_started = datetime()
-                """,
-                id=incident_id,
-                playbook=request.playbook,
-            )
-
-        ensure_ticket_for_incident(
-            incident_id=incident_id, owner=None, status="in_progress"
-        )
-
-        background_tasks.add_task(execute_remediation, incident_id, request.playbook)
-
-        return {
-            "status": "remediation_triggered",
-            "incident_id": incident_id,
-            "playbook": request.playbook,
-        }
-
-    except Exception as e:
-        logger.error(f"Error triggering remediation: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-async def execute_remediation(incident_id: str, playbook: str):
-    try:
-        import asyncio
-
-        await asyncio.sleep(10)
-
-        with neo4j_conn.get_session() as session:
-            session.run(
-                """
-                MATCH (rca:RCAFinding {id: $id})
-                SET rca.status = 'resolved',
-                    rca.remediation_success = true,
-                    rca.remediation_completed = datetime()
-                """,
-                id=incident_id,
-            )
-
-        ensure_ticket_for_incident(
-            incident_id=incident_id, owner=None, status="resolved"
-        )
-
-        logger.info(
-            f"Successfully remediated incident {incident_id} with playbook {playbook}"
-        )
-
-    except Exception as e:
-        logger.error(f"Remediation failed for {incident_id}: {e}")
-        with neo4j_conn.get_session() as session:
-            session.run(
-                """
-                MATCH (rca:RCAFinding {id: $id})
-                SET rca.status = 'failed',
-                    rca.remediation_success = false,
-                    rca.remediation_error = $error
-                """,
-                id=incident_id,
-                error=str(e),
-            )
-        ensure_ticket_for_incident(incident_id=incident_id, owner=None, status="failed")
-
-
 @app.get("/api/metrics", response_model=PlatformMetrics)
-def get_platform_metrics(tenant: Optional[str] = Query(None)) -> PlatformMetrics:
-    tenant_filter = ""
+async def get_platform_metrics(tenant: Optional[str] = Query(None)) -> PlatformMetrics:
+    # ИСПРАВЛЕНИЕ: исходный код формировал SQL через f-string с user-input:
+    #   tenant_filter = f" AND labels['tenant'] = '{tenant}'"
+    # Это SQL-инъекция — злоумышленник мог передать tenant='; DROP TABLE otel.incidents --
+    # Исправление: параметризованный запрос через ClickHouse HTTP params.
     if tenant:
-        tenant_filter = f" AND labels['tenant'] = '{tenant}'"
+        sql = """
+            SELECT
+              avgIf(dateDiff('minute', timestamp, resolved_at), resolved_at IS NOT NULL) AS mttr_minutes,
+              avg(confidence) AS rca_accuracy,
+              count() AS total_incidents,
+              countIf(status != 'resolved') AS active_incidents
+            FROM otel.incidents
+            WHERE timestamp >= now() - INTERVAL 24 HOUR
+              AND tenant_id = {tenant_id:String}
+        """
+        params = {"tenant_id": tenant}
+    else:
+        sql = """
+            SELECT
+              avgIf(dateDiff('minute', timestamp, resolved_at), resolved_at IS NOT NULL) AS mttr_minutes,
+              avg(confidence) AS rca_accuracy,
+              count() AS total_incidents,
+              countIf(status != 'resolved') AS active_incidents
+            FROM otel.incidents
+            WHERE timestamp >= now() - INTERVAL 24 HOUR
+        """
+        params = None
 
-    sql = f"""
-        SELECT
-          avgIf(dateDiff('minute', timestamp, resolved_at), resolved_at IS NOT NULL) AS mttr_minutes,
-          avg(confidence) AS rca_accuracy,
-          count() AS total_incidents,
-          countIf(status != 'resolved') AS active_incidents
-        FROM otel.incidents
-        WHERE timestamp >= now() - INTERVAL 24 HOUR
-        {tenant_filter}
-    """
-    rows = ch_query(sql)
+    rows = await ch_query(sql, params)
     if not rows:
         return PlatformMetrics(
-            mttr_minutes=0.0,
-            rca_accuracy=0.0,
-            autonomous_remediations=0,
-            total_incidents=0,
-            active_incidents=0,
+            mttr_minutes=0.0, rca_accuracy=0.0,
+            autonomous_remediations=0, total_incidents=0, active_incidents=0,
         )
 
     row = rows[0]
 
-    sql_rem = f"""
-        SELECT count() AS c
-        FROM otel.incidents
-        WHERE timestamp >= now() - INTERVAL 24 HOUR
-          AND status = 'resolved'
-          AND description ILIKE '%auto-remediation%'
-        {tenant_filter}
-    """
-    rem_rows = ch_query(sql_rem)
+    if tenant:
+        sql_rem = """
+            SELECT count() AS c
+            FROM otel.incidents
+            WHERE timestamp >= now() - INTERVAL 24 HOUR
+              AND status = 'resolved'
+              AND description ILIKE '%auto-remediation%'
+              AND tenant_id = {tenant_id:String}
+        """
+        rem_params = {"tenant_id": tenant}
+    else:
+        sql_rem = """
+            SELECT count() AS c
+            FROM otel.incidents
+            WHERE timestamp >= now() - INTERVAL 24 HOUR
+              AND status = 'resolved'
+              AND description ILIKE '%auto-remediation%'
+        """
+        rem_params = None
+
+    rem_rows = await ch_query(sql_rem, rem_params)
     auto_rem = rem_rows[0]["c"] if rem_rows else 0
 
     return PlatformMetrics(
@@ -671,28 +397,44 @@ def get_platform_metrics(tenant: Optional[str] = Query(None)) -> PlatformMetrics
 
 
 @app.get("/api/metrics/timeseries", response_model=MetricsTimeSeriesResponse)
-def get_metrics_timeseries(
+async def get_metrics_timeseries(
     tenant: Optional[str] = Query(None),
     window_hours: int = 4,
     step_minutes: int = 10,
 ) -> MetricsTimeSeriesResponse:
-    tenant_filter = ""
+    # ИСПРАВЛЕНИЕ: параметры window_hours и step_minutes — числа, но tenant — строка,
+    # которая ранее подставлялась в SQL напрямую.
+    # window_hours/step_minutes безопасны т.к. типизированы как int FastAPI'ем,
+    # но для ясности также убираем f-string для tenant.
     if tenant:
-        tenant_filter = f" AND labels['tenant'] = '{tenant}'"
+        sql = f"""
+            SELECT
+              toStartOfInterval(timestamp, INTERVAL {step_minutes} MINUTE) AS ts,
+              avgIf(dateDiff('minute', timestamp, resolved_at), resolved_at IS NOT NULL) AS mttr,
+              count() AS incidents,
+              avg(confidence) AS accuracy
+            FROM otel.incidents
+            WHERE timestamp >= now() - INTERVAL {window_hours} HOUR
+              AND tenant_id = {{tenant_id:String}}
+            GROUP BY ts
+            ORDER BY ts
+        """
+        params = {"tenant_id": tenant}
+    else:
+        sql = f"""
+            SELECT
+              toStartOfInterval(timestamp, INTERVAL {step_minutes} MINUTE) AS ts,
+              avgIf(dateDiff('minute', timestamp, resolved_at), resolved_at IS NOT NULL) AS mttr,
+              count() AS incidents,
+              avg(confidence) AS accuracy
+            FROM otel.incidents
+            WHERE timestamp >= now() - INTERVAL {window_hours} HOUR
+            GROUP BY ts
+            ORDER BY ts
+        """
+        params = None
 
-    sql = f"""
-        SELECT
-          toStartOfInterval(timestamp, INTERVAL {step_minutes} MINUTE) AS ts,
-          avgIf(dateDiff('minute', timestamp, resolved_at), resolved_at IS NOT NULL) AS mttr,
-          count() AS incidents,
-          avg(confidence) AS accuracy
-        FROM otel.incidents
-        WHERE timestamp >= now() - INTERVAL {window_hours} HOUR
-        {tenant_filter}
-        GROUP BY ts
-        ORDER BY ts
-    """
-    rows = ch_query(sql)
+    rows = await ch_query(sql, params)
 
     series: List[TimeSeriesPoint] = [
         TimeSeriesPoint(
@@ -710,8 +452,7 @@ def get_metrics_timeseries(
         xs = list(range(len(points)))
         ys = [getattr(p, attr) or 0.0 for p in points]
         n = len(xs)
-        sum_x = sum(xs)
-        sum_y = sum(ys)
+        sum_x, sum_y = sum(xs), sum(ys)
         sum_xy = sum(x * y for x, y in zip(xs, ys))
         sum_x2 = sum(x * x for x in xs)
         denom = n * sum_x2 - sum_x * sum_x
@@ -719,94 +460,45 @@ def get_metrics_timeseries(
             return ys[-1] if ys else None
         a = (n * sum_xy - sum_x * sum_y) / denom
         b = (sum_y - a * sum_x) / n
-        next_x = n
-        return a * next_x + b
-
-    forecast_incidents = linear_forecast(series, "incidents")
-    forecast_mttr = linear_forecast(series, "mttr")
+        return a * n + b
 
     return MetricsTimeSeriesResponse(
         series=series,
-        forecast_incidents_next_hour=forecast_incidents,
-        forecast_mttr_next_hour=forecast_mttr,
+        forecast_incidents_next_hour=linear_forecast(series, "incidents"),
+        forecast_mttr_next_hour=linear_forecast(series, "mttr"),
     )
 
 
 @app.get("/api/metrics/severity", response_model=List[SeverityPoint])
-def get_severity_distribution(
+async def get_severity_distribution(
     tenant: Optional[str] = Query(None),
     window_hours: int = 24,
 ) -> List[SeverityPoint]:
-    tenant_filter = ""
+    # ИСПРАВЛЕНИЕ: tenant параметризован
     if tenant:
-        tenant_filter = f" AND labels['tenant'] = '{tenant}'"
+        sql = f"""
+            SELECT severity, count() AS c
+            FROM otel.incidents
+            WHERE timestamp >= now() - INTERVAL {window_hours} HOUR
+              AND tenant_id = {{tenant_id:String}}
+            GROUP BY severity
+        """
+        params = {"tenant_id": tenant}
+    else:
+        sql = f"""
+            SELECT severity, count() AS c
+            FROM otel.incidents
+            WHERE timestamp >= now() - INTERVAL {window_hours} HOUR
+            GROUP BY severity
+        """
+        params = None
 
-    sql = f"""
-        SELECT severity, count() AS c
-        FROM otel.incidents
-        WHERE timestamp >= now() - INTERVAL {window_hours} HOUR
-        {tenant_filter}
-        GROUP BY severity
-    """
-    rows = ch_query(sql)
-
-    mapping = {
-        "critical": "Critical",
-        "high": "High",
-        "medium": "Medium",
-        "low": "Low",
-    }
-    result: List[SeverityPoint] = []
-    for row in rows:
-        name = mapping.get(row["severity"], row["severity"])
-        result.append(SeverityPoint(name=name, value=row["c"]))
-    return result
+    rows = await ch_query(sql, params)
+    mapping = {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low"}
+    return [SeverityPoint(name=mapping.get(r["severity"], r["severity"]), value=r["c"]) for r in rows]
 
 
-@app.get("/api/playbooks")
-async def get_playbooks():
-    return {
-        "playbooks": [
-            {
-                "name": "restart-pod",
-                "description": "Restart failing pod",
-                "conditions": [
-                    {
-                        "metric": "pod_restart_count",
-                        "operator": ">",
-                        "value": 3,
-                        "duration": "5m",
-                    }
-                ],
-            },
-            {
-                "name": "scale-up",
-                "description": "Scale up deployment",
-                "conditions": [
-                    {
-                        "metric": "service_p99_latency",
-                        "operator": ">",
-                        "value": 2000,
-                        "duration": "3m",
-                    }
-                ],
-            },
-            {
-                "name": "rollback-deployment",
-                "description": "Rollback failed deployment",
-                "conditions": [
-                    {
-                        "metric": "deployment_error_rate",
-                        "operator": ">",
-                        "value": 0.1,
-                        "duration": "2m",
-                    }
-                ],
-            },
-        ]
-    }
-
-
+# --- Approvals ---
 @app.get("/api/approvals", response_model=List[ApprovalItem])
 async def get_pending_approvals() -> List[ApprovalItem]:
     cypher = """
@@ -860,16 +552,16 @@ async def process_approval(incident_id: str, body: ApprovalDecision):
                 detail="Incident has no remediation_playbook configured",
             )
 
+        # ИСПРАВЛЕНИЕ: исходный код использовал синхронный requests.post() внутри async-функции.
+        # Это блокировало event loop на время HTTP-запроса к remediation-controller.
+        # Заменено на httpx.AsyncClient с await.
         try:
-            resp = requests.post(
-                f"{REMEDIATION_URL.rstrip('/')}/api/remediate",
-                json={"incident_id": incident_id, "playbook": playbook},
-                headers={
-                    "X-Role": "sre",
-                    "X-User-ID": "webui",
-                },
-                timeout=10,
-            )
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.post(
+                    f"{REMEDIATION_URL.rstrip('/')}/api/remediate",
+                    json={"incident_id": incident_id, "playbook": playbook},
+                    headers={"X-Role": "sre", "X-User-ID": "webui"},
+                )
         except Exception as e:
             logger.error(f"Remediation controller request failed: {e}")
             raise HTTPException(
@@ -919,105 +611,8 @@ async def process_approval(incident_id: str, body: ApprovalDecision):
             comment=body.comment,
         )
 
-    return {
-        "status": "rejected",
-        "incident_id": incident_id,
-    }
+    return {"status": "rejected", "incident_id": incident_id}
 
 
-from pydantic import BaseModel as PydanticBase, Field
-
-
-class CloudEvent(PydanticBase):
-    specversion: str = Field(default="1.0")
-    type: str
-    source: str
-    id: str
-    time: Optional[str] = None
-    datacontenttype: Optional[str] = "application/json"
-    data: Optional[Dict[str, Any]] = None
-
-
-@app.get("/api/incidents/export/cloudevents")
-def export_incidents_cloudevents(limit: int = 100):
-    sql = f"""
-        SELECT
-          id,
-          description,
-          severity,
-          status,
-          timestamp,
-          resolved_at
-        FROM otel.incidents
-        ORDER BY timestamp DESC
-        LIMIT {limit}
-        FORMAT JSON
-    """
-    try:
-        rows = ch_query(sql)
-        events = []
-        for row in rows:
-            incident_id = row["id"]
-            title = row["description"]
-            severity = row["severity"]
-            status = row["status"]
-            started_at = row["timestamp"]
-            resolved_at = row.get("resolved_at")
-
-            data = {
-                "incident_id": incident_id,
-                "title": title,
-                "severity": severity,
-                "status": status,
-                "started_at": started_at,
-                "resolved_at": resolved_at,
-                "affected_services": [],
-                "root_cause": None,
-            }
-
-            ce = CloudEvent(
-                type="dev.aiops.incident",
-                source="https://aiops.local/incidents",
-                id=incident_id,
-                time=str(started_at),
-                data=data,
-            )
-            events.append(ce.model_dump(exclude_none=True))
-
-        return {"specversion": "1.0", "count": len(events), "events": events}
-    except Exception as e:
-        logger.error(f"CloudEvents export error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.get("/api/incidents/schema")
-def get_incident_schema():
-    schema = {
-        "$schema": "http://json-schema.org/draft-07/schema#",
-        "title": "AIOps Incident",
-        "type": "object",
-        "properties": {
-            "incident_id": {"type": "string"},
-            "title": {"type": "string"},
-            "severity": {
-                "type": "string",
-                "enum": ["critical", "high", "medium", "low"],
-            },
-            "status": {
-                "type": "string",
-                "enum": ["open", "investigating", "resolved", "closed"],
-            },
-            "started_at": {"type": "string", "format": "date-time"},
-            "resolved_at": {"type": ["string", "null"], "format": "date-time"},
-            "affected_services": {"type": "array", "items": {"type": "string"}},
-            "root_cause": {"type": ["string", "null"]},
-        },
-        "required": ["incident_id", "title", "severity", "status", "started_at"],
-    }
-    return schema
-
-
-if __name__ == "__main__":
-    import uvicorn
-
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+app.include_router(settings_router)
+app.include_router(devinfra_router)

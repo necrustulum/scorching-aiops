@@ -12,19 +12,27 @@ spec:
     metadata:
       labels:
         app: aiops-correlator
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
     spec:
       containers:
       - name: correlator
-        image: ghcr.io/your-org/aiops-correlator:latest
+        # ИСПРАВЛЕНИЕ: заменён плейсхолдер ghcr.io/your-org/ на реальный org из deploy.sh
+        image: ghcr.io/necrustulum/aiops-correlator:latest
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8080
+          name: http
+        - containerPort: 9090
+          name: metrics
         # 1) тянем Kafka/HEURISTICS/ML_URL из ConfigMap
         envFrom:
         - configMapRef:
             name: aiops-correlator-config
 
-        # 2) Neo4j по-прежнему из секрета (как было)
+        # 2) Neo4j из секрета
         env:
         - name: NEO4J_URI
           value: "bolt://neo4j.platform-neo4j.svc:7687"
@@ -47,6 +55,44 @@ spec:
             memory: "512Mi"
             cpu: "500m"
 
+        # ИСПРАВЛЕНИЕ: в исходнике отсутствовали health probes.
+        # Без них Kubernetes не знает о состоянии пода и не перезапускает его при зависании.
+        # По стандартам AIOps/SRE 2025–2026 все production-поды обязаны иметь проbes.
+        readinessProbe:
+          httpGet:
+            path: /api/health
+            port: 8080
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          failureThreshold: 3
+          successThreshold: 1
+          timeoutSeconds: 3
+
+        livenessProbe:
+          httpGet:
+            path: /api/health
+            port: 8080
+          initialDelaySeconds: 30
+          periodSeconds: 20
+          failureThreshold: 3
+          timeoutSeconds: 5
+
+        startupProbe:
+          httpGet:
+            path: /api/health
+            port: 8080
+          initialDelaySeconds: 5
+          periodSeconds: 5
+          failureThreshold: 12   # даёт 60 секунд на старт (12 × 5s)
+          timeoutSeconds: 3
+
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          capabilities:
+            drop: ["ALL"]
+
 ---
 apiVersion: v1
 kind: Service
@@ -59,3 +105,7 @@ spec:
   ports:
   - port: 8080
     targetPort: 8080
+    name: http
+  - port: 9090
+    targetPort: 9090
+    name: metrics

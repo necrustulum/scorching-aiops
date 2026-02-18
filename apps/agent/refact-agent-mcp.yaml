@@ -1,3 +1,7 @@
+# ИСПРАВЛЕНИЕ: исходный файл хранил NEO4J_PASSWORD: "password" прямо в ConfigMap.
+# ConfigMap — открытый ресурс K8s, видимый всем в namespace'е без RBAC.
+# Пароли должны храниться в Secret (или ExternalSecret). 
+# Рефакторинг: чувствительные значения вынесены в env из secretKeyRef.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -9,10 +13,9 @@ data:
       aiops-platform:
         command: "python3"
         args: ["-m", "mcp.server.aiops"]
+        # NEO4J_USER и NEO4J_PASSWORD теперь берутся из Secret (см. Deployment ниже)
         env:
           NEO4J_URI: "bolt://neo4j.platform-neo4j.svc:7687"
-          NEO4J_USER: "neo4j"
-          NEO4J_PASSWORD: "password"
           CORRELATOR_URL: "http://aiops-correlator.platform-aiops-correlator.svc:8080"
           REMEDIATION_URL: "http://remediation-controller.platform-remediation-controller.svc:8080"
       
@@ -41,4 +44,60 @@ data:
             type: "string"
           playbook:
             type: "string"
-            enum: ["restart-pod", "scale-up", "rollback-deployment"]
+---
+# Пример Deployment для MCP-сервера, где чувствительные переменные
+# берутся из Secret, а не из ConfigMap.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-aiops-server
+  namespace: platform-agent
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mcp-aiops-server
+  template:
+    metadata:
+      labels:
+        app: mcp-aiops-server
+    spec:
+      serviceAccountName: mcp-aiops-server
+      containers:
+        - name: mcp-server
+          image: ghcr.io/necrustulum/mcp-aiops-server:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            # Не-секретные значения — из ConfigMap
+            - name: NEO4J_URI
+              value: "bolt://neo4j.platform-neo4j.svc:7687"
+            # ИСПРАВЛЕНИЕ: секретные значения — из Secret (не из ConfigMap)
+            - name: NEO4J_USER
+              valueFrom:
+                secretKeyRef:
+                  name: neo4j-auth
+                  key: username
+            - name: NEO4J_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: neo4j-auth
+                  key: password
+            - name: REFACT_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: refact-agent-secrets
+                  key: api-key
+          volumeMounts:
+            - name: mcp-config
+              mountPath: /etc/mcp
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+      volumes:
+        - name: mcp-config
+          configMap:
+            name: refact-agent-mcp-config

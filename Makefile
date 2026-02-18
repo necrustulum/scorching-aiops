@@ -1,24 +1,29 @@
 .PHONY: build push deploy test clean
 
+# ИСПРАВЛЕНИЕ: было ghcr.io/your-org/ — плейсхолдер, несовместимый с реальными push/pull.
+# Остальные файлы (deploy.sh, services/aiops-operator/k8s/deployment.yaml)
+# используют ghcr.io/necrustulum/ — приведены к единому значению.
+REGISTRY ?= ghcr.io/necrustulum
+
 # Build all services
 build:
 	@echo "Building AIOps correlator..."
 	cd services/aiops-correlator && go build -o aiops-correlator main.go
-	docker build -t ghcr.io/your-org/aiops-correlator:latest services/aiops-correlator
+	docker build -t $(REGISTRY)/aiops-correlator:latest services/aiops-correlator
 	
 	@echo "Building remediation controller..."
 	cd services/remediation-controller && go build -o remediation-controller main.go  
-	docker build -t ghcr.io/your-org/remediation-controller:latest services/remediation-controller
+	docker build -t $(REGISTRY)/remediation-controller:latest services/remediation-controller
 	
 	@echo "Building web UI..."
 	cd apps/webui/frontend && npm run build
-	docker build -t ghcr.io/your-org/aiops-webui:latest apps/webui/frontend
+	docker build -t $(REGISTRY)/aiops-webui:latest apps/webui/frontend
 
 # Push images to registry
 push:
-	docker push ghcr.io/your-org/aiops-correlator:latest
-	docker push ghcr.io/your-org/remediation-controller:latest
-	docker push ghcr.io/your-org/aiops-webui:latest
+	docker push $(REGISTRY)/aiops-correlator:latest
+	docker push $(REGISTRY)/remediation-controller:latest
+	docker push $(REGISTRY)/aiops-webui:latest
 
 # Deploy to cluster
 deploy:
@@ -53,3 +58,5 @@ help:
 	@echo "  clean    - Clean build artifacts"
 	@echo "  deps     - Install dependencies"
 	@echo "  setup    - Complete setup (deps + build + push + deploy)"
+	@echo ""
+	@echo "Override registry: make build REGISTRY=your-registry.io/your-org"

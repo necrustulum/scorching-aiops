@@ -1,0 +1,90 @@
+# =============================================================================
+# ПУТЬ: services/neuro-symbolic-reasoner/deployment.yaml
+# =============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: neuro-symbolic-reasoner
+  namespace: platform-ml
+  labels:
+    app: neuro-symbolic-reasoner
+    component: reasoning
+    tier: ml
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: neuro-symbolic-reasoner
+  template:
+    metadata:
+      labels:
+        app: neuro-symbolic-reasoner
+        component: reasoning
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+      - name: reasoner
+        image: ghcr.io/necrustulum/neuro-symbolic-reasoner:latest
+        imagePullPolicy: Always
+        ports:
+        - containerPort: 8080
+          name: http
+          protocol: TCP
+        env:
+        - name: CLICKHOUSE_URL
+          value: "http://clickhouse.platform-clickhouse:8123"
+        - name: LLM_ROUTER_URL
+          value: "http://llm-router.platform-ml:8080"
+        - name: LOG_LEVEL
+          value: "INFO"
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "100m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 20
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 10
+          periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: false
+          runAsNonRoot: true
+          runAsUser: 1000
+          capabilities:
+            drop:
+            - ALL
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: neuro-symbolic-reasoner
+  namespace: platform-ml
+  labels:
+    app: neuro-symbolic-reasoner
+spec:
+  type: ClusterIP
+  selector:
+    app: neuro-symbolic-reasoner
+  ports:
+  - port: 8080
+    targetPort: 8080
+    protocol: TCP
+    name: http

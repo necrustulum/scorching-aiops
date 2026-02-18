@@ -1,4 +1,7 @@
-FROM python:3.11-slim
+# ИСПРАВЛЕНИЕ: было python:3.11-slim, тогда как prod-образ использует python:3.13-slim.
+# Расхождение версий Python между dev и prod приводит к непредсказуемому поведению
+# (различия в asyncio, type hints, стандартной библиотеке).
+FROM python:3.13-slim
 
 WORKDIR /app
 

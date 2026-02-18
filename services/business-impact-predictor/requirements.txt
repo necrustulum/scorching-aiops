@@ -1,0 +1,14 @@
+# =============================================================================
+# ПУТЬ: services/business-impact-predictor/requirements.txt
+# =============================================================================
+
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+httpx==0.28.1
+pandas==2.2.3
+numpy==2.2.1
+prophet==1.1.6
+scikit-learn==1.6.1
+prometheus-client==0.21.1
+pydantic==2.10.4
+python-multipart==0.0.20

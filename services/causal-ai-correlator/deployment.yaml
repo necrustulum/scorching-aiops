@@ -1,0 +1,112 @@
+# =============================================================================
+# ПУТЬ: services/causal-ai-correlator/deployment.yaml
+# =============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: causal-ai-correlator
+  namespace: platform-aiops-correlator
+  labels:
+    app: causal-ai-correlator
+    component: correlation
+    tier: analysis
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: causal-ai-correlator
+  template:
+    metadata:
+      labels:
+        app: causal-ai-correlator
+        component: correlation
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: causal-ai
+        image: ghcr.io/necrustulum/causal-ai-correlator:latest
+        imagePullPolicy: Always
+        ports:
+        - containerPort: 8080
+          name: http
+          protocol: TCP
+        env:
+        - name: CLICKHOUSE_URL
+          value: "http://clickhouse.platform-clickhouse:8123"
+        - name: NEO4J_URL
+          value: "bolt://neo4j.platform-neo4j:7687"
+        - name: LOG_LEVEL
+          value: "INFO"
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+          limits:
+            memory: "2Gi"
+            cpu: "1000m"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 15
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 2
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: false
+          runAsNonRoot: true
+          runAsUser: 1000
+          capabilities:
+            drop:
+            - ALL
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: causal-ai-correlator
+  namespace: platform-aiops-correlator
+  labels:
+    app: causal-ai-correlator
+spec:
+  type: ClusterIP
+  selector:
+    app: causal-ai-correlator
+  ports:
+  - port: 8080
+    targetPort: 8080
+    protocol: TCP
+    name: http
+---
+apiVersion: v1
+kind: ServiceMonitor
+metadata:
+  name: causal-ai-correlator
+  namespace: platform-aiops-correlator
+  labels:
+    app: causal-ai-correlator
+spec:
+  selector:
+    matchLabels:
+      app: causal-ai-correlator
+  endpoints:
+  - port: http
+    path: /metrics
+    interval: 30s

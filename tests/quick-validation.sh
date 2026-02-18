@@ -55,4 +55,6 @@ rm test-kind.yaml
 
 echo "✅ Kind cluster test OK"
 
-echo "`n🎉 QUICK VALIDATION COMPLETED SUCCESSFULLY"
+# ИСПРАВЛЕНИЕ: было: echo "`n🎉 QUICK VALIDATION COMPLETED SUCCESSFULLY"
+#   → незакрытый backtick запускал subshell и ломал скрипт
+echo $'\n🎉 QUICK VALIDATION COMPLETED SUCCESSFULLY'

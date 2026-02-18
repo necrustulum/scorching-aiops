@@ -13,10 +13,53 @@ spec:
     server: 'https://kubernetes.default.svc'
   - namespace: 'argocd'
     server: 'https://kubernetes.default.svc'
+  - namespace: 'kafka'
+    server: 'https://kubernetes.default.svc'
+  - namespace: 'kube-system'
+    server: 'https://kubernetes.default.svc'
+  - namespace: 'aiops-system'
+    server: 'https://kubernetes.default.svc'
 
+  # ИСПРАВЛЕНИЕ: исходный вариант разрешал любые cluster-scoped ресурсы (group: '*', kind: '*').
+  # Это значит ArgoCD мог применить ClusterRole, ClusterRoleBinding, CRD, Node, StorageClass —
+  # любой кластерный ресурс без ограничений, что является нарушением принципа наименьших привилегий.
+  # По стандартам GitOps (OpenGitOps 2025): whitelist должен перечислять только нужные виды.
   clusterResourceWhitelist:
-  - group: '*'
-    kind: '*'
+  # Namespaces — нужны для создания namespace'ов через ArgoCD
+  - group: ''
+    kind: Namespace
+  # CRDs — нужны для установки операторов (Strimzi, Tetragon, ESO, ArgoRollouts)
+  - group: 'apiextensions.k8s.io'
+    kind: CustomResourceDefinition
+  # RBAC кластерного уровня
+  - group: 'rbac.authorization.k8s.io'
+    kind: ClusterRole
+  - group: 'rbac.authorization.k8s.io'
+    kind: ClusterRoleBinding
+  # Strimzi Kafka Operator
+  - group: 'kafka.strimzi.io'
+    kind: Kafka
+  - group: 'kafka.strimzi.io'
+    kind: KafkaTopic
+  # Tetragon (Cilium eBPF)
+  - group: 'cilium.io'
+    kind: TracingPolicy
+  - group: 'cilium.io'
+    kind: TracingPolicyNamespaced
+  # Argo Rollouts
+  - group: 'argoproj.io'
+    kind: ClusterAnalysisTemplate
+  # ESO ClusterSecretStore
+  - group: 'external-secrets.io'
+    kind: ClusterSecretStore
+  - group: 'external-secrets.io'
+    kind: ClusterExternalSecret
+  # Storage
+  - group: 'storage.k8s.io'
+    kind: StorageClass
+  # AIOps Operator CRD
+  - group: 'aiops.platform'
+    kind: SelfHealingPolicy
 
   namespaceResourceWhitelist:
   - group: '*'

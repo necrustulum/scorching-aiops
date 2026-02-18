@@ -128,7 +128,15 @@ data:
     
     security:
       networkPolicies: true
-      podSecurityPolicy: true
+      # ИСПРАВЛЕНИЕ: podSecurityPolicy удалён в Kubernetes 1.25 (август 2022).
+      # В K8s 1.25+ используется Pod Security Admission (PSA) через labels на namespace'ах.
+      # Заменили podSecurityPolicy: true на podSecurityAdmission ниже.
+      # Применяйте labels к namespace'ам через отдельный manifest (см. platform-psa-labels.yaml).
+      podSecurityPolicy: false        # устаревшее поле, оставлено для совместимости Helm-чарта
+      podSecurityAdmission:
+        enforce: restricted           # restricted / baseline / privileged
+        warn: restricted
+        audit: restricted
       auditLogging: true
       backupEncryption: true
     
@@ -139,3 +147,62 @@ data:
       agent_integration: true
       chaos_testing: false
       backup_enabled: true
+---
+# PSA-метки на критические namespace'ы (требует K8s 1.23+).
+# ИСПРАВЛЕНИЕ: вместо PodSecurityPolicy используем Pod Security Admission labels.
+# Уровень "restricted" — наиболее безопасный (запрет root, seccomp, capabilities).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-aiops-correlator
+  labels:
+    kubernetes.io/metadata.name: platform-aiops-correlator
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted
+    aiops.platform/needs-neo4j: "true"
+    aiops.platform/needs-clickhouse: "true"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-remediation-controller
+  labels:
+    kubernetes.io/metadata.name: platform-remediation-controller
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted
+    aiops.platform/needs-neo4j: "true"
+    aiops.platform/needs-clickhouse: "true"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-webui
+  labels:
+    kubernetes.io/metadata.name: platform-webui
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted
+    aiops.platform/needs-neo4j: "true"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-ml
+  labels:
+    kubernetes.io/metadata.name: platform-ml
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-agent-server
+  labels:
+    kubernetes.io/metadata.name: platform-agent-server
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted
+    aiops.platform/needs-clickhouse: "true"

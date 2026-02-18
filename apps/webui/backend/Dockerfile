@@ -7,7 +7,8 @@ FROM python:3.13-slim AS base
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-    gcc \
+    build-essential \
+    python3-dev \
     libpq-dev \
     && rm -rf /var/lib/apt/lists/*
 
@@ -20,9 +21,11 @@ FROM base AS deps
 
 COPY requirements.txt ./
 
-# Install with cache mount
+# ИСПРАВЛЕНИЕ: убрали --no-cache-dir, которое противоречит --mount=type=cache.
+# --mount=type=cache монтирует постоянный кэш pip в /root/.cache/pip,
+# а --no-cache-dir запрещает pip его использовать — эти флаги взаимоисключают друг друга.
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install --no-cache-dir -r requirements.txt
+    pip install -r requirements.txt
 
 # ============================================
 # Stage 3: Production

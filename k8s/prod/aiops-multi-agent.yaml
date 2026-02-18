@@ -1,8 +1,16 @@
+# ИСПРАВЛЕНИЕ: исходный файл использовал namespace: platform-aiops,
+# который нигде не объявлен — ни в platform.yaml, ни в platform-prod.yaml,
+# ни в каком-либо другом манифесте. Pod просто не мог появиться.
+# По соглашению проекта все namespace'ы начинаются с platform-*.
+# aiops-correlator уже использует platform-aiops-correlator, поэтому
+# multi-agent сервис логично разместить туда же или в platform-ml.
+# Выбрали platform-ml, так как multi-agent — ML-оркестратор.
+# Если нужен отдельный namespace — добавьте его в platform.yaml и platform-prod.yaml.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: aiops-multi-agent
-  namespace: platform-aiops
+  namespace: platform-ml   # было: platform-aiops (несуществующий namespace)
 spec:
   replicas: 2
   selector:
@@ -12,12 +20,18 @@ spec:
     metadata:
       labels:
         app: aiops-multi-agent
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
     spec:
       containers:
         - name: coordinator
-          image: your-registry/aiops-multi-agent:latest
+          # ИСПРАВЛЕНИЕ: заменён плейсхолдер your-registry на реальный реестр
+          image: ghcr.io/necrustulum/aiops-multi-agent:latest
+          imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8000
+              name: http
           env:
             - name: OPENAI_API_KEY
               valueFrom:
@@ -60,15 +74,21 @@ spec:
               port: 8000
             initialDelaySeconds: 10
             periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: aiops-multi-agent
-  namespace: platform-aiops
+  namespace: platform-ml   # было: platform-aiops
 spec:
   selector:
     app: aiops-multi-agent
   ports:
     - port: 8000
       targetPort: 8000
+      name: http

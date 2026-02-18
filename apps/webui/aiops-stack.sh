@@ -66,6 +66,31 @@ get_env_label() {
     fi
 }
 
+# ✅ Исправлено: Раздельные функции для deps и app контейнеров
+get_deps_container_name() {
+    local service=$1  # neo4j или clickhouse
+    echo "aiops-${service}-dev"  # Всегда dev, так как docker-compose.deps.yml захардкожен
+}
+
+get_app_container_name() {
+    local service=$1  # backend или frontend
+    if [ "$ENV_MODE" = "prod" ]; then
+        echo "aiops-${service}-prod"
+    else
+        echo "aiops-${service}-dev"
+    fi
+}
+
+# Обратная совместимость
+get_container_name() {
+    local service=$1
+    case "$service" in
+        neo4j|clickhouse) get_deps_container_name "$service" ;;
+        backend|frontend) get_app_container_name "$service" ;;
+        *) echo "aiops-${service}-dev" ;;  # fallback
+    esac
+}
+
 # ============================================
 # PREREQUISITES
 # ============================================
@@ -96,9 +121,11 @@ fix_clickhouse() {
     # Check if all required tables exist
     local required_tables=("incidents" "evaluation_runs" "metrics" "audit_logs" "agent_audit")
     local missing_tables=()
+    
+    local CH_CONTAINER=$(get_deps_container_name "clickhouse")  # ✅ Всегда dev
 
     for table in "${required_tables[@]}"; do
-        if ! podman exec aiops-clickhouse-dev clickhouse-client \
+        if ! podman exec "$CH_CONTAINER" clickhouse-client \
             --query "EXISTS TABLE otel.$table" 2>/dev/null | grep -q "1"; then
             missing_tables+=("$table")
         fi
@@ -116,7 +143,7 @@ fix_clickhouse() {
         if [ -f "$script" ]; then
             script_name=$(basename "$script")
             log "📝 Применение $script_name..."
-            if podman exec -i aiops-clickhouse-dev clickhouse-client --multiquery < "$script"; then
+            if podman exec -i "$CH_CONTAINER" clickhouse-client --multiquery < "$script"; then
                 print_success "$script_name применен"
             else
                 print_error "Ошибка $script_name"
@@ -128,7 +155,7 @@ fix_clickhouse() {
     # Verify
     print_info "Проверка таблиц..."
     for table in "${required_tables[@]}"; do
-        if podman exec aiops-clickhouse-dev clickhouse-client \
+        if podman exec "$CH_CONTAINER" clickhouse-client \
             --query "EXISTS TABLE otel.$table" 2>/dev/null | grep -q "1"; then
             print_success "✓ $table"
         else
@@ -148,9 +175,20 @@ wait_for_healthy() {
     log "⏳ Ожидание $container..."
 
     while [ $elapsed -lt $timeout ]; do
+        # Healthcheck
         if podman inspect "$container" --format='{{.State.Health.Status}}' 2>/dev/null | grep -q "healthy"; then
-            print_success "$container готов"
-            return 0
+            # ✅ НОВОЕ: Дополнительная проверка для Neo4j
+            if [[ "$container" == *"neo4j"* ]]; then
+                if podman exec "$container" cypher-shell -u neo4j -p password "RETURN 1" > /dev/null 2>&1; then
+                    print_success "$container готов (bolt:// OK)"
+                    return 0
+                else
+                    log "Neo4j healthcheck OK, но bolt:// ещё не готов..."
+                fi
+            else
+                print_success "$container готов"
+                return 0
+            fi
         fi
 
         if podman ps --filter "name=$container" --filter "status=running" --format '{{.Names}}' 2>/dev/null | grep -q "$container"; then
@@ -174,8 +212,11 @@ start_deps() {
     cd "$SCRIPT_DIR"
     podman-compose -f docker-compose.deps.yml up -d
 
-    wait_for_healthy "aiops-neo4j-dev" 60
-    wait_for_healthy "aiops-clickhouse-dev" 60
+    local NEO4J_CONTAINER=$(get_deps_container_name "neo4j")
+    local CH_CONTAINER=$(get_deps_container_name "clickhouse")
+
+    wait_for_healthy "$NEO4J_CONTAINER" 60
+    wait_for_healthy "$CH_CONTAINER" 60
 
     sleep 5
     fix_clickhouse
@@ -192,16 +233,8 @@ start_webui() {
     log "⏳ Ожидание (20 сек)..."
     sleep 20
 
-    # ✅ ИСПРАВЛЕНО: динамические имена контейнеров
-    local CONTAINER_SUFFIX
-    if [ "$ENV_MODE" = "prod" ]; then
-        CONTAINER_SUFFIX="prod"
-    else
-        CONTAINER_SUFFIX="dev"
-    fi
-
     for service in backend frontend; do
-        container="aiops-${service}-${CONTAINER_SUFFIX}"
+        container=$(get_app_container_name "$service")  # ✅ Зависит от ENV_MODE
         if podman ps --filter "name=$container" --filter "status=running" --format '{{.Names}}' | grep -q "$container"; then
             print_success "$container запущен"
         else
@@ -209,14 +242,16 @@ start_webui() {
             return 1
         fi
     done
+
+    # Healthcheck warning: `HEALTHCHECK is not supported for OCI image format` — это нормально для Podman, просто warning.
 }
 
 stop_all() {
     print_header "Остановка $(get_env_label)"
 
     cd "$SCRIPT_DIR"
-    podman-compose -f "$(get_compose_file)" down 2>/dev/null || true
-    podman-compose -f docker-compose.deps.yml down 2>/dev/null || true
+    podman-compose -f "$(get_compose_file)" down >/dev/null 2>&1 || true
+    podman-compose -f docker-compose.deps.yml down >/dev/null 2>&1 || true
 
     print_success "Остановлено"
 }
@@ -224,6 +259,71 @@ stop_all() {
 # ============================================
 # COMMANDS
 # ============================================
+seed_production_data() {
+    if [ "$ENV_MODE" != "prod" ]; then
+        return 0
+    fi
+
+    print_header "Seed Production Data"
+
+    # ✅ Deps всегда dev
+    local CH_CONTAINER=$(get_deps_container_name "clickhouse")
+    local NEO4J_CONTAINER=$(get_deps_container_name "neo4j")
+
+    # ClickHouse: test incidents
+    print_info "Создание тестовых инцидентов в ClickHouse..."
+    
+    # ✅ Исправлено: используем echo с явными переносами строк
+    local SQL="INSERT INTO otel.incidents (incident_id, timestamp, severity, status, type, description, affected_service, namespace, tenant_id, confidence, resolved_at) VALUES"
+    SQL+=" ('inc-prod-001', now64(3) - INTERVAL 30 MINUTE, 'high', 'new', 'pod_crashloop', 'Frontend pod crashloop detected', 'frontend', 'apps', 'production', 0.92, NULL),"
+    SQL+=" ('inc-prod-002', now64(3) - INTERVAL 1 HOUR, 'medium', 'investigating', 'high_latency', 'API latency spike > 2s', 'api', 'default', 'production', 0.85, NULL);"
+    
+    if ! echo "$SQL" | podman exec -i "$CH_CONTAINER" clickhouse-client --multiquery; then
+        print_error "Не удалось создать инциденты в ClickHouse"
+        return 1
+    fi
+    print_success "Инциденты созданы"
+
+    # Neo4j: RCA graph
+    print_info "Создание RCA графа в Neo4j..."
+    
+    if ! podman exec -i "$NEO4J_CONTAINER" cypher-shell -u neo4j -p password <<'CYPHER_EOF'
+CREATE (rca1:RCAFinding {
+  id: 'inc-prod-001',
+  type: 'pod_crashloop',
+  confidence: 0.92,
+  timestamp: datetime(),
+  description: 'Frontend pod crashloop detected',
+  severity: 'high',
+  status: 'new',
+  tenant: 'production',
+  namespace: 'apps'
+});
+
+CREATE (rca2:RCAFinding {
+  id: 'inc-prod-002',
+  type: 'high_latency',
+  confidence: 0.85,
+  timestamp: datetime(),
+  description: 'API latency spike > 2s',
+  severity: 'medium',
+  status: 'investigating',
+  tenant: 'production'
+});
+
+CREATE (pod:Pod {name: 'frontend-xyz', namespace: 'apps'});
+MATCH (rca:RCAFinding {id: 'inc-prod-001'}), (p:Pod {name: 'frontend-xyz'})
+CREATE (rca)-[:AFFECTS]->(p);
+CYPHER_EOF
+    then
+        print_error "Не удалось создать граф в Neo4j"
+        return 1
+    fi
+    print_success "RCA граф создан"
+
+    print_success "Seed данные созданы"
+}
+
 cmd_init() {
     print_header "Инициализация $(get_env_label)"
 
@@ -235,6 +335,9 @@ cmd_init() {
 
     start_deps
     start_webui
+
+    # ✅ НОВОЕ: Seed данных для прода
+    seed_production_data
 
     print_success "Готово!"
     cmd_status
@@ -283,10 +386,12 @@ cmd_logs() {
         podman-compose -f "$(get_compose_file)" logs -f
     else
         case $service in
-            backend)    podman logs -f aiops-backend-dev ;;
-            frontend)   podman logs -f aiops-frontend-dev ;;
-            neo4j)      podman logs -f aiops-neo4j-dev ;;
-            clickhouse) podman logs -f aiops-clickhouse-dev ;;
+            backend|frontend)
+                podman logs -f "$(get_app_container_name "$service")"
+                ;;
+            neo4j|clickhouse)
+                podman logs -f "$(get_deps_container_name "$service")"
+                ;;
             *)
                 print_error "Неизвестный сервис: $service"
                 exit 1
@@ -324,7 +429,7 @@ cmd_clean() {
     podman stop $(podman ps -q --filter "name=aiops") 2>/dev/null || true
     podman rm -f $(podman ps -aq --filter "name=aiops") 2>/dev/null || true
     podman pod rm -f $(podman pod ps -q) 2>/dev/null || true
-    podman volume rm webui_neo4j_data webui_clickhouse_data 2>/dev/null || true
+    podman volume rm webui_neo4j_data webui_clickhouse_data webui_neo4j_logs webui_clickhouse_logs 2>/dev/null || true
 
     print_success "Очищено"
 }
@@ -334,11 +439,26 @@ cmd_health() {
 
     local failed=0
 
-    # Backend
+    # Backend (расширенная проверка)
     if response=$(curl -sf http://localhost:8000/api/health 2>&1); then
         status=$(echo "$response" | jq -r '.status' 2>/dev/null || echo "unknown")
         if [ "$status" = "healthy" ]; then
             print_success "Backend: healthy"
+            
+            # ✅ НОВОЕ: Проверка критичных эндпоинтов
+            if curl -sf http://localhost:8000/api/settings > /dev/null 2>&1; then
+                print_success "  ↳ /api/settings OK"
+            else
+                print_warning "  ↳ /api/settings отсутствует!"
+                failed=1
+            fi
+
+            if curl -sf http://localhost:8000/api/devinfra/git > /dev/null 2>&1; then
+                print_success "  ↳ /api/devinfra/git OK"
+            else
+                print_warning "  ↳ /api/devinfra/git отсутствует!"
+                failed=1
+            fi
         else
             print_warning "Backend: $status"
         fi
@@ -347,16 +467,18 @@ cmd_health() {
         failed=1
     fi
 
-    # Neo4j
-    if podman exec aiops-neo4j-dev cypher-shell -u neo4j -p password "RETURN 1" > /dev/null 2>&1; then
+    # Neo4j (всегда dev)
+    local NEO4J_CONTAINER=$(get_deps_container_name "neo4j")
+    if podman exec "$NEO4J_CONTAINER" cypher-shell -u neo4j -p password "RETURN 1" > /dev/null 2>&1; then
         print_success "Neo4j доступен"
     else
         print_error "Neo4j недоступен"
         failed=1
     fi
 
-    # ClickHouse
-    if podman exec aiops-clickhouse-dev clickhouse-client --query "SELECT 1" > /dev/null 2>&1; then
+    # ClickHouse (всегда dev)
+    local CH_CONTAINER=$(get_deps_container_name "clickhouse")
+    if podman exec "$CH_CONTAINER" clickhouse-client --query "SELECT 1" > /dev/null 2>&1; then
         print_success "ClickHouse доступен"
     else
         print_error "ClickHouse недоступен"
@@ -373,8 +495,15 @@ cmd_health() {
 
     if [ $failed -eq 0 ]; then
         print_success "Все сервисы работают!"
-        echo ""
-        print_info "Полная диагностика: ./aiops-doctor.sh"
+        
+        # ✅ Проверка данных
+        print_info "Проверка данных..."
+        incident_count=$(curl -sf http://localhost:8000/api/incidents?limit=1 | jq -r '.total' 2>/dev/null || echo "0")
+        if [ "$incident_count" -gt 0 ]; then
+            print_success "Найдено инцидентов: $incident_count"
+        else
+            print_warning "Инциденты не найдены! Запустите seed: ./aiops-stack.sh seed"
+        fi
     fi
 
     return $failed
@@ -404,11 +533,28 @@ cmd_doctor() {
     bash "$SCRIPT_DIR/aiops-doctor.sh"
 }
 
+cmd_seed() {
+    print_header "Seed Data $(get_env_label)"
+    
+    check_prerequisites
+    
+    # Deps всегда dev
+    local NEO4J_CONTAINER=$(get_deps_container_name "neo4j")
+    
+    if ! podman ps --filter "name=$NEO4J_CONTAINER" --filter "status=running" --format '{{.Names}}' | grep -q "$NEO4J_CONTAINER"; then
+        print_error "Neo4j не запущен! Запустите: ./aiops-stack.sh start"
+        exit 1
+    fi
+    
+    seed_production_data
+    print_success "Готово! Проверьте: ./aiops-stack.sh health"
+}
+
 show_help() {
     cat <<EOF
 ${CYAN}╔════════════════════════════════════════════════════════╗
-║         AIOps Stack Manager v${VERSION}                  ║
-║         Dev/Prod Ready with Auto-Diagnostics            ║
+║         AIOps Stack Manager v${VERSION}                ║
+║         Dev/Prod Ready with Auto-Diagnostics           ║
 ╚════════════════════════════════════════════════════════╝${NC}
 
 ${GREEN}Использование:${NC} $0 [команда]
@@ -422,6 +568,7 @@ ${YELLOW}🚀 КОМАНДЫ:${NC}
   ${GREEN}logs${NC} [svc]      Логи (backend|frontend|neo4j|clickhouse)
   ${GREEN}rebuild${NC} [svc]   Пересборка
   ${GREEN}health${NC}          Quick health check
+  ${GREEN}seed${NC}            🌱 Создать seed данные (prod)
   ${GREEN}doctor${NC}          🩺 Полная диагностика
   ${GREEN}clean${NC}           Удалить всё
   ${GREEN}backup${NC}          Backup
@@ -463,6 +610,7 @@ main() {
         rebuild)    cmd_rebuild "${2:-}" ;;
         clean)      cmd_clean ;;
         health)     cmd_health ;;
+        seed)       cmd_seed ;;  # ← НОВАЯ КОМАНДА
         backup)     cmd_backup ;;
         doctor)     cmd_doctor ;;
         version)    echo "v${VERSION}" ;;
