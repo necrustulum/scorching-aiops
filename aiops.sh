@@ -1,0 +1,1 @@
+apps/webui/aiops.sh

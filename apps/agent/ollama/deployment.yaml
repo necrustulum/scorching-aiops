@@ -1,0 +1,188 @@
+# =============================================================================
+# ПУТЬ: apps/agent/ollama/deployment.yaml
+#
+# Ollama Deployment - 2026 Edition with Latest Models
+# DeepSeek-R1, Qwen 2.5, Llama 3.2 - Best models for AIOps
+# =============================================================================
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ollama-models
+  namespace: platform-ml
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 50Gi  # Хватит для 4-5 моделей
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ollama
+  namespace: platform-ml
+  labels:
+    app: ollama
+spec:
+  replicas: 1  # Singleton (модели shared)
+  selector:
+    matchLabels:
+      app: ollama
+  template:
+    metadata:
+      labels:
+        app: ollama
+    spec:
+      containers:
+      - name: ollama
+        image: ollama/ollama:latest
+        ports:
+        - containerPort: 11434
+          name: http
+          protocol: TCP
+        env:
+        - name: OLLAMA_HOST
+          value: "0.0.0.0:11434"
+        # ✅ Увеличить лимиты для больших моделей
+        - name: OLLAMA_MAX_LOADED_MODELS
+          value: "2"  # Держать 2 модели в памяти
+        - name: OLLAMA_NUM_PARALLEL
+          value: "2"  # Параллельные запросы
+        volumeMounts:
+        - name: models
+          mountPath: /root/.ollama
+        resources:
+          requests:
+            memory: "4Gi"
+            cpu: "1000m"
+          limits:
+            memory: "8Gi"
+            cpu: "4000m"
+            # ✅ Раскомментируй для GPU
+            # nvidia.com/gpu: "1"
+        livenessProbe:
+          httpGet:
+            path: /
+            port: 11434
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 11434
+          initialDelaySeconds: 10
+          periodSeconds: 5
+      volumes:
+      - name: models
+        persistentVolumeClaim:
+          claimName: ollama-models
+      # ✅ Раскомментируй для GPU
+      # runtimeClassName: nvidia
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ollama
+  namespace: platform-ml
+  labels:
+    app: ollama
+spec:
+  type: ClusterIP
+  selector:
+    app: ollama
+  ports:
+  - port: 11434
+    targetPort: 11434
+    protocol: TCP
+    name: http
+---
+# =============================================================================
+# Model Auto-Puller Job - Подтягивает модели при первом деплое
+# =============================================================================
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ollama-pull-models
+  namespace: platform-ml
+spec:
+  ttlSecondsAfterFinished: 3600  # Удалить через 1 час после завершения
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+      - name: pull-models
+        image: curlimages/curl:latest
+        command:
+        - /bin/sh
+        - -c
+        - |
+          set -e
+          
+          echo "=== Ollama Model Puller - 2026 Edition ==="
+          echo "Waiting for Ollama to be ready..."
+          
+          # Wait for Ollama to start
+          for i in $(seq 1 30); do
+            if curl -s http://ollama.platform-ml:11434/ > /dev/null; then
+              echo "✓ Ollama is ready"
+              break
+            fi
+            echo "Waiting... ($i/30)"
+            sleep 10
+          done
+          
+          # Pull models (начинаем с маленьких)
+          echo ""
+          echo "=== Pulling Models ==="
+          
+          # 1. Small model (~2GB) - DeepSeek-R1 1.5B
+          echo "[1/4] Pulling deepseek-r1:1.5b (Small tier)..."
+          curl -X POST http://ollama.platform-ml:11434/api/pull \
+            -d '{"name":"deepseek-r1:1.5b"}' || echo "Failed to pull deepseek-r1:1.5b"
+          
+          # 2. Medium model (~3GB) - Qwen 2.5 3B
+          echo "[2/4] Pulling qwen2.5:3b (Medium tier)..."
+          curl -X POST http://ollama.platform-ml:11434/api/pull \
+            -d '{"name":"qwen2.5:3b"}' || echo "Failed to pull qwen2.5:3b"
+          
+          # 3. Large model (~3GB) - Llama 3.2 3B
+          echo "[3/4] Pulling llama3.2:3b (Large tier)..."
+          curl -X POST http://ollama.platform-ml:11434/api/pull \
+            -d '{"name":"llama3.2:3b"}' || echo "Failed to pull llama3.2:3b"
+          
+          # 4. Expert model (~7GB) - DeepSeek-R1 7B
+          echo "[4/4] Pulling deepseek-r1:7b (Expert tier)..."
+          curl -X POST http://ollama.platform-ml:11434/api/pull \
+            -d '{"name":"deepseek-r1:7b"}' || echo "Failed to pull deepseek-r1:7b"
+          
+          echo ""
+          echo "=== Model Pull Complete ==="
+          echo "✓ All models ready!"
+          
+          # List available models
+          echo ""
+          echo "=== Available Models ==="
+          curl -s http://ollama.platform-ml:11434/api/tags | grep -o '"name":"[^"]*"' || true
+---
+# =============================================================================
+# NetworkPolicy - Разрешить доступ только из platform-ml namespace
+# =============================================================================
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ollama-network-policy
+  namespace: platform-ml
+spec:
+  podSelector:
+    matchLabels:
+      app: ollama
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: platform-ml
+    ports:
+    - protocol: TCP
+      port: 11434

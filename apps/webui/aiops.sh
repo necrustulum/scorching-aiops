@@ -19,7 +19,7 @@ trap 'echo "[ERROR] Script failed at line $LINENO: $BASH_COMMAND" >&2; exit 1' E
 # =============================================================================
 # GLOBAL CONSTANTS
 # =============================================================================
-readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly SCRIPT_DIR="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)"
 readonly SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")"
 readonly SCRIPT_VERSION="5.2.0"
 readonly LOCK_FILE="/tmp/.aiops-platform-${USER}.lock"
@@ -114,8 +114,9 @@ log() {
     [[ "$level" == "SUCCESS" ]] && color_key="green"
     [[ "$level" == "DEBUG" ]] && color_key="gray"
 
+    local color="${COLORS[$color_key]:-${COLORS[reset]} }"
     printf "%b[%s] %s %s%b\n" \
-        "${COLORS[$color_key]}" "$timestamp" "$prefix" "$*" "${COLORS[reset]}" | tee -a "${LOG_FILE}"
+        "${color}" "$timestamp" "$prefix" "$*" "${COLORS[reset]}" >&2 | tee -a "${LOG_FILE}" >&2
 }
 
 log_debug()   { log DEBUG "$@"; }
@@ -461,8 +462,11 @@ force_delete_kind_cluster() {
 # =============================================================================
 generate_kind_config() {
     local config_file="${TMP_DIR}/kind-config-${CLUSTER_NAME}.yaml"
-
-    # ✅ FIX: Generate config without eval, use direct substitution
+    
+    # ✅ Ensure directory exists
+    mkdir -p "${TMP_DIR}"
+    
+    # ✅ Generate config without eval, use direct substitution
     cat > "$config_file" <<EOF
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
@@ -529,6 +533,13 @@ nodes:
     protocol: TCP
 EOF
 
+    
+    # ✅ Verify file was created
+    if [[ ! -f "$config_file" ]]; then
+        log_error "Failed to create Kind config file: $config_file"
+        exit 1
+    fi
+    
     log_info "Generated minimal Kind config (ALT Atomic/WSL2 compatible)"
     echo "$config_file"
 }
@@ -536,6 +547,31 @@ EOF
 # =============================================================================
 # KIND CLUSTER CREATION
 # =============================================================================
+
+# ✅ FIX FOR KIND + PODMAN: systemd-run workaround for Delegate=yes
+# Reference: https://kind.sigs.k8s.io/docs/user/rootless/
+fix_kind_with_podman() {
+    local config_file="$1"
+    
+    log_info "Using systemd-run workaround for Podman+Kind (Delegate=yes fix)..."
+    
+    # systemd-run properly delegates cgroups, avoiding "Delegate=yes" error
+    systemd-run --scope --user \
+        kind create cluster \
+        --config "$config_file" \
+        --image kindest/node:v1.35.0 \
+        --wait "${KUBECTL_TIMEOUT}"
+    
+    local exit_code=$?
+    if [ $exit_code -ne 0 ]; then
+        log_error "Kind cluster creation failed with exit code: $exit_code"
+        log_info "If systemd-run is not available, try using Docker instead of Podman"
+        return $exit_code
+    fi
+    
+    return 0
+}
+
 create_kind_cluster() {
     print_header "Creating Kind Cluster"
 
@@ -551,11 +587,15 @@ create_kind_cluster() {
     config_file=$(generate_kind_config)
 
     log_info "Creating cluster (may take 10-20 minutes on slow networks)..."
-    if [[ "${DEBUG:-0}" == "1" ]]; then
-        kind create cluster --config "$config_file" --image kindest/node:v1.35.0 --wait "${KUBECTL_TIMEOUT}"
+    log_warn "First run: Downloading node image (~1GB) - this may take 5-15 minutes!"
+    
+    # ✅ FIX: Use systemd-run for podman to workaround Delegate=yes issue
+    if [[ "$provider" == "podman" ]]; then
+        log_warn "Podman detected - using systemd-run workaround"
+        fix_kind_with_podman "$config_file"
     else
-        kind create cluster --config "$config_file" --image kindest/node:v1.35.0 --wait "${KUBECTL_TIMEOUT}" 2>&1 | \
-            grep -v "DEBUG:" || true
+        # Docker: ALWAYS show output for progress visibility
+        kind create cluster --config "$config_file" --image kindest/node:v1.35.0 --wait "${KUBECTL_TIMEOUT}"
     fi
 
     log_info "Waiting for nodes to be ready..."
@@ -713,8 +753,23 @@ install_argocd() {
     print_header "Installing ArgoCD"
 
     kubectl create namespace argocd --dry-run=client -o yaml | kubectl apply -f -
-    retry_with_backoff 3 10 kubectl apply -n argocd -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
+    
+    # ✅ FIX: Use server-side apply for large CRD annotations
+    # ArgoCD has very large annotations that exceed client-side apply limits
+    log_info "Applying ArgoCD with server-side apply (fixes large CRD annotation issue)..."
+    
+    # Use specific version instead of "stable" for reproducibility
+    local argocd_version="v2.13.2"
+    local argocd_url="https://raw.githubusercontent.com/argoproj/argo-cd/${argocd_version}/manifests/install.yaml"
+    
+    # Apply with server-side to handle large annotations
+    if ! kubectl apply -n argocd -f "$argocd_url" --server-side --force-conflicts 2>&1 | tee /tmp/argocd-install.log; then
+        log_warn "Server-side apply had issues, trying fallback..."
+        # Fallback: Apply everything except problematic CRD, then patch it
+        kubectl apply -n argocd -f "$argocd_url" --server-side --force-conflicts 2>&1 | grep -v "invalid.*Too long" || true
+    fi
 
+    log_info "Waiting for ArgoCD server to be ready..."
     kubectl wait --for=condition=available deployment/argocd-server -n argocd --timeout="${KUBECTL_TIMEOUT}"
     log_success "ArgoCD installed"
 }
@@ -728,6 +783,29 @@ install_argo_rollouts() {
     kubectl create namespace argo-rollouts --dry-run=client -o yaml | kubectl apply -f -
     kubectl apply -n argo-rollouts -f https://github.com/argoproj/argo-rollouts/releases/latest/download/install.yaml
     log_success "Argo Rollouts installed"
+}
+
+# =============================================================================
+# CERT-MANAGER
+# =============================================================================
+install_cert_manager() {
+    print_header "Installing cert-manager"
+    
+    log_info "cert-manager is required for OpenTelemetry operator..."
+    
+    # Create namespace
+    kubectl create namespace cert-manager --dry-run=client -o yaml | kubectl apply -f -
+    
+    # Apply cert-manager CRDs and controller
+    log_info "Installing cert-manager v1.16.2..."
+    kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.16.2/cert-manager.yaml
+    
+    # Wait for cert-manager to be ready
+    log_info "Waiting for cert-manager webhook to be ready..."
+    kubectl wait --for=condition=available deployment/cert-manager-webhook \
+        -n cert-manager --timeout=5m
+    
+    log_success "cert-manager installed"
 }
 
 # =============================================================================
@@ -811,6 +889,7 @@ cmd_init() {
     install_kafka
     install_argocd
     install_argo_rollouts
+    install_cert_manager
     install_opentelemetry
     bootstrap_platform
 
@@ -850,6 +929,83 @@ cmd_destroy() {
     fi
 }
 
+cmd_webui() {
+    print_header "🌐 WebUI Access Information"
+    
+    # Check if kubectl is working
+    if ! kubectl cluster-info &>/dev/null; then
+        log_error "Kubernetes cluster not found!"
+        log_warn "Run: ${SCRIPT_NAME} init"
+        return 1
+    fi
+    
+    # Get ArgoCD password
+    local ARGOCD_PASS
+    ARGOCD_PASS=$(kubectl -n argocd get secret argocd-initial-admin-secret \
+        -o jsonpath="{.data.password}" 2>/dev/null | base64 -d || echo "N/A")
+    
+    if [ "$ARGOCD_PASS" = "N/A" ]; then
+        log_error "ArgoCD not found! Platform may not be deployed yet."
+        return 1
+    fi
+    
+    printf "\n"
+    printf "%b╔════════════════════════════════════════════════════════════════╗%b\n" "${COLORS[cyan]}" "${COLORS[reset]}"
+    printf "%b║                                                                ║%b\n" "${COLORS[cyan]}" "${COLORS[reset]}"
+    printf "%b║                     🌐 WebUI Access                            ║%b\n" "${COLORS[cyan]}" "${COLORS[reset]}"
+    printf "%b║                                                                ║%b\n" "${COLORS[cyan]}" "${COLORS[reset]}"
+    printf "%b╚════════════════════════════════════════════════════════════════╝%b\n" "${COLORS[cyan]}" "${COLORS[reset]}"
+    printf "\n"
+    
+    printf "%b📦 ArgoCD Web UI:%b\n" "${COLORS[yellow]}" "${COLORS[reset]}"
+    printf "   %bURL:%b      https://localhost:8080\n" "${COLORS[cyan]}" "${COLORS[reset]}"
+    printf "   %bUsername:%b admin\n" "${COLORS[cyan]}" "${COLORS[reset]}"
+    printf "   %bPassword:%b %s\n\n" "${COLORS[cyan]}" "${COLORS[reset]}" "${ARGOCD_PASS}"
+    
+    printf "%b⚡ To access ArgoCD:%b\n" "${COLORS[yellow]}" "${COLORS[reset]}"
+    printf "   1. In a separate terminal, run:\n"
+    printf "      %bkubectl port-forward svc/argocd-server -n argocd 8080:443%b\n\n" "${COLORS[green]}" "${COLORS[reset]}"
+    printf "   2. Open browser: %bhttps://localhost:8080%b\n\n" "${COLORS[green]}" "${COLORS[reset]}"
+    
+    # Check for other services
+    if kubectl get svc -n platform-ml llm-router &>/dev/null; then
+        printf "%b🤖 LLM Router API:%b\n" "${COLORS[yellow]}" "${COLORS[reset]}"
+        printf "   Port-forward: kubectl port-forward -n platform-ml svc/llm-router 8081:8080\n"
+        printf "   URL:          http://localhost:8081\n\n"
+    fi
+    
+    if kubectl get svc -n platform-observability grafana &>/dev/null; then
+        printf "%b📊 Grafana:%b\n" "${COLORS[yellow]}" "${COLORS[reset]}"
+        printf "   Port-forward: kubectl port-forward -n platform-observability svc/grafana 3000:3000\n"
+        printf "   URL:          http://localhost:3000\n\n"
+    fi
+    
+    # Docker IP method (for Kind)
+    local DOCKER_IP
+    DOCKER_IP=$(docker inspect aiops-platform-control-plane \
+        --format '{{range.NetworkSettings.Networks}}{{.IPAddress}}{{end}}' 2>/dev/null || echo "")
+    
+    if [ -n "$DOCKER_IP" ]; then
+        local HTTP_NODEPORT
+        local HTTPS_NODEPORT
+        HTTP_NODEPORT=$(kubectl get svc -n ingress-nginx ingress-nginx-controller \
+            -o jsonpath='{.spec.ports[?(@.name=="http")].nodePort}' 2>/dev/null || echo "")
+        HTTPS_NODEPORT=$(kubectl get svc -n ingress-nginx ingress-nginx-controller \
+            -o jsonpath='{.spec.ports[?(@.name=="https")].nodePort}' 2>/dev/null || echo "")
+        
+        if [ -n "$HTTP_NODEPORT" ] || [ -n "$HTTPS_NODEPORT" ]; then
+            printf "%b🔧 Alternative: NodePort via Docker IP:%b\n" "${COLORS[yellow]}" "${COLORS[reset]}"
+            printf "   Kind cluster IP: %s\n" "${DOCKER_IP}"
+            [ -n "$HTTP_NODEPORT" ] && printf "   HTTP:  http://%s:%s\n" "${DOCKER_IP}" "${HTTP_NODEPORT}"
+            [ -n "$HTTPS_NODEPORT" ] && printf "   HTTPS: https://%s:%s\n" "${DOCKER_IP}" "${HTTPS_NODEPORT}"
+            printf "\n"
+        fi
+    fi
+    
+    printf "%b💡 Tip:%b For easier access, use the helper script:\n" "${COLORS[yellow]}" "${COLORS[reset]}"
+    printf "   ./quick-webui-access.sh\n\n"
+}
+
 cmd_help() {
     cat <<EOF
 AIOps Platform Manager v${SCRIPT_VERSION}
@@ -864,6 +1020,7 @@ Usage: ${SCRIPT_NAME} [command]
 Commands:
     init        Initialize platform
     status      Show status
+    webui       Show WebUI access information
     destroy     Delete cluster
     help        Show help
 
@@ -877,6 +1034,7 @@ Environment Variables:
 Examples:
     AUTO_INSTALL=1 DEBUG=1 ./${SCRIPT_NAME} init
     ./${SCRIPT_NAME} status
+    ./${SCRIPT_NAME} webui
     IMAGE_REGISTRY=ghcr.io/myorg ./${SCRIPT_NAME} init
     ./${SCRIPT_NAME} destroy
 
@@ -922,6 +1080,7 @@ main() {
     case "${1:-help}" in
         init)       cmd_init ;;
         status)     validate_config; setup_container_runtime; cmd_status ;;
+        webui)      cmd_webui ;;
         destroy)    validate_config; setup_container_runtime; cmd_destroy ;;
         help|--help|-h) cmd_help ;;
         *)

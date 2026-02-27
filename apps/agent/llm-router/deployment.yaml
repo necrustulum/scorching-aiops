@@ -1,6 +1,18 @@
 # =============================================================================
 # ПУТЬ: apps/agent/llm-router/deployment.yaml
+#
+# LLM Router с поддержкой Ollama (FREE) и Anthropic API (опционально)
 # =============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: llm-router-config
+  namespace: platform-ml
+data:
+  # Backend selection: auto, ollama, anthropic
+  LLM_BACKEND: "auto"  # auto = prefer Ollama (free) over Anthropic (paid)
+  OLLAMA_URL: "http://ollama.platform-ml:11434"
+---
 apiVersion: v1
 kind: Secret
 metadata:
@@ -8,8 +20,9 @@ metadata:
   namespace: platform-ml
 type: Opaque
 stringData:
-  # Replace with your actual Anthropic API key
-  api-key: "sk-ant-api03-REPLACE_WITH_YOUR_API_KEY"
+  # OPTIONAL: Only needed if you want to use Anthropic API
+  # Leave empty to use only Ollama (FREE)
+  api-key: ""
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -48,11 +61,22 @@ spec:
           name: http
           protocol: TCP
         env:
+        - name: LLM_BACKEND
+          valueFrom:
+            configMapKeyRef:
+              name: llm-router-config
+              key: LLM_BACKEND
+        - name: OLLAMA_URL
+          valueFrom:
+            configMapKeyRef:
+              name: llm-router-config
+              key: OLLAMA_URL
         - name: ANTHROPIC_API_KEY
           valueFrom:
             secretKeyRef:
               name: anthropic-api-key
               key: api-key
+              optional: true  # Secret is optional
         - name: LOG_LEVEL
           value: "INFO"
         resources:
