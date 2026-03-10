@@ -68,11 +68,18 @@ login_registries() {
         both|github)
             if [ -z "${GITHUB_TOKEN:-}" ]; then
                 log_warn "GITHUB_TOKEN not set, trying interactive login to GitHub..."
-                docker login ${GITHUB_REGISTRY}
+                if ! docker login ${GITHUB_REGISTRY}; then
+                    log_error "GitHub login failed!"
+                    exit 1
+                fi
             else
                 log_info "Logging in to GitHub Container Registry..."
-                echo "${GITHUB_TOKEN}" | docker login ${GITHUB_REGISTRY} -u ${GITHUB_USERNAME} --password-stdin
-                log_info "✓ Logged in to GitHub"
+                if echo "${GITHUB_TOKEN}" | docker login ${GITHUB_REGISTRY} -u ${GITHUB_USERNAME} --password-stdin; then
+                    log_info "✓ Logged in to GitHub"
+                else
+                    log_error "GitHub login failed! Check your GITHUB_TOKEN"
+                    exit 1
+                fi
             fi
             ;;
     esac
@@ -83,11 +90,34 @@ login_registries() {
             # GitVerse uses standard docker login
             if [ -z "${GITVERSE_TOKEN:-}" ]; then
                 log_warn "GITVERSE_TOKEN not set, using interactive login..."
-                docker login ${GITVERSE_REGISTRY} -u ${GITVERSE_USERNAME}
+                if ! docker login ${GITVERSE_REGISTRY} -u ${GITVERSE_USERNAME}; then
+                    log_error "GitVerse login failed!"
+                    exit 1
+                fi
             else
-                echo "${GITVERSE_TOKEN}" | docker login ${GITVERSE_REGISTRY} -u ${GITVERSE_USERNAME} --password-stdin
+                # Trim whitespace from token (in case .env has trailing newlines)
+                local token
+                token=$(echo "${GITVERSE_TOKEN}" | tr -d '[:space:]')
+                
+                if echo "${token}" | docker login ${GITVERSE_REGISTRY} -u ${GITVERSE_USERNAME} --password-stdin; then
+                    log_info "✓ Logged in to GitVerse"
+                else
+                    log_error "GitVerse login failed!"
+                    log_error "Token found but authentication failed. Possible causes:"
+                    log_error "  1. Token doesn't have 'write:packages' permission"
+                    log_error "  2. Token is expired or revoked"
+                    log_error "  3. Username mismatch"
+                    log_error ""
+                    log_error "Current config:"
+                    log_error "  Username: ${GITVERSE_USERNAME}"
+                    log_error "  Token (first 10 chars): ${token:0:10}..."
+                    log_error ""
+                    log_error "To fix: Create new token at https://gitverse.ru"
+                    log_error "  Settings → Управление Токенами"
+                    log_error "  Make sure to check: ☑ Чтение ☑ Запись"
+                    exit 1
+                fi
             fi
-            log_info "✓ Logged in to GitVerse"
             ;;
     esac
 }

@@ -171,7 +171,27 @@ configure_gitverse() {
     
     if prompt_yes_no "Use GitVerse registry?" "y"; then
         prompt_input "GITVERSE_USERNAME" "GitVerse username" "${GITVERSE_USERNAME:-}"
-        prompt_input "GITVERSE_TOKEN" "GitVerse password/token" "${GITVERSE_TOKEN:-}" true
+        
+        if prompt_yes_no "Configure GitVerse token?" "y"; then
+            echo ""
+            log_info "To create GitVerse token:"
+            log_info "  1. Go to: ${CYAN}https://gitverse.ru${NC}"
+            log_info "  2. Click on ${YELLOW}user icon${NC} → ${YELLOW}Настройки${NC}"
+            log_info "  3. Open tab ${YELLOW}Управление Токенами${NC}"
+            log_info "  4. Enter token name (e.g., 'aiops-docker-push')"
+            log_info "  5. ${RED}IMPORTANT:${NC} Check these permissions:"
+            log_info "     ☑ ${YELLOW}Репозитории${NC} (for git operations)"
+            log_info "     ☑ ${GREEN}Чтение${NC} (read:packages)"
+            log_info "     ☑ ${GREEN}Запись${NC} (write:packages) ${RED}← REQUIRED FOR DOCKER PUSH!${NC}"
+            log_info "  6. Click ${YELLOW}Генерировать токен${NC}"
+            log_info "  7. ${RED}COPY THE TOKEN IMMEDIATELY!${NC} It won't show again"
+            log_info ""
+            log_warn "Token format: ${CYAN}gvp_xxxxx...${NC}"
+            log_warn "Documentation: https://gitverse.ru/docs/account-and-profile/tokens-uc/"
+            echo ""
+            prompt_input "GITVERSE_TOKEN" "GitVerse token (gvp_...)" "${GITVERSE_TOKEN:-}" true
+        fi
+        
         export USE_GITVERSE="true"
         eval "CONFIG_USE_GITVERSE=true"
     else

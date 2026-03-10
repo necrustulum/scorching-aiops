@@ -817,7 +817,15 @@ install_opentelemetry() {
     kubectl create namespace opentelemetry-operator-system --dry-run=client -o yaml | kubectl apply -f -
 
     helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts 2>/dev/null || true
-    helm repo update
+    
+    # Update repos with built-in timeout (official Helm flag)
+    # Default is 2m0s, we use 1m to fail faster on slow networks
+    # Note: helm repo update returns 0 even on partial failures (see helm/helm#10016)
+    log_info "Updating Helm repositories..."
+    if ! helm repo update --timeout 1m 2>&1 | tee /tmp/helm-repo-update.log; then
+        log_warn "Helm repo update had some issues - continuing with cached repositories"
+        log_warn "Check /tmp/helm-repo-update.log for details"
+    fi
 
     helm upgrade --install opentelemetry-operator open-telemetry/opentelemetry-operator \
         --namespace opentelemetry-operator-system \
@@ -1002,8 +1010,7 @@ cmd_webui() {
         fi
     fi
     
-    printf "%b💡 Tip:%b For easier access, use the helper script:\n" "${COLORS[yellow]}" "${COLORS[reset]}"
-    printf "   ./quick-webui-access.sh\n\n"
+    printf "%b💡 Tip:%b Use quick-webui-access.sh for automatic port-forward\n\n" "${COLORS[yellow]}" "${COLORS[reset]}"
 }
 
 cmd_help() {
