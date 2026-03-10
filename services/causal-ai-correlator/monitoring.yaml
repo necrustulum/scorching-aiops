@@ -1,0 +1,24 @@
+# =============================================================================
+# ПУТЬ: services/causal-ai-correlator/monitoring.yaml
+#
+# Применяй ТОЛЬКО если установлен Prometheus Operator:
+#   kubectl apply -f services/causal-ai-correlator/monitoring.yaml
+#
+# Проверить наличие оператора:
+#   kubectl get crd servicemonitors.monitoring.coreos.com
+# =============================================================================
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: causal-ai-correlator
+  namespace: platform-aiops-correlator
+  labels:
+    app: causal-ai-correlator
+spec:
+  selector:
+    matchLabels:
+      app: causal-ai-correlator
+  endpoints:
+  - port: http
+    path: /metrics
+    interval: 30s
