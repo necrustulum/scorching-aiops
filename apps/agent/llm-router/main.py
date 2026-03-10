@@ -431,7 +431,7 @@ async def health():
     """Health check"""
     # Check Ollama connection
     try:
-        async with httpx.AsyncClient(timeout=2.0) as client:
+        async with httpx.AsyncClient(timeout=0.5) as client:
             response = await client.get(f"{OLLAMA_URL}/api/tags")
             ollama_status = "connected" if response.status_code == 200 else "unreachable"
     except:

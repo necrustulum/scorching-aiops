@@ -38,12 +38,21 @@ PUSH_TARGET="${PUSH_TARGET:-both}"
 
 # Components to build
 COMPONENTS=(
+    # Core ML agents
     "services/causal-ai-correlator:causal-ai-correlator"
     "services/business-impact-predictor:business-impact-predictor"
     "apps/agent/governance-agent:governance-agent"
     "apps/agent/llm-router:llm-router"
     "services/neuro-symbolic-reasoner:neuro-symbolic-reasoner"
     "apps/agent/security-agent:security-agent"
+    # Platform services
+    "services/aiops-orchestrator:aiops-orchestrator"
+    "services/remediation-controller:remediation-controller"
+    "services/alert-suppression-service:alert-suppression-service"
+    "services/model-maintenance-service:model-maintenance-service"
+    # WebUI
+    "apps/webui/backend:webui-backend"
+    "apps/webui/frontend:webui-frontend"
 )
 
 # ==========================
@@ -235,7 +244,14 @@ main() {
     echo ""
     
     for component in "${COMPONENTS[@]}"; do
+        # Skip inline comments
+        [[ "$component" == \#* ]] && continue
         IFS=':' read -r path name <<< "$component"
+        # Skip if directory doesn't exist (optional components)
+        if [[ ! -d "$path" ]]; then
+            log_warn "Directory '$path' not found, skipping $name"
+            continue
+        fi
         build_image "$path" "$name" || {
             log_error "Build failed for $name"
             exit 1
@@ -246,15 +262,20 @@ main() {
     log_info "=== BUILD COMPLETE ==="
     echo ""
     
-    # Ask to push
-    read -p "Push images to registry? [y/N]: " -n 1 -r
-    echo
-    
-    if [[ $REPLY =~ ^[Yy]$ ]]; then
+    # AUTO_PUSH=1 skips interactive prompt (used by deploy-all.sh)
+    local do_push="${AUTO_PUSH:-}"
+    if [[ -z "${do_push}" ]]; then
+        read -t 30 -p "Push images to registry? [y/N]: " -n 1 -r do_push || do_push="n"
+        echo
+    fi
+
+    if [[ "${do_push}" =~ ^[Yy1]$ ]]; then
         log_info "=== PUSHING IMAGES ==="
         echo ""
-        
+
         for component in "${COMPONENTS[@]}"; do
+            # Skip comments
+            [[ "$component" == \#* ]] && continue
             IFS=':' read -r path name <<< "$component"
             push_image "$name" || {
                 log_error "Push failed for $name"
@@ -262,19 +283,11 @@ main() {
             }
             echo ""
         done
-        
+
         log_info "=== PUSH COMPLETE ==="
         echo ""
-        
-        # Ask to update manifests
-        read -p "Update deployment manifests with new image paths? [y/N]: " -n 1 -r
-        echo
-        
-        if [[ $REPLY =~ ^[Yy]$ ]]; then
-            update_manifests
-        fi
     else
-        log_info "Skipping push"
+        log_info "Skipping push (images are kind-loaded, no registry push needed)"
     fi
     
     echo ""

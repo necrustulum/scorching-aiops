@@ -19,8 +19,7 @@ from pydantic import BaseModel
 from prometheus_client import Counter, Histogram, generate_latest
 import httpx
 
-# ML libraries
-from prophet import Prophet
+# ML libraries (Prophet imported lazily in train_models to avoid stan backend issues at startup)
 from sklearn.linear_model import LinearRegression
 
 logging.basicConfig(level=logging.INFO)
@@ -77,11 +76,11 @@ class ServiceImpactModel:
     """ML models for predicting business impact of service incidents"""
     
     def __init__(self):
-        self.revenue_model = Prophet(
-            changepoint_prior_scale=0.05,
-            seasonality_prior_scale=10.0
-        )
-        self.conversion_model = Prophet()
+        # Prophet models are initialised lazily in train_models().
+        # They are NOT used by predict_impact() which relies solely on
+        # service_correlations — so we never touch the Stan backend at startup.
+        self.revenue_model = None
+        self.conversion_model = None
         self.models_trained = False
         
         # Historical correlation data (service -> business impact)
@@ -121,22 +120,28 @@ class ServiceImpactModel:
     
     async def train_models(self, historical_data: pd.DataFrame):
         """Train Prophet models on historical business metrics"""
+        from prophet import Prophet  # lazy import — Stan backend only needed here
         logger.info("Training business impact models...")
-        
+
         # Revenue model
         if 'revenue' in historical_data.columns:
+            self.revenue_model = Prophet(
+                changepoint_prior_scale=0.05,
+                seasonality_prior_scale=10.0
+            )
             revenue_df = historical_data[['timestamp', 'revenue']].rename(
                 columns={'timestamp': 'ds', 'revenue': 'y'}
             )
             self.revenue_model.fit(revenue_df)
-        
+
         # Conversion rate model
         if 'conversion_rate' in historical_data.columns:
+            self.conversion_model = Prophet()
             conversion_df = historical_data[['timestamp', 'conversion_rate']].rename(
                 columns={'timestamp': 'ds', 'conversion_rate': 'y'}
             )
             self.conversion_model.fit(conversion_df)
-        
+
         self.models_trained = True
         logger.info("Models trained successfully")
     

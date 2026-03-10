@@ -1,5 +1,10 @@
 # =============================================================================
 # ПУТЬ: services/causal-ai-correlator/deployment.yaml
+#
+# FIX: ServiceMonitor убран отсюда в monitoring.yaml.
+# Проблема была в том, что kubectl apply падал на весь файл целиком
+# при отсутствии CRD servicemonitors.monitoring.coreos.com (Prometheus Operator).
+# Deployment и Service при этом не создавались вообще.
 # =============================================================================
 apiVersion: apps/v1
 kind: Deployment
@@ -25,6 +30,9 @@ spec:
         prometheus.io/port: "8080"
         prometheus.io/path: "/metrics"
     spec:
+      # FIX: imagePullSecrets для ghcr.io
+      imagePullSecrets:
+      - name: ghcr-secret
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -34,7 +42,8 @@ spec:
       containers:
       - name: causal-ai
         image: ghcr.io/necrustulum/causal-ai-correlator:latest
-        imagePullPolicy: Always
+        # FIX: Always → IfNotPresent (см. governance-agent/deployment.yaml)
+        imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8080
           name: http
@@ -94,19 +103,3 @@ spec:
     targetPort: 8080
     protocol: TCP
     name: http
----
-apiVersion: v1
-kind: ServiceMonitor
-metadata:
-  name: causal-ai-correlator
-  namespace: platform-aiops-correlator
-  labels:
-    app: causal-ai-correlator
-spec:
-  selector:
-    matchLabels:
-      app: causal-ai-correlator
-  endpoints:
-  - port: http
-    path: /metrics
-    interval: 30s

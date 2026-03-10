@@ -25,6 +25,11 @@ spec:
         prometheus.io/port: "8080"
         prometheus.io/path: "/metrics"
     spec:
+      # FIX: imagePullSecrets — нужны для pull из ghcr.io (private registry).
+      # Секрет создаётся скриптом deploy-all.sh автоматически из GITHUB_TOKEN.
+      # Если образ уже загружен через `kind load`, секрет не используется.
+      imagePullSecrets:
+      - name: ghcr-secret
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -32,7 +37,11 @@ spec:
       containers:
       - name: governance
         image: ghcr.io/necrustulum/governance-agent:latest
-        imagePullPolicy: Always
+        # FIX: Always → IfNotPresent.
+        # Always заставляет k8s лезть в registry при каждом старте пода —
+        # даже если образ уже есть в кластере после `kind load docker-image`.
+        # IfNotPresent использует локальный образ, не трогая registry.
+        imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8080
           name: http

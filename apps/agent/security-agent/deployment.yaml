@@ -25,6 +25,9 @@ spec:
         prometheus.io/port: "8080"
         prometheus.io/path: "/metrics"
     spec:
+      # FIX: imagePullSecrets для ghcr.io
+      imagePullSecrets:
+      - name: ghcr-secret
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -32,7 +35,8 @@ spec:
       containers:
       - name: security
         image: ghcr.io/necrustulum/security-agent:latest
-        imagePullPolicy: Always
+        # FIX: Always → IfNotPresent (см. governance-agent/deployment.yaml)
+        imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8080
           name: http

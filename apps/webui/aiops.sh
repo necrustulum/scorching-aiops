@@ -868,6 +868,859 @@ EOF
 }
 
 # =============================================================================
+# CLICKHOUSE
+# =============================================================================
+install_clickhouse() {
+    print_header "Installing ClickHouse 24.8"
+
+    local ch_password="${CLICKHOUSE_PASSWORD:-clickhouse_password}"
+
+    kubectl create secret generic clickhouse-auth \
+        --namespace platform-clickhouse \
+        --from-literal=username=default \
+        --from-literal=password="${ch_password}" \
+        --dry-run=client -o yaml | kubectl apply -f -
+
+    kubectl apply -n platform-clickhouse -f - <<'SQLEOF'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: clickhouse-init-sql
+  namespace: platform-clickhouse
+data:
+  init.sql: |
+    CREATE DATABASE IF NOT EXISTS otel;
+
+    CREATE TABLE IF NOT EXISTS otel.incidents (
+        incident_id String, timestamp DateTime64(3,'UTC'),
+        severity Enum8('low'=1,'medium'=2,'high'=3,'critical'=4),
+        status Enum8('new'=1,'investigating'=2,'resolved'=3,'closed'=4),
+        type String DEFAULT '', description String DEFAULT '',
+        affected_service String DEFAULT '', namespace String DEFAULT 'default',
+        tenant_id String DEFAULT 'default', root_cause_id Nullable(String),
+        mttr_seconds Nullable(UInt32), auto_resolved Bool DEFAULT false,
+        resolution_method Nullable(String), confidence Nullable(Float32),
+        resolved_at Nullable(DateTime64(3,'UTC')),
+        created_at DateTime64(3,'UTC') DEFAULT now64(3),
+        updated_at DateTime64(3,'UTC') DEFAULT now64(3)
+    ) ENGINE=MergeTree() PARTITION BY toYYYYMM(timestamp)
+    ORDER BY (tenant_id, timestamp, severity) SETTINGS index_granularity=8192;
+
+    CREATE TABLE IF NOT EXISTS otel.agent_audit (
+        incident_id String, timestamp DateTime64(3,'UTC'),
+        step String, status String, details String DEFAULT '',
+        tenant_id String DEFAULT 'default'
+    ) ENGINE=MergeTree() ORDER BY (tenant_id, timestamp) SETTINGS index_granularity=8192;
+
+    CREATE TABLE IF NOT EXISTS otel.evaluation_runs (
+        scenarioid String, iteration UInt32,
+        startedat DateTime64(3,'UTC'), detectedat Nullable(DateTime64(3,'UTC')),
+        remediatedat Nullable(DateTime64(3,'UTC')), success UInt8,
+        playbook String DEFAULT '', mode String DEFAULT '',
+        incidentid String DEFAULT '', mttrminutes Nullable(Float64),
+        detectiondelayseconds Nullable(Float64),
+        created_at DateTime64(3,'UTC') DEFAULT now64(3)
+    ) ENGINE=MergeTree() ORDER BY (scenarioid, startedat) SETTINGS index_granularity=8192;
+
+    CREATE TABLE IF NOT EXISTS otel.logs (
+        Timestamp DateTime64(9,'UTC'), TraceId String, SpanId String,
+        SeverityText LowCardinality(String), SeverityNumber Int32,
+        ServiceName LowCardinality(String), Body String,
+        ResourceAttributes Map(LowCardinality(String), String),
+        LogAttributes Map(LowCardinality(String), String)
+    ) ENGINE=MergeTree() PARTITION BY toDate(Timestamp)
+    ORDER BY (ServiceName, Timestamp)
+    TTL toDateTime(Timestamp) + INTERVAL 30 DAY SETTINGS index_granularity=8192;
+
+    CREATE TABLE IF NOT EXISTS otel.traces (
+        Timestamp DateTime64(9,'UTC'), TraceId String, SpanId String,
+        ParentSpanId String, SpanName LowCardinality(String),
+        SpanKind LowCardinality(String), ServiceName LowCardinality(String),
+        ResourceAttributes Map(LowCardinality(String), String),
+        SpanAttributes Map(LowCardinality(String), String),
+        Duration Int64, StatusCode LowCardinality(String), StatusMessage String
+    ) ENGINE=MergeTree() PARTITION BY toDate(Timestamp)
+    ORDER BY (ServiceName, SpanName, Timestamp)
+    TTL toDateTime(Timestamp) + INTERVAL 30 DAY SETTINGS index_granularity=8192;
+
+    CREATE TABLE IF NOT EXISTS otel.metrics (
+        ServiceName LowCardinality(String), MetricName String,
+        MetricDescription String, MetricUnit String,
+        Attributes Map(LowCardinality(String), String),
+        TimeUnix DateTime64(9,'UTC'), Value Float64, Flags UInt32,
+        ResourceAttributes Map(LowCardinality(String), String)
+    ) ENGINE=MergeTree() PARTITION BY toDate(TimeUnix)
+    ORDER BY (ServiceName, MetricName, Attributes, TimeUnix)
+    TTL toDateTime(TimeUnix) + INTERVAL 30 DAY SETTINGS index_granularity=8192;
+
+    INSERT INTO otel.incidents (incident_id, timestamp, severity, status, type, description, affected_service, namespace, auto_resolved)
+    VALUES
+    ('inc-demo-001', now64(3) - INTERVAL 2 HOUR, 'high', 'resolved', 'OOMKilled', 'Pod OOMKilled in frontend namespace', 'webui-frontend', 'platform-webui', true),
+    ('inc-demo-002', now64(3) - INTERVAL 1 HOUR, 'medium', 'resolved', 'CrashLoopBackOff', 'llm-router crash loop detected', 'llm-router', 'platform-ml', true),
+    ('inc-demo-003', now64(3) - INTERVAL 30 MINUTE, 'low', 'investigating', 'HighLatency', 'API P99 latency > 2s', 'webui-backend', 'platform-webui', false);
+
+    INSERT INTO otel.agent_audit (incident_id, timestamp, step, status, details, tenant_id)
+    VALUES
+    ('inc-demo-001', now64(3) - INTERVAL 120 MINUTE, 'observe', 'completed', 'Detected OOMKilled in platform-webui', 'production'),
+    ('inc-demo-001', now64(3) - INTERVAL 110 MINUTE, 'analyze', 'completed', 'Root cause: memory limit too low (512Mi)', 'production'),
+    ('inc-demo-001', now64(3) - INTERVAL 100 MINUTE, 'plan', 'completed', 'Increase memory limit to 1Gi', 'production'),
+    ('inc-demo-001', now64(3) - INTERVAL 90 MINUTE, 'apply', 'completed', 'kubectl set resources deployment/webui-frontend --limits memory=1Gi', 'production'),
+    ('inc-demo-001', now64(3) - INTERVAL 80 MINUTE, 'verify', 'completed', 'Pod running stable for 10 minutes', 'production');
+SQLEOF
+
+    kubectl apply -f - <<EOF
+apiVersion: v1
+kind: Service
+metadata:
+  name: clickhouse
+  namespace: platform-clickhouse
+  labels:
+    app: clickhouse
+spec:
+  selector:
+    app: clickhouse
+  ports:
+    - {name: http, port: 8123, targetPort: 8123}
+    - {name: native, port: 9000, targetPort: 9000}
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: clickhouse
+  namespace: platform-clickhouse
+spec:
+  serviceName: clickhouse
+  replicas: 1
+  selector:
+    matchLabels:
+      app: clickhouse
+  template:
+    metadata:
+      labels:
+        app: clickhouse
+    spec:
+      securityContext:
+        fsGroup: 101
+        runAsUser: 101
+        runAsGroup: 101
+      containers:
+        - name: clickhouse
+          image: clickhouse/clickhouse-server:24.8
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {containerPort: 8123, name: http}
+            - {containerPort: 9000, name: native}
+          env:
+            - {name: CLICKHOUSE_DB, value: otel}
+            - name: CLICKHOUSE_USER
+              valueFrom:
+                secretKeyRef: {name: clickhouse-auth, key: username}
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: clickhouse-auth, key: password}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/clickhouse}
+            - name: init-sql
+              mountPath: /docker-entrypoint-initdb.d/init.sql
+              subPath: init.sql
+          readinessProbe:
+            httpGet: {path: /ping, port: 8123}
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            failureThreshold: 6
+          livenessProbe:
+            httpGet: {path: /ping, port: 8123}
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          resources:
+            requests: {cpu: 200m, memory: 512Mi}
+            limits: {cpu: "1", memory: 2Gi}
+      volumes:
+        - name: init-sql
+          configMap:
+            name: clickhouse-init-sql
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: standard
+        resources:
+          requests:
+            storage: 10Gi
+EOF
+
+    log_info "Waiting for ClickHouse to be ready..."
+    kubectl rollout status statefulset/clickhouse -n platform-clickhouse --timeout="${KUBECTL_TIMEOUT}"
+    log_success "ClickHouse 24.8 installed"
+}
+
+# =============================================================================
+# NEO4J
+# =============================================================================
+install_neo4j() {
+    print_header "Installing Neo4j 5.22"
+
+    local neo4j_password="${NEO4J_PASSWORD:-neo4j-aiops-password}"
+
+    kubectl create secret generic neo4j-auth \
+        --namespace platform-neo4j \
+        --from-literal=username=neo4j \
+        --from-literal=password="${neo4j_password}" \
+        --from-literal=neo4j_auth="neo4j/${neo4j_password}" \
+        --dry-run=client -o yaml | kubectl apply -f -
+
+    kubectl apply -f - <<EOF
+apiVersion: v1
+kind: Service
+metadata:
+  name: neo4j
+  namespace: platform-neo4j
+  labels:
+    app: neo4j
+spec:
+  selector:
+    app: neo4j
+  ports:
+    - {name: http, port: 7474, targetPort: 7474}
+    - {name: bolt, port: 7687, targetPort: 7687}
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: neo4j
+  namespace: platform-neo4j
+spec:
+  serviceName: neo4j
+  replicas: 1
+  selector:
+    matchLabels:
+      app: neo4j
+  template:
+    metadata:
+      labels:
+        app: neo4j
+    spec:
+      containers:
+        - name: neo4j
+          image: neo4j:5.22-community
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {containerPort: 7474, name: http}
+            - {containerPort: 7687, name: bolt}
+          env:
+            - {name: NEO4J_AUTH, value: "neo4j/${neo4j_password}"}
+            - {name: NEO4J_PLUGINS, value: '["apoc"]'}
+            - {name: NEO4J_dbms_security_procedures_unrestricted, value: "apoc.*"}
+            - {name: NEO4J_server_config_strict__validation_enabled, value: "false"}
+            - {name: NEO4J_dbms_memory_heap_initial__size, value: "256m"}
+            - {name: NEO4J_dbms_memory_heap_max__size, value: "512m"}
+            - {name: NEO4J_dbms_memory_pagecache_size, value: "256m"}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+          readinessProbe:
+            httpGet: {path: /, port: 7474}
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            failureThreshold: 8
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {cpu: "1", memory: 1Gi}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: standard
+        resources:
+          requests:
+            storage: 5Gi
+EOF
+
+    log_info "Waiting for Neo4j to be ready (APOC plugin download may take a few minutes)..."
+    kubectl rollout status statefulset/neo4j -n platform-neo4j --timeout="${KUBECTL_TIMEOUT}"
+    log_success "Neo4j 5.22 installed"
+}
+
+# =============================================================================
+# OBSERVABILITY (Prometheus + Grafana + OTel Collector)
+# =============================================================================
+install_observability() {
+    print_header "Installing Observability Stack"
+
+    # Add Helm repos
+    helm repo add prometheus-community https://prometheus-community.github.io/helm-charts 2>/dev/null || true
+    helm repo add grafana https://grafana.github.io/helm-charts 2>/dev/null || true
+    helm repo update --timeout 2m 2>/dev/null || log_warn "Helm repo update had issues, using cache"
+
+    # Prometheus (lightweight, no operator/alertmanager for dev)
+    log_info "Installing Prometheus..."
+    helm upgrade --install prometheus prometheus-community/prometheus \
+        --namespace platform-observability \
+        --set server.persistentVolume.enabled=true \
+        --set server.persistentVolume.size=5Gi \
+        --set server.persistentVolume.storageClass=standard \
+        --set alertmanager.enabled=false \
+        --set kube-state-metrics.enabled=true \
+        --set prometheus-node-exporter.enabled=false \
+        --set server.resources.requests.cpu=100m \
+        --set server.resources.requests.memory=256Mi \
+        --set server.resources.limits.cpu=500m \
+        --set server.resources.limits.memory=1Gi \
+        --set server.retention=7d \
+        --wait --timeout="${KUBECTL_TIMEOUT}"
+    log_success "Prometheus installed"
+
+    # Grafana
+    log_info "Installing Grafana..."
+    helm upgrade --install grafana grafana/grafana \
+        --namespace platform-observability \
+        --set adminPassword="${GRAFANA_PASSWORD:-aiops-admin}" \
+        --set persistence.enabled=true \
+        --set persistence.size=2Gi \
+        --set persistence.storageClassName=standard \
+        --set resources.requests.cpu=100m \
+        --set resources.requests.memory=128Mi \
+        --set resources.limits.cpu=500m \
+        --set resources.limits.memory=512Mi \
+        --set "datasources.datasources\.yaml.apiVersion=1" \
+        --set "datasources.datasources\.yaml.datasources[0].name=Prometheus" \
+        --set "datasources.datasources\.yaml.datasources[0].type=prometheus" \
+        --set "datasources.datasources\.yaml.datasources[0].url=http://prometheus-server.platform-observability.svc:80" \
+        --set "datasources.datasources\.yaml.datasources[0].isDefault=true" \
+        --wait --timeout="${KUBECTL_TIMEOUT}"
+    log_success "Grafana installed"
+
+    # OTel Collector (using the OpenTelemetry Operator CRD)
+    log_info "Installing OpenTelemetry Collector..."
+    kubectl apply -f - <<'OTELEOF'
+apiVersion: opentelemetry.io/v1alpha1
+kind: OpenTelemetryCollector
+metadata:
+  name: otel-collector
+  namespace: platform-observability
+spec:
+  image: otel/opentelemetry-collector-contrib:0.139.0
+  mode: deployment
+  replicas: 1
+  config:
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+          http:
+            endpoint: 0.0.0.0:4318
+    processors:
+      memory_limiter:
+        check_interval: 1s
+        limit_percentage: 75
+        spike_limit_percentage: 15
+      batch:
+        timeout: 10s
+        send_batch_size: 10000
+    exporters:
+      debug:
+        verbosity: basic
+      clickhouse:
+        endpoint: "tcp://clickhouse.platform-clickhouse.svc:9000?dial_timeout=10s"
+        database: otel
+        username: default
+        password: clickhouse_password
+        logs_table_name: logs
+        traces_table_name: traces
+        metrics_table_name: metrics
+      prometheus:
+        endpoint: "0.0.0.0:8889"
+    service:
+      pipelines:
+        traces:
+          receivers: [otlp]
+          processors: [memory_limiter, batch]
+          exporters: [clickhouse, debug]
+        metrics:
+          receivers: [otlp]
+          processors: [memory_limiter, batch]
+          exporters: [prometheus, debug]
+        logs:
+          receivers: [otlp]
+          processors: [memory_limiter, batch]
+          exporters: [clickhouse, debug]
+OTELEOF
+
+    log_success "Observability stack installed"
+}
+
+# =============================================================================
+# WEBUI (Backend + Frontend)
+# Requires images to be built first: ./build-and-push.sh
+# =============================================================================
+install_webui() {
+    print_header "Installing WebUI"
+
+    local registry="${IMAGE_REGISTRY:-ghcr.io/necrustulum}"
+
+    # ServiceAccount + RBAC for backend (needs read access to k8s API)
+    kubectl apply -f - <<'RBACEOF'
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: webui-backend-sa
+  namespace: platform-webui
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: webui-backend-reader
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services", "namespaces", "nodes", "events", "configmaps"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["pods", "nodes"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: webui-backend-reader-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: webui-backend-reader
+subjects:
+  - kind: ServiceAccount
+    name: webui-backend-sa
+    namespace: platform-webui
+RBACEOF
+
+    # Backend
+    kubectl apply -f - <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: webui-backend
+  namespace: platform-webui
+  labels:
+    app: webui-backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: webui-backend
+  template:
+    metadata:
+      labels:
+        app: webui-backend
+    spec:
+      serviceAccountName: webui-backend-sa
+      containers:
+        - name: webui-backend
+          image: ${registry}/webui-backend:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {containerPort: 8000, name: http}
+          env:
+            - {name: NEO4J_URI, value: "bolt://neo4j.platform-neo4j.svc:7687"}
+            - {name: NEO4J_USER, value: neo4j}
+            - name: NEO4J_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: neo4j-auth, key: password, optional: true}
+            - {name: CLICKHOUSE_URL, value: "http://clickhouse.platform-clickhouse.svc:8123"}
+            - {name: CLICKHOUSE_DB, value: otel}
+            - {name: CLICKHOUSE_USER, value: default}
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: clickhouse-auth, key: password, optional: true}
+            - {name: LLM_PROVIDER, value: "ollama-openai"}
+            - {name: OLLAMA_OPENAI_BASE_URL, value: "http://ollama.platform-ml.svc:11434/v1"}
+            - {name: OLLAMA_MODEL_NAME, value: "qwen2.5-coder:3b"}
+            - {name: KAFKA_BOOTSTRAP, value: "kafka-kafka-bootstrap.kafka.svc:9092"}
+          readinessProbe:
+            httpGet: {path: /api/health, port: 8000}
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /api/health, port: 8000}
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: webui-backend
+  namespace: platform-webui
+spec:
+  selector:
+    app: webui-backend
+  ports:
+    - {port: 8000, targetPort: 8000, name: http}
+  type: ClusterIP
+EOF
+
+    # Frontend
+    kubectl apply -f - <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: webui-frontend
+  namespace: platform-webui
+  labels:
+    app: webui-frontend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: webui-frontend
+  template:
+    metadata:
+      labels:
+        app: webui-frontend
+    spec:
+      containers:
+        - name: webui-frontend
+          image: ${registry}/webui-frontend:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {containerPort: 3000, name: http}
+          env:
+            - {name: NODE_ENV, value: production}
+            - {name: NEXT_TELEMETRY_DISABLED, value: "1"}
+            - {name: BACKEND_API_URL, value: "http://webui-backend.platform-webui.svc:8000"}
+          readinessProbe:
+            httpGet: {path: /, port: 3000}
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            failureThreshold: 6
+          livenessProbe:
+            httpGet: {path: /, port: 3000}
+            initialDelaySeconds: 40
+            periodSeconds: 15
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: 500m, memory: 1Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: webui-frontend
+  namespace: platform-webui
+spec:
+  selector:
+    app: webui-frontend
+  ports:
+    - {port: 3000, targetPort: 3000, name: http}
+  type: ClusterIP
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: webui-ingress
+  namespace: platform-webui
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  rules:
+    - http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: webui-backend
+                port: {number: 8000}
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: webui-frontend
+                port: {number: 3000}
+EOF
+
+    log_success "WebUI installed"
+}
+
+# =============================================================================
+# PLATFORM SERVICES (Orchestrator, Remediation Controller, etc.)
+# Requires images to be built first: ./build-and-push.sh
+# =============================================================================
+install_platform_services() {
+    print_header "Installing Platform Services"
+
+    local registry="${IMAGE_REGISTRY:-ghcr.io/necrustulum}"
+
+    # Namespace for orchestrator
+    kubectl create namespace platform-aiops-orchestrator --dry-run=client -o yaml | kubectl apply -f -
+
+    # RBAC for remediation controller (needs write access to deployments)
+    kubectl apply -f - <<'RBACEOF'
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: remediation-sa
+  namespace: platform-remediation-controller
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: remediation-controller
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services", "endpoints", "events", "configmaps"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+    verbs: ["get", "list", "watch", "update", "patch"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "list", "watch", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: remediation-controller-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: remediation-controller
+subjects:
+  - kind: ServiceAccount
+    name: remediation-sa
+    namespace: platform-remediation-controller
+RBACEOF
+
+    # Remediation playbooks ConfigMap
+    kubectl apply -f - <<'PLAYEOF'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: remediation-playbooks
+  namespace: platform-remediation-controller
+data:
+  response_plans.yaml: |
+    plans:
+      - name: restart_crashloop
+        triggers: ["CrashLoopBackOff"]
+        actions:
+          - type: restart_pod
+            max_attempts: 3
+            cooldown_seconds: 60
+      - name: scale_on_oom
+        triggers: ["OOMKilled"]
+        actions:
+          - type: increase_memory
+            increment_percent: 50
+            max_memory: "4Gi"
+      - name: rollback_on_error
+        triggers: ["ImagePullError", "ErrImagePull"]
+        actions:
+          - type: rollback_deployment
+            revision: 1
+PLAYEOF
+
+    # Remediation Controller
+    kubectl apply -f - <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: remediation-controller
+  namespace: platform-remediation-controller
+  labels:
+    app: remediation-controller
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: remediation-controller
+  template:
+    metadata:
+      labels:
+        app: remediation-controller
+    spec:
+      serviceAccountName: remediation-sa
+      containers:
+        - name: controller
+          image: ${registry}/remediation-controller:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {containerPort: 8080, name: http}
+          env:
+            - {name: NEO4J_URI, value: "bolt://neo4j.platform-neo4j.svc:7687"}
+            - {name: NEO4J_USER, value: neo4j}
+            - name: NEO4J_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: neo4j-auth, key: password, optional: true}
+            - {name: PLAYBOOKS_PATH, value: /etc/aiops/playbooks/response_plans.yaml}
+            - {name: KAFKA_BOOTSTRAP, value: "kafka-kafka-bootstrap.kafka.svc:9092"}
+          volumeMounts:
+            - {name: playbooks, mountPath: /etc/aiops/playbooks, readOnly: true}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+      volumes:
+        - name: playbooks
+          configMap:
+            name: remediation-playbooks
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: remediation-controller
+  namespace: platform-remediation-controller
+spec:
+  selector:
+    app: remediation-controller
+  ports:
+    - {port: 8080, targetPort: 8080, name: http}
+  type: ClusterIP
+EOF
+
+    # AIOps Orchestrator (LangGraph Observe→Analyze→Plan→Apply→Verify)
+    kubectl apply -f - <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aiops-orchestrator
+  namespace: platform-aiops-orchestrator
+  labels:
+    app: aiops-orchestrator
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: aiops-orchestrator
+  template:
+    metadata:
+      labels:
+        app: aiops-orchestrator
+    spec:
+      containers:
+        - name: aiops-orchestrator
+          image: ${registry}/aiops-orchestrator:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {containerPort: 8001, name: http}
+          env:
+            - {name: AIOPS_BACKEND_URL, value: "http://webui-backend.platform-webui.svc:8000"}
+            - {name: LLM_PROVIDER, value: "ollama-openai"}
+            - {name: OLLAMA_OPENAI_BASE_URL, value: "http://ollama.platform-ml.svc:11434/v1"}
+            - {name: OLLAMA_MODEL_NAME, value: "qwen2.5-coder:3b"}
+            - {name: KAFKA_BOOTSTRAP, value: "kafka-kafka-bootstrap.kafka.svc:9092"}
+            - {name: HEADLESS_ENABLED, value: "true"}
+            - {name: HEADLESS_POLL_INTERVAL, value: "60"}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aiops-orchestrator
+  namespace: platform-aiops-orchestrator
+spec:
+  selector:
+    app: aiops-orchestrator
+  ports:
+    - {port: 8001, targetPort: 8001, name: http}
+  type: ClusterIP
+EOF
+
+    # Alert Suppression Service
+    kubectl apply -f - <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alert-suppression-service
+  namespace: platform-ml
+  labels:
+    app: alert-suppression-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: alert-suppression-service
+  template:
+    metadata:
+      labels:
+        app: alert-suppression-service
+    spec:
+      containers:
+        - name: alert-suppression
+          image: ${registry}/alert-suppression-service:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {containerPort: 8080, name: http}
+          env:
+            - {name: KAFKA_BOOTSTRAP, value: "kafka-kafka-bootstrap.kafka.svc:9092"}
+            - {name: CLICKHOUSE_URL, value: "http://clickhouse.platform-clickhouse.svc:8123"}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 250m, memory: 256Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: model-maintenance-service
+  namespace: platform-ml
+  labels:
+    app: model-maintenance-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: model-maintenance-service
+  template:
+    metadata:
+      labels:
+        app: model-maintenance-service
+    spec:
+      containers:
+        - name: model-maintenance
+          image: ${registry}/model-maintenance-service:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {containerPort: 8080, name: http}
+          env:
+            - {name: CLICKHOUSE_URL, value: "http://clickhouse.platform-clickhouse.svc:8123"}
+            - {name: PROMETHEUS_URL, value: "http://prometheus-server.platform-observability.svc:80"}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 250m, memory: 256Mi}
+EOF
+
+    log_success "Platform services installed"
+}
+
+# =============================================================================
+# CMD_DEPLOY  — deploy application layer (requires images built first)
+# =============================================================================
+cmd_deploy() {
+    print_header "🚀 Deploying Application Layer"
+    validate_config
+    setup_container_runtime
+
+    if ! kubectl cluster-info &>/dev/null; then
+        log_error "Cluster not running. Run: ./aiops.sh init first"
+        exit 1
+    fi
+
+    install_webui
+    install_platform_services
+    print_access_info
+}
+
+
+# =============================================================================
 # MAIN COMMANDS
 # =============================================================================
 cmd_init() {
@@ -901,6 +1754,11 @@ cmd_init() {
     install_opentelemetry
     bootstrap_platform
 
+    # ── Application Infrastructure ──────────────────────────────────────────
+    install_clickhouse
+    install_neo4j
+    install_observability
+
     print_success
 }
 
@@ -911,10 +1769,17 @@ cmd_status() {
 
     if kubectl cluster-info &>/dev/null; then
         log_success "Kubernetes: Connected"
-        kubectl version --short 2>/dev/null || kubectl version
+        printf "\n%b%-52s %-20s %s%b\n" "${COLORS[cyan]}" "POD" "NAMESPACE" "STATUS" "${COLORS[reset]}"
         kubectl get pods --all-namespaces --no-headers 2>/dev/null | \
-            grep -E "(kafka|argocd|ingress-nginx|opentelemetry)" | \
-            awk '{printf "  %-50s %s\n", $2, $4}' || true
+            awk '{printf "  %-50s %-22s %s\n", $2, $1, $4}' | \
+            sort -k2 | head -60 || true
+        printf "\n"
+        # Quick health summary
+        local total running failed
+        total=$(kubectl get pods --all-namespaces --no-headers 2>/dev/null | wc -l)
+        running=$(kubectl get pods --all-namespaces --no-headers 2>/dev/null | grep -c "Running" || true)
+        failed=$(kubectl get pods --all-namespaces --no-headers 2>/dev/null | grep -cE "(Error|CrashLoop|ImagePull|Pending)" || true)
+        printf "%b  ✅ Running: %s/%s  ❌ Failing: %s%b\n\n" "${COLORS[green]}" "${running}" "${total}" "${failed}" "${COLORS[reset]}"
     else
         log_error "Kubernetes: Disconnected"
         return 1
@@ -938,79 +1803,12 @@ cmd_destroy() {
 }
 
 cmd_webui() {
-    print_header "🌐 WebUI Access Information"
-    
-    # Check if kubectl is working
+    print_header "🌐 Access Information"
     if ! kubectl cluster-info &>/dev/null; then
-        log_error "Kubernetes cluster not found!"
-        log_warn "Run: ${SCRIPT_NAME} init"
+        log_error "Cluster not found. Run: ./aiops.sh init"
         return 1
     fi
-    
-    # Get ArgoCD password
-    local ARGOCD_PASS
-    ARGOCD_PASS=$(kubectl -n argocd get secret argocd-initial-admin-secret \
-        -o jsonpath="{.data.password}" 2>/dev/null | base64 -d || echo "N/A")
-    
-    if [ "$ARGOCD_PASS" = "N/A" ]; then
-        log_error "ArgoCD not found! Platform may not be deployed yet."
-        return 1
-    fi
-    
-    printf "\n"
-    printf "%b╔════════════════════════════════════════════════════════════════╗%b\n" "${COLORS[cyan]}" "${COLORS[reset]}"
-    printf "%b║                                                                ║%b\n" "${COLORS[cyan]}" "${COLORS[reset]}"
-    printf "%b║                     🌐 WebUI Access                            ║%b\n" "${COLORS[cyan]}" "${COLORS[reset]}"
-    printf "%b║                                                                ║%b\n" "${COLORS[cyan]}" "${COLORS[reset]}"
-    printf "%b╚════════════════════════════════════════════════════════════════╝%b\n" "${COLORS[cyan]}" "${COLORS[reset]}"
-    printf "\n"
-    
-    printf "%b📦 ArgoCD Web UI:%b\n" "${COLORS[yellow]}" "${COLORS[reset]}"
-    printf "   %bURL:%b      https://localhost:8080\n" "${COLORS[cyan]}" "${COLORS[reset]}"
-    printf "   %bUsername:%b admin\n" "${COLORS[cyan]}" "${COLORS[reset]}"
-    printf "   %bPassword:%b %s\n\n" "${COLORS[cyan]}" "${COLORS[reset]}" "${ARGOCD_PASS}"
-    
-    printf "%b⚡ To access ArgoCD:%b\n" "${COLORS[yellow]}" "${COLORS[reset]}"
-    printf "   1. In a separate terminal, run:\n"
-    printf "      %bkubectl port-forward svc/argocd-server -n argocd 8080:443%b\n\n" "${COLORS[green]}" "${COLORS[reset]}"
-    printf "   2. Open browser: %bhttps://localhost:8080%b\n\n" "${COLORS[green]}" "${COLORS[reset]}"
-    
-    # Check for other services
-    if kubectl get svc -n platform-ml llm-router &>/dev/null; then
-        printf "%b🤖 LLM Router API:%b\n" "${COLORS[yellow]}" "${COLORS[reset]}"
-        printf "   Port-forward: kubectl port-forward -n platform-ml svc/llm-router 8081:8080\n"
-        printf "   URL:          http://localhost:8081\n\n"
-    fi
-    
-    if kubectl get svc -n platform-observability grafana &>/dev/null; then
-        printf "%b📊 Grafana:%b\n" "${COLORS[yellow]}" "${COLORS[reset]}"
-        printf "   Port-forward: kubectl port-forward -n platform-observability svc/grafana 3000:3000\n"
-        printf "   URL:          http://localhost:3000\n\n"
-    fi
-    
-    # Docker IP method (for Kind)
-    local DOCKER_IP
-    DOCKER_IP=$(docker inspect aiops-platform-control-plane \
-        --format '{{range.NetworkSettings.Networks}}{{.IPAddress}}{{end}}' 2>/dev/null || echo "")
-    
-    if [ -n "$DOCKER_IP" ]; then
-        local HTTP_NODEPORT
-        local HTTPS_NODEPORT
-        HTTP_NODEPORT=$(kubectl get svc -n ingress-nginx ingress-nginx-controller \
-            -o jsonpath='{.spec.ports[?(@.name=="http")].nodePort}' 2>/dev/null || echo "")
-        HTTPS_NODEPORT=$(kubectl get svc -n ingress-nginx ingress-nginx-controller \
-            -o jsonpath='{.spec.ports[?(@.name=="https")].nodePort}' 2>/dev/null || echo "")
-        
-        if [ -n "$HTTP_NODEPORT" ] || [ -n "$HTTPS_NODEPORT" ]; then
-            printf "%b🔧 Alternative: NodePort via Docker IP:%b\n" "${COLORS[yellow]}" "${COLORS[reset]}"
-            printf "   Kind cluster IP: %s\n" "${DOCKER_IP}"
-            [ -n "$HTTP_NODEPORT" ] && printf "   HTTP:  http://%s:%s\n" "${DOCKER_IP}" "${HTTP_NODEPORT}"
-            [ -n "$HTTPS_NODEPORT" ] && printf "   HTTPS: https://%s:%s\n" "${DOCKER_IP}" "${HTTPS_NODEPORT}"
-            printf "\n"
-        fi
-    fi
-    
-    printf "%b💡 Tip:%b Use quick-webui-access.sh for automatic port-forward\n\n" "${COLORS[yellow]}" "${COLORS[reset]}"
+    print_access_info
 }
 
 cmd_help() {
@@ -1064,31 +1862,100 @@ print_success() {
 
     printf "\n%b╔%s╗%b\n" "${COLORS[green]}" "$(printf '═%.0s' $(seq 1 70))" "${COLORS[reset]}"
     printf "%b║%*s%s%*s║%b\n" "${COLORS[green]}" 10 "" "🎉 AIOps Platform v${SCRIPT_VERSION} Successfully Installed!" 3 "" "${COLORS[reset]}"
-    printf "%b║%*s%s%*s║%b\n" "${COLORS[green]}" 6 "" "✅ ALT ATOMIC / WSL2 • STRIMZI 0.50.0 • KAFKA 4.1.1 • K8S 1.35+" 3 "" "${COLORS[reset]}"
+    printf "%b║%*s%s%*s║%b\n" "${COLORS[green]}" 6 "" "✅ ClickHouse • Neo4j • Prometheus • Grafana • Kafka • K8S 1.35+" 3 "" "${COLORS[reset]}"
     printf "%b╚%s╝%b\n\n" "${COLORS[green]}" "$(printf '═%.0s' $(seq 1 70))" "${COLORS[reset]}"
 
     local host_ip="localhost"
     if is_wsl; then
         host_ip=$(get_wsl_host_ip)
-        printf "%bWSL2:%b    Access from Windows at http://%s:%s\n" "${COLORS[cyan]}" "${COLORS[reset]}" "${host_ip}" "${HTTP_PORT}"
+        printf "%bWSL2:%b Access from Windows browser at the URLs below\n\n" "${COLORS[cyan]}" "${COLORS[reset]}"
     fi
 
-    printf "%bArgoCD:%b  https://argocd.%s\n" "${COLORS[cyan]}" "${COLORS[reset]}" "${DOMAIN}"
-    printf "%bLogin:%b   admin / %s\n" "${COLORS[cyan]}" "${COLORS[reset]}" "${argo_pass}"
+    print_access_info
     printf "%bLogs:%b    %s\n\n" "${COLORS[gray]}" "${COLORS[reset]}" "${LOG_FILE}"
+}
+
+print_access_info() {
+    local argo_pass
+    argo_pass=$(kubectl -n argocd get secret argocd-initial-admin-secret \
+        -o jsonpath="{.data.password}" 2>/dev/null | base64 -d || echo "<unavailable>")
+
+    printf "%b┌─────────────────────────────────────────────────────────────┐%b\n" "${COLORS[cyan]}" "${COLORS[reset]}"
+    printf "%b│  🌐  Access URLs  (run each port-forward in a terminal)     │%b\n" "${COLORS[cyan]}" "${COLORS[reset]}"
+    printf "%b└─────────────────────────────────────────────────────────────┘%b\n\n" "${COLORS[cyan]}" "${COLORS[reset]}"
+
+    printf "%b📦 ArgoCD:%b\n" "${COLORS[yellow]}" "${COLORS[reset]}"
+    printf "   kubectl port-forward svc/argocd-server -n argocd 8080:443\n"
+    printf "   → https://localhost:8080  (admin / %s)\n\n" "${argo_pass}"
+
+    printf "%b📊 Grafana:%b\n" "${COLORS[yellow]}" "${COLORS[reset]}"
+    printf "   kubectl port-forward svc/grafana -n platform-observability 3000:80\n"
+    printf "   → http://localhost:3000  (admin / ${GRAFANA_PASSWORD:-aiops-admin})\n\n"
+
+    printf "%b🗄  ClickHouse:%b\n" "${COLORS[yellow]}" "${COLORS[reset]}"
+    printf "   kubectl port-forward svc/clickhouse -n platform-clickhouse 8123:8123\n"
+    printf "   → http://localhost:8123/play\n\n"
+
+    printf "%b🔵 Neo4j Browser:%b\n" "${COLORS[yellow]}" "${COLORS[reset]}"
+    printf "   kubectl port-forward svc/neo4j -n platform-neo4j 7474:7474 7687:7687\n"
+    printf "   → http://localhost:7474  (neo4j / ${NEO4J_PASSWORD:-neo4j-aiops-password})\n\n"
+
+    if kubectl get svc -n platform-webui webui-frontend &>/dev/null; then
+        printf "%b🖥️  AIOps WebUI:%b\n" "${COLORS[yellow]}" "${COLORS[reset]}"
+        printf "   kubectl port-forward svc/webui-frontend -n platform-webui 9090:3000\n"
+        printf "   → http://localhost:9090\n\n"
+    fi
+
+    if kubectl get svc -n platform-ml llm-router &>/dev/null; then
+        printf "%b🤖 LLM Router:%b\n" "${COLORS[yellow]}" "${COLORS[reset]}"
+        printf "   kubectl port-forward svc/llm-router -n platform-ml 8081:8080\n"
+        printf "   → http://localhost:8081\n\n"
+    fi
+
+    printf "%b💡 Quick port-forward all services:%b  ./aiops.sh portforward\n\n" "${COLORS[green]}" "${COLORS[reset]}"
 }
 
 # =============================================================================
 # MAIN ENTRY POINT
 # =============================================================================
+
+cmd_portforward() {
+    print_header "🔌 Starting Port Forwards (background)"
+    local pf_log="${TMP_DIR}/portforwards.log"
+    # Kill previous port-forwards from this script
+    pkill -f "kubectl port-forward.*aiops" 2>/dev/null || true
+    sleep 1
+
+    _pf() {
+        local label="$1" ns="$2" svc="$3" ports="$4"
+        if kubectl get svc -n "${ns}" "${svc}" &>/dev/null; then
+            kubectl port-forward "svc/${svc}" -n "${ns}" ${ports}                 >> "${pf_log}" 2>&1 &
+            log_info "${label} → http://localhost:${ports%%:*}"
+        fi
+    }
+
+    _pf "ArgoCD    " argocd argocd-server "18080:443"
+    _pf "Grafana   " platform-observability grafana "3000:80"
+    _pf "ClickHouse" platform-clickhouse clickhouse "8123:8123"
+    _pf "Neo4j     " platform-neo4j neo4j "7474:7474 7687:7687"
+    _pf "WebUI     " platform-webui webui-frontend "9090:3000"
+    _pf "LLM Router" platform-ml llm-router "8081:8080"
+
+    printf "\n%bAll port-forwards started in background.%b\n" "${COLORS[green]}" "${COLORS[reset]}"
+    printf "Logs: %s\n" "${pf_log}"
+    printf "Stop: %bpkill -f 'kubectl port-forward'%b\n\n" "${COLORS[yellow]}" "${COLORS[reset]}"
+}
+
 main() {
     cd "${SCRIPT_DIR}" || exit 1
 
     case "${1:-help}" in
-        init)       cmd_init ;;
-        status)     validate_config; setup_container_runtime; cmd_status ;;
-        webui)      cmd_webui ;;
-        destroy)    validate_config; setup_container_runtime; cmd_destroy ;;
+        init)        cmd_init ;;
+        deploy)      cmd_deploy ;;
+        status)      validate_config; setup_container_runtime; cmd_status ;;
+        webui)       cmd_webui ;;
+        portforward) cmd_portforward ;;
+        destroy)     validate_config; setup_container_runtime; cmd_destroy ;;
         help|--help|-h) cmd_help ;;
         *)
             log_error "Unknown command: $1"
@@ -1099,3 +1966,5 @@ main() {
 }
 
 main "$@"
+
+════════════════════════════════════════════════════════════════════

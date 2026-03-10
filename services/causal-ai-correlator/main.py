@@ -321,10 +321,19 @@ causal_graph = CausalGraph()
 
 @app.on_event("startup")
 async def startup_event():
-    """Initialize causal graph on startup"""
+    """Initialize causal graph on startup.
+    Telemetry sources (ClickHouse, service mesh) may not be available yet —
+    failures are non-fatal: the graph starts empty and fills on the next hourly refresh.
+    """
     logger.info("Initializing Causal AI Correlator...")
-    await causal_graph.build_from_telemetry(lookback_hours=24)
-    
+    try:
+        await causal_graph.build_from_telemetry(lookback_hours=24)
+    except Exception as e:
+        logger.warning(
+            f"Could not build causal graph at startup (telemetry unavailable): {e}. "
+            "Graph will populate on next hourly refresh."
+        )
+
     # Schedule periodic graph updates
     asyncio.create_task(periodic_graph_update())
 

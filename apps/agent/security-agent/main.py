@@ -12,6 +12,7 @@ import json
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 from enum import Enum
+from dataclasses import dataclass
 from collections import defaultdict, deque
 
 from fastapi import FastAPI, HTTPException, BackgroundTasks
