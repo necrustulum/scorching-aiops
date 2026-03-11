@@ -36,24 +36,32 @@ VERSION="${VERSION:-latest}"
 # Which registries to push to (both, github, gitverse)
 PUSH_TARGET="${PUSH_TARGET:-both}"
 
+# AUTO_PUSH: set to y/1 to push without interactive prompt (used by deploy-all.sh)
+# When set to n/0/empty the script will ask interactively after building.
+AUTO_PUSH="${AUTO_PUSH:-}"
+
 # Components to build
+# Format: "build-context-path:image-name"
 COMPONENTS=(
-    # Core ML agents
+    # ── Core ML agents ────────────────────────────────────────────────────────
     "services/causal-ai-correlator:causal-ai-correlator"
     "services/business-impact-predictor:business-impact-predictor"
+    "services/neuro-symbolic-reasoner:neuro-symbolic-reasoner"
     "apps/agent/governance-agent:governance-agent"
     "apps/agent/llm-router:llm-router"
-    "services/neuro-symbolic-reasoner:neuro-symbolic-reasoner"
     "apps/agent/security-agent:security-agent"
-    # Platform services
+    # ── Platform services ─────────────────────────────────────────────────────
     "services/aiops-orchestrator:aiops-orchestrator"
     "services/remediation-controller:remediation-controller"
     "services/alert-suppression-service:alert-suppression-service"
     "services/model-maintenance-service:model-maintenance-service"
-    # WebUI
+    # ── WebUI ─────────────────────────────────────────────────────────────────
     "apps/webui/backend:webui-backend"
     "apps/webui/frontend:webui-frontend"
 )
+
+# Kind cluster name (used for kind load docker-image)
+CLUSTER_NAME="${CLUSTER_NAME:-aiops-platform}"
 
 # ==========================
 # FUNCTIONS
@@ -68,6 +76,31 @@ check_dependencies() {
     fi
     
     log_info "Docker found: $(docker --version)"
+    
+    if ! command -v kind &> /dev/null; then
+        log_warn "kind not found — images will be built but NOT loaded into cluster."
+        log_warn "Install kind: https://kind.sigs.k8s.io/docs/user/quick-start/#installation"
+    fi
+}
+
+# Load a docker image into the local kind cluster (makes it available without a registry).
+kind_load() {
+    local image="$1"
+    
+    if ! command -v kind &> /dev/null; then
+        log_warn "kind not installed — skipping kind load for ${image}"
+        return 0
+    fi
+    
+    if ! kind get clusters 2>/dev/null | grep -qx "${CLUSTER_NAME}"; then
+        log_warn "Kind cluster '${CLUSTER_NAME}' not found — skipping kind load for ${image}"
+        log_warn "Run './apps/webui/aiops.sh init' first to create the cluster."
+        return 0
+    fi
+    
+    log_step "kind load ${image} → ${CLUSTER_NAME}"
+    kind load docker-image "${image}" --name "${CLUSTER_NAME}"
+    log_info "✓ Loaded into kind cluster '${CLUSTER_NAME}'"
 }
 
 login_registries() {
@@ -138,8 +171,8 @@ build_image() {
     log_step "Building ${name}..."
     
     if [ ! -d "$path" ]; then
-        log_error "Directory $path not found!"
-        return 1
+        log_warn "Directory $path not found — skipping ${name}"
+        return 0
     fi
     
     # Build with both tags simultaneously
@@ -159,8 +192,12 @@ build_image() {
     esac
     
     docker build $tags "$path"
-    
     log_info "✓ Built ${name}"
+    
+    # Always kind-load the GitHub-tagged image so the cluster can pull it
+    # without a registry (imagePullPolicy: IfNotPresent will use the local copy)
+    local primary_image="${GITHUB_REGISTRY}/${GITHUB_USERNAME}/${name}:${VERSION}"
+    kind_load "${primary_image}"
 }
 
 push_image() {
@@ -236,22 +273,15 @@ main() {
     
     check_dependencies
     
-    # Login to registries
-    login_registries
-    
     echo ""
     log_info "=== BUILDING IMAGES ==="
+    log_info "(Registry login will only be prompted if you choose to push)"
     echo ""
     
     for component in "${COMPONENTS[@]}"; do
-        # Skip inline comments
+        # Skip comment-only entries (lines starting with #)
         [[ "$component" == \#* ]] && continue
         IFS=':' read -r path name <<< "$component"
-        # Skip if directory doesn't exist (optional components)
-        if [[ ! -d "$path" ]]; then
-            log_warn "Directory '$path' not found, skipping $name"
-            continue
-        fi
         build_image "$path" "$name" || {
             log_error "Build failed for $name"
             exit 1
@@ -262,32 +292,45 @@ main() {
     log_info "=== BUILD COMPLETE ==="
     echo ""
     
-    # AUTO_PUSH=1 skips interactive prompt (used by deploy-all.sh)
+    # Determine whether to push — respect AUTO_PUSH env var for non-interactive use
     local do_push="${AUTO_PUSH:-}"
     if [[ -z "${do_push}" ]]; then
-        read -t 30 -p "Push images to registry? [y/N]: " -n 1 -r do_push || do_push="n"
+        read -t 60 -p "Push images to registry? [y/N]: " -n 1 -r do_push || do_push="n"
         echo
     fi
-
+    
     if [[ "${do_push}" =~ ^[Yy1]$ ]]; then
+        login_registries
+        
         log_info "=== PUSHING IMAGES ==="
         echo ""
-
+        
         for component in "${COMPONENTS[@]}"; do
-            # Skip comments
+            # Skip comment-only lines (lines starting with #)
             [[ "$component" == \#* ]] && continue
             IFS=':' read -r path name <<< "$component"
+            # Skip components that were not built (directory missing)
+            [[ ! -d "$path" ]] && continue
             push_image "$name" || {
                 log_error "Push failed for $name"
                 exit 1
             }
             echo ""
         done
-
+        
         log_info "=== PUSH COMPLETE ==="
         echo ""
+        
+        # Ask to update manifests (only in interactive mode)
+        if [[ -z "${AUTO_PUSH:-}" ]]; then
+            read -t 30 -p "Update deployment manifests with new image paths? [y/N]: " -n 1 -r
+            echo
+            if [[ $REPLY =~ ^[Yy]$ ]]; then
+                update_manifests
+            fi
+        fi
     else
-        log_info "Skipping push (images are kind-loaded, no registry push needed)"
+        log_info "Skipping push — images are kind-loaded into '${CLUSTER_NAME}' and ready to use"
     fi
     
     echo ""
@@ -318,3 +361,4 @@ main() {
 
 # Run
 main "$@"
+

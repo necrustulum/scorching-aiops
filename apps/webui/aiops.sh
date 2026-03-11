@@ -35,7 +35,7 @@ readonly CURL_RETRY_DELAY="10"
 readonly CURL_RETRY_MAX_TIME="600"
 
 # Strimzi 0.50.0 — строго эта версия
-readonly STRIMZI_VERSION="0.50.0"
+readonly STRIMZI_VERSION="0.50.1"
 readonly STRIMZI_KAFKA_VERSION="4.1.1"
 readonly STRIMZI_OPERATOR_IMAGE="quay.io/strimzi/operator:${STRIMZI_VERSION}"
 readonly STRIMZI_KAFKA_IMAGE="quay.io/strimzi/kafka:${STRIMZI_VERSION}-kafka-${STRIMZI_KAFKA_VERSION}"
@@ -664,8 +664,10 @@ install_kafka() {
     tar -xzf "${STRIMZI_ARCHIVE_FILE}" -C "${STRIMZI_EXTRACT_DIR}" --strip-components=1
     log_success "Strimzi extracted to ${STRIMZI_EXTRACT_DIR}"
 
-    log_info "Patching namespace references (myproject -> kafka)..."
-    find "${STRIMZI_EXTRACT_DIR}/install/cluster-operator" -type f -name '*.yaml' -exec \
+    log_info "Patching namespace references (myproject -> kafka) in RoleBinding files only..."
+    # CRITICAL: only patch *RoleBinding*.yaml — patching ALL files corrupts
+    # STRIMZI_NAMESPACE: "*" env var in the operator Deployment, breaking it.
+    find "${STRIMZI_EXTRACT_DIR}/install/cluster-operator" -type f -name '*RoleBinding*.yaml' -exec \
         sed -i 's/namespace: .*/namespace: kafka/' {} \;
 
     local deployment_file="${STRIMZI_EXTRACT_DIR}/install/cluster-operator/060-Deployment-strimzi-cluster-operator.yaml"
@@ -677,13 +679,17 @@ install_kafka() {
     kubectl apply -f "${STRIMZI_EXTRACT_DIR}/install/cluster-operator" -n kafka
 
     log_info "Waiting for Strimzi operator to become ready (up to 5 min)..."
-    kubectl rollout status deployment/strimzi-cluster-operator -n kafka --timeout=5m
+    kubectl rollout status deployment/strimzi-cluster-operator -n kafka --timeout="${KUBECTL_TIMEOUT}"
     log_success "Strimzi operator ready"
 
     print_header "Installing Kafka ${STRIMZI_KAFKA_VERSION} (KRaft Mode)"
 
-    kubectl apply -n kafka -f - <<'EOF'
-apiVersion: kafka.strimzi.io/v1beta2
+    # Kafka v1 API (Strimzi >= 0.49):
+    # - spec.kafka.replicas and spec.kafka.storage are FORBIDDEN in the Kafka CR
+    #   (strict decoding rejects unknown fields). They live in KafkaNodePool only.
+    # - kraftMetadata: shared → metadata log stored on the same JBOD volume id:0
+    kubectl apply -n kafka -f - <<'KAFKAEOF'
+apiVersion: kafka.strimzi.io/v1
 kind: KafkaNodePool
 metadata:
   name: dual-role
@@ -701,8 +707,9 @@ spec:
         type: persistent-claim
         size: 10Gi
         deleteClaim: false
+        kraftMetadata: shared
 ---
-apiVersion: kafka.strimzi.io/v1beta2
+apiVersion: kafka.strimzi.io/v1
 kind: Kafka
 metadata:
   name: kafka
@@ -713,7 +720,6 @@ spec:
   kafka:
     version: 4.1.1
     metadataVersion: 4.1-IV0
-    replicas: 1
     listeners:
       - name: plain
         port: 9092
@@ -729,17 +735,10 @@ spec:
       transaction.state.log.min.isr: 1
       default.replication.factor: 1
       min.insync.replicas: 1
-    storage:
-      type: jbod
-      volumes:
-        - id: 0
-          type: persistent-claim
-          size: 10Gi
-          deleteClaim: false
   entityOperator:
     topicOperator: {}
     userOperator: {}
-EOF
+KAFKAEOF
 
     log_info "Waiting for Kafka cluster (up to 30 minutes on slow networks)..."
     kubectl wait kafka/kafka --for=condition=Ready --timeout="${SLOW_NETWORK_TIMEOUT}" -n kafka
@@ -803,7 +802,7 @@ install_cert_manager() {
     # Wait for cert-manager to be ready
     log_info "Waiting for cert-manager webhook to be ready..."
     kubectl wait --for=condition=available deployment/cert-manager-webhook \
-        -n cert-manager --timeout=5m
+        -n cert-manager --timeout="${KUBECTL_TIMEOUT}"
     
     log_success "cert-manager installed"
 }
@@ -859,12 +858,125 @@ spec:
 EOF
 
     for ns in platform-observability platform-neo4j platform-clickhouse platform-kafka \
-               platform-webui platform-aiops-correlator platform-remediation-controller \
-               platform-ml platform-devinfra; do
+               platform-webui platform-aiops-correlator platform-aiops-orchestrator \
+               platform-remediation-controller platform-ml platform-devinfra; do
         kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - || true
+        # Label namespaces for NetworkPolicy selectors
+        kubectl label namespace "$ns" name="$ns" --overwrite 2>/dev/null || true
     done
 
     log_success "Platform bootstrapped"
+}
+
+# =============================================================================
+# OLLAMA (LLM inference — must be up before orchestrator & webui-backend)
+# =============================================================================
+install_ollama() {
+    print_header "Installing Ollama (LLM Inference)"
+
+    kubectl apply -n platform-ml -f - <<'OLLAMAEOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ollama-models
+  namespace: platform-ml
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 50Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ollama
+  namespace: platform-ml
+  labels:
+    app: ollama
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ollama
+  template:
+    metadata:
+      labels:
+        app: ollama
+    spec:
+      containers:
+        - name: ollama
+          image: ollama/ollama:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {containerPort: 11434, name: http, protocol: TCP}
+          env:
+            - {name: OLLAMA_HOST, value: "0.0.0.0:11434"}
+            - {name: OLLAMA_MAX_LOADED_MODELS, value: "2"}
+            - {name: OLLAMA_NUM_PARALLEL, value: "2"}
+          volumeMounts:
+            - {name: models, mountPath: /root/.ollama}
+          resources:
+            requests: {memory: "2Gi", cpu: "500m"}
+            limits:  {memory: "8Gi", cpu: "4000m"}
+          livenessProbe:
+            httpGet: {path: /, port: 11434}
+            initialDelaySeconds: 60
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: {path: /, port: 11434}
+            initialDelaySeconds: 20
+            periodSeconds: 5
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: ollama-models
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ollama
+  namespace: platform-ml
+  labels:
+    app: ollama
+spec:
+  type: ClusterIP
+  selector:
+    app: ollama
+  ports:
+    - {port: 11434, targetPort: 11434, protocol: TCP, name: http}
+OLLAMAEOF
+
+    log_info "Waiting for Ollama to be ready (pulling image)..."
+    kubectl rollout status deployment/ollama -n platform-ml --timeout="${KUBECTL_TIMEOUT}" || true
+
+    # Non-blocking background model pull — qwen2.5-coder:3b (~2GB)
+    log_info "Queuing qwen2.5-coder:3b pull job (runs in background)..."
+    kubectl apply -n platform-ml -f - <<'PULLJOB'
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ollama-pull-default
+  namespace: platform-ml
+spec:
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: puller
+          image: curlimages/curl:latest
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              for i in $(seq 1 30); do
+                curl -sf http://ollama.platform-ml.svc:11434/ && break || sleep 10
+              done
+              curl -X POST http://ollama.platform-ml.svc:11434/api/pull \
+                -d '{"name":"qwen2.5-coder:3b"}' || true
+PULLJOB
+
+    log_success "Ollama installed (model pull running in background)"
 }
 
 # =============================================================================
@@ -922,36 +1034,8 @@ data:
         created_at DateTime64(3,'UTC') DEFAULT now64(3)
     ) ENGINE=MergeTree() ORDER BY (scenarioid, startedat) SETTINGS index_granularity=8192;
 
-    CREATE TABLE IF NOT EXISTS otel.logs (
-        Timestamp DateTime64(9,'UTC'), TraceId String, SpanId String,
-        SeverityText LowCardinality(String), SeverityNumber Int32,
-        ServiceName LowCardinality(String), Body String,
-        ResourceAttributes Map(LowCardinality(String), String),
-        LogAttributes Map(LowCardinality(String), String)
-    ) ENGINE=MergeTree() PARTITION BY toDate(Timestamp)
-    ORDER BY (ServiceName, Timestamp)
-    TTL toDateTime(Timestamp) + INTERVAL 30 DAY SETTINGS index_granularity=8192;
 
-    CREATE TABLE IF NOT EXISTS otel.traces (
-        Timestamp DateTime64(9,'UTC'), TraceId String, SpanId String,
-        ParentSpanId String, SpanName LowCardinality(String),
-        SpanKind LowCardinality(String), ServiceName LowCardinality(String),
-        ResourceAttributes Map(LowCardinality(String), String),
-        SpanAttributes Map(LowCardinality(String), String),
-        Duration Int64, StatusCode LowCardinality(String), StatusMessage String
-    ) ENGINE=MergeTree() PARTITION BY toDate(Timestamp)
-    ORDER BY (ServiceName, SpanName, Timestamp)
-    TTL toDateTime(Timestamp) + INTERVAL 30 DAY SETTINGS index_granularity=8192;
 
-    CREATE TABLE IF NOT EXISTS otel.metrics (
-        ServiceName LowCardinality(String), MetricName String,
-        MetricDescription String, MetricUnit String,
-        Attributes Map(LowCardinality(String), String),
-        TimeUnix DateTime64(9,'UTC'), Value Float64, Flags UInt32,
-        ResourceAttributes Map(LowCardinality(String), String)
-    ) ENGINE=MergeTree() PARTITION BY toDate(TimeUnix)
-    ORDER BY (ServiceName, MetricName, Attributes, TimeUnix)
-    TTL toDateTime(TimeUnix) + INTERVAL 30 DAY SETTINGS index_granularity=8192;
 
     INSERT INTO otel.incidents (incident_id, timestamp, severity, status, type, description, affected_service, namespace, auto_resolved)
     VALUES
@@ -1152,7 +1236,9 @@ install_observability() {
 
     # Add Helm repos
     helm repo add prometheus-community https://prometheus-community.github.io/helm-charts 2>/dev/null || true
-    helm repo add grafana https://grafana.github.io/helm-charts 2>/dev/null || true
+    # grafana/helm-charts moved to community repo on 2026-01-30
+    # --force-update rewrites any stale existing alias from the old URL
+    helm repo add --force-update grafana https://grafana-community.github.io/helm-charts 2>/dev/null || true
     helm repo update --timeout 2m 2>/dev/null || log_warn "Helm repo update had issues, using cache"
 
     # Prometheus (lightweight, no operator/alertmanager for dev)
@@ -1193,18 +1279,37 @@ install_observability() {
         --wait --timeout="${KUBECTL_TIMEOUT}"
     log_success "Grafana installed"
 
-    # OTel Collector (using the OpenTelemetry Operator CRD)
+    # OTel Collector — v1beta1 (v1alpha1 removed in operator >=0.100)
+    # spec.config is a structured YAML object in v1beta1, NOT a string.
+    # CH password read from env var injected via envFrom Secret.
     log_info "Installing OpenTelemetry Collector..."
+
+    local ch_password="${CLICKHOUSE_PASSWORD:-clickhouse_password}"
+
+    # Mirror the clickhouse-auth secret into platform-observability so the
+    # collector pod can consume it without cross-namespace secret refs.
+    kubectl create secret generic clickhouse-auth \
+        --namespace platform-observability \
+        --from-literal=password="${ch_password}" \
+        --dry-run=client -o yaml | kubectl apply -f -
+
     kubectl apply -f - <<'OTELEOF'
-apiVersion: opentelemetry.io/v1alpha1
+apiVersion: opentelemetry.io/v1beta1
 kind: OpenTelemetryCollector
 metadata:
   name: otel-collector
   namespace: platform-observability
 spec:
-  image: otel/opentelemetry-collector-contrib:0.139.0
+  image: otel/opentelemetry-collector-contrib:0.147.0
   mode: deployment
   replicas: 1
+  # env injects CH password from Secret into collector env
+  env:
+    - name: CH_PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: clickhouse-auth
+          key: password
   config:
     receivers:
       otlp:
@@ -1225,15 +1330,21 @@ spec:
       debug:
         verbosity: basic
       clickhouse:
-        endpoint: "tcp://clickhouse.platform-clickhouse.svc:9000?dial_timeout=10s"
+        endpoint: tcp://clickhouse.platform-clickhouse.svc:9000?dial_timeout=10s
         database: otel
         username: default
-        password: clickhouse_password
-        logs_table_name: logs
-        traces_table_name: traces
-        metrics_table_name: metrics
+        password: ${CH_PASSWORD}
+        # Standard OTel table names — exporter creates them automatically
+        # Separate from application tables (incidents, agent_audit, evaluation_runs)
+        logs_table_name: otel_logs
+        traces_table_name: otel_traces
+        metrics_table_name: otel_metrics
+        # create_schema: true lets the exporter create its own telemetry tables.
+        # The 'otel' database already exists (created in CH init SQL).
+        create_schema: true
+        async_insert: true
       prometheus:
-        endpoint: "0.0.0.0:8889"
+        endpoint: 0.0.0.0:8889
     service:
       pipelines:
         traces:
@@ -1459,8 +1570,23 @@ install_platform_services() {
 
     local registry="${IMAGE_REGISTRY:-ghcr.io/necrustulum}"
 
+    # ── Cross-namespace secret mirroring ─────────────────────────────────────
+    # Secrets are created in their "home" namespaces (platform-neo4j,
+    # platform-clickhouse), but microservices in other namespaces need them too.
+    # We replicate them here so every consumer can use secretKeyRef.
+    local ch_password="${CLICKHOUSE_PASSWORD:-clickhouse_password}"
+    local neo4j_password="${NEO4J_PASSWORD:-neo4j-aiops-password}"
+
+    for ns in platform-aiops-orchestrator platform-remediation-controller platform-ml platform-webui; do
+        kubectl create namespace "${ns}" --dry-run=client -o yaml | kubectl apply -f -
+
+        kubectl create secret generic clickhouse-auth             --namespace "${ns}"             --from-literal=username=default             --from-literal=password="${ch_password}"             --dry-run=client -o yaml | kubectl apply -f -
+
+        kubectl create secret generic neo4j-auth             --namespace "${ns}"             --from-literal=username=neo4j             --from-literal=password="${neo4j_password}"             --dry-run=client -o yaml | kubectl apply -f -
+    done
+    log_info "Cross-namespace secrets mirrored"
+
     # Namespace for orchestrator
-    kubectl create namespace platform-aiops-orchestrator --dry-run=client -o yaml | kubectl apply -f -
 
     # RBAC for remediation controller (needs write access to deployments)
     kubectl apply -f - <<'RBACEOF'
@@ -1698,6 +1824,30 @@ spec:
             limits: {cpu: 250m, memory: 256Mi}
 EOF
 
+    # ── Apply platform-ml services from their project deployment.yaml files ──
+    # These services are built by build-and-push.sh and kind-loaded.
+    # We patch imagePullPolicy → IfNotPresent and apply each manifest.
+    local ml_services=(
+        "services/causal-ai-correlator:platform-aiops-correlator"
+        "services/business-impact-predictor:platform-ml"
+        "services/neuro-symbolic-reasoner:platform-ml"
+        "apps/agent/governance-agent:platform-ml"
+        "apps/agent/llm-router:platform-ml"
+        "apps/agent/security-agent:platform-ml"
+    )
+    for entry in "${ml_services[@]}"; do
+        local svc_path="${entry%%:*}"
+        local svc_ns="${entry##*:}"
+        local dep_yaml="${SCRIPT_DIR}/${svc_path}/deployment.yaml"
+        kubectl create namespace "${svc_ns}" --dry-run=client -o yaml | kubectl apply -f -
+        if [[ -f "${dep_yaml}" ]]; then
+            sed 's/imagePullPolicy: Always/imagePullPolicy: IfNotPresent/g' "${dep_yaml}"                 | kubectl apply -f -
+            log_success "Applied ${svc_path} → ${svc_ns}"
+        else
+            log_warn "No deployment.yaml found for ${svc_path} — skipping"
+        fi
+    done
+
     log_success "Platform services installed"
 }
 
@@ -1755,6 +1905,7 @@ cmd_init() {
     bootstrap_platform
 
     # ── Application Infrastructure ──────────────────────────────────────────
+    install_ollama
     install_clickhouse
     install_neo4j
     install_observability
@@ -1966,5 +2117,3 @@ main() {
 }
 
 main "$@"
-
-════════════════════════════════════════════════════════════════════
