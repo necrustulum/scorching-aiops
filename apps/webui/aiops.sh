@@ -839,14 +839,53 @@ install_opentelemetry() {
 bootstrap_platform() {
     print_header "Bootstrapping Platform"
 
-    kubectl apply -f - <<EOF
+    local project_root="${SCRIPT_DIR}/../.."
+
+    # ── FIX: Apply bootstrap files from platform/bootstrap/ ──
+    # Раньше AppProject создавался inline с именем "aiops-platform",
+    # но applicationset.yaml ссылается на "platform-production" → mismatch.
+    # Теперь применяем файлы из git, где всё консистентно.
+
+    # 1) Namespaces (должны существовать до secrets)
+    if [[ -f "${project_root}/platform/bootstrap/namespaces.yaml" ]]; then
+        kubectl apply -f "${project_root}/platform/bootstrap/namespaces.yaml"
+        log_info "Applied platform/bootstrap/namespaces.yaml"
+    fi
+
+    # Label namespaces для NetworkPolicy selectors
+    for ns in platform-observability platform-neo4j platform-clickhouse platform-kafka \
+               platform-webui platform-aiops-correlator platform-aiops-orchestrator \
+               platform-remediation-controller platform-ml platform-devinfra; do
+        kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - || true
+        kubectl label namespace "$ns" "kubernetes.io/metadata.name=$ns" --overwrite 2>/dev/null || true
+    done
+
+    # 2) NetworkPolicies
+    if [[ -f "${project_root}/platform/bootstrap/network-policies.yaml" ]]; then
+        kubectl apply -f "${project_root}/platform/bootstrap/network-policies.yaml"
+        log_info "Applied network-policies.yaml"
+    fi
+
+    # 3) Secrets (пароли для Neo4j, ClickHouse и т.д.)
+    if [[ -f "${project_root}/platform/bootstrap/production-secrets.yaml" ]]; then
+        kubectl apply -f "${project_root}/platform/bootstrap/production-secrets.yaml"
+        log_info "Applied production-secrets.yaml"
+    fi
+
+    # 4) ArgoCD AppProject (создаёт "platform-production" — совпадает с applicationset.yaml)
+    if [[ -f "${project_root}/platform/bootstrap/argocd-project.yaml" ]]; then
+        kubectl apply -f "${project_root}/platform/bootstrap/argocd-project.yaml"
+        log_info "Applied ArgoCD project"
+    else
+        # Fallback: создаём inline если файл не найден
+        kubectl apply -f - <<EOF
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
-  name: aiops-platform
+  name: platform-production
   namespace: argocd
 spec:
-  description: AIOps Platform Project
+  description: AIOps Platform Production Project
   sourceRepos:
     - '*'
   destinations:
@@ -856,14 +895,13 @@ spec:
     - group: '*'
       kind: '*'
 EOF
+    fi
 
-    for ns in platform-observability platform-neo4j platform-clickhouse platform-kafka \
-               platform-webui platform-aiops-correlator platform-aiops-orchestrator \
-               platform-remediation-controller platform-ml platform-devinfra; do
-        kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - || true
-        # Label namespaces for NetworkPolicy selectors
-        kubectl label namespace "$ns" name="$ns" --overwrite 2>/dev/null || true
-    done
+    # 5) ApplicationSet (ArgoCD apps из git)
+    if [[ -f "${project_root}/platform/bootstrap/applicationset.yaml" ]]; then
+        kubectl apply -f "${project_root}/platform/bootstrap/applicationset.yaml"
+        log_info "Applied ArgoCD ApplicationSet"
+    fi
 
     log_success "Platform bootstrapped"
 }
@@ -1577,7 +1615,7 @@ install_platform_services() {
     local ch_password="${CLICKHOUSE_PASSWORD:-clickhouse_password}"
     local neo4j_password="${NEO4J_PASSWORD:-neo4j-aiops-password}"
 
-    for ns in platform-aiops-orchestrator platform-remediation-controller platform-ml platform-webui; do
+    for ns in platform-aiops-orchestrator platform-remediation-controller platform-ml platform-webui platform-aiops-correlator; do
         kubectl create namespace "${ns}" --dry-run=client -o yaml | kubectl apply -f -
 
         kubectl create secret generic clickhouse-auth             --namespace "${ns}"             --from-literal=username=default             --from-literal=password="${ch_password}"             --dry-run=client -o yaml | kubectl apply -f -
@@ -1838,7 +1876,7 @@ EOF
     for entry in "${ml_services[@]}"; do
         local svc_path="${entry%%:*}"
         local svc_ns="${entry##*:}"
-        local dep_yaml="${SCRIPT_DIR}/${svc_path}/deployment.yaml"
+        local dep_yaml="${SCRIPT_DIR}/../../${svc_path}/deployment.yaml"
         kubectl create namespace "${svc_ns}" --dry-run=client -o yaml | kubectl apply -f -
         if [[ -f "${dep_yaml}" ]]; then
             sed 's/imagePullPolicy: Always/imagePullPolicy: IfNotPresent/g' "${dep_yaml}"                 | kubectl apply -f -

@@ -53,3 +53,20 @@ metadata:
   name: platform-agent-server
   labels:
     kubernetes.io/metadata.name: platform-agent-server
+---
+# ── FIX: добавлен platform-ml (используется governance-agent, llm-router,
+# security-agent, business-impact-predictor, neuro-symbolic-reasoner, ollama) ──
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-ml
+  labels:
+    kubernetes.io/metadata.name: platform-ml
+---
+# ── FIX: добавлен platform-aiops-orchestrator ──
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-aiops-orchestrator
+  labels:
+    kubernetes.io/metadata.name: platform-aiops-orchestrator

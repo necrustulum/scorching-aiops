@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 import os
+import time  # FIX: для кэширования Neo4j health check
 import uuid
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
@@ -320,19 +321,61 @@ class IncidentDevInfraApplyResponse(BaseModel):
 
 # --- Database Connections ---
 
+# FIX: Три изменения в neo4j_connection:
+# 1) Default пароль "" вместо "password" — иначе не совпадает с секретом "neo4j-aiops-password"
+# 2) check_health() с кэшем 30с — /api/health перестаёт бомбить Neo4j каждые 10с
+# 3) Backoff 60с при ошибках — предотвращает AuthenticationRateLimit
+
 
 class neo4j_connection:
     def __init__(self):
-        self.driver = GraphDatabase.driver(
-            os.getenv("NEO4J_URI", "bolt://neo4j.platform-neo4j.svc:7687"),
-            auth=(
-                os.getenv("NEO4J_USER", "neo4j"),
-                os.getenv("NEO4J_PASSWORD", "password"),
-            ),
-        )
+        self._driver = None
+        self._health_cache: bool | None = None
+        self._health_ts: float = 0.0
+        self._backoff_until: float = 0.0
+        self._init_driver()
+
+    def _init_driver(self):
+        try:
+            self._driver = GraphDatabase.driver(
+                os.getenv("NEO4J_URI", "bolt://neo4j.platform-neo4j.svc:7687"),
+                auth=(
+                    os.getenv("NEO4J_USER", "neo4j"),
+                    os.getenv("NEO4J_PASSWORD", ""),  # FIX: was "password"
+                ),
+            )
+        except Exception as e:
+            logger.error(f"Neo4j driver init failed: {e}")
+            self._driver = None
 
     def get_session(self):
-        return self.driver.session()
+        if self._driver is None:
+            self._init_driver()
+        if self._driver is None:
+            raise RuntimeError("Neo4j driver not available")
+        return self._driver.session()
+
+    def check_health(self) -> bool:
+        """Cached health check — не бомбит Neo4j каждые 10с."""
+        now = time.monotonic()
+        if self._health_cache is not None and (now - self._health_ts) < 30.0:
+            return self._health_cache
+        if now < self._backoff_until:
+            return self._health_cache or False
+        try:
+            with self.get_session() as session:
+                result = session.run("RETURN 1 as test")
+                result.single()
+            self._health_cache = True
+            self._health_ts = now
+            self._backoff_until = 0.0
+            return True
+        except Exception as e:
+            logger.error(f"Neo4j health check failed: {e}")
+            self._health_cache = False
+            self._health_ts = now
+            self._backoff_until = now + 60.0
+            return False
 
 
 class ExplainResponse(BaseModel):
@@ -1334,14 +1377,8 @@ async def root():
 
 @app.get("/api/health")
 async def health():
-    """Enhanced health check с проверкой всех компонентов"""
-    try:
-        with neo4j_conn.get_session() as session:
-            result = session.run("RETURN 1 as test")
-            db_healthy = result.single() is not None
-    except Exception as e:
-        db_healthy = False
-        logger.error(f"Neo4j health check failed: {e}")
+    """Enhanced health check — FIX: cached Neo4j check (предотвращает rate limiting)"""
+    db_healthy = neo4j_conn.check_health()
 
     try:
         ch_query("SELECT 1")

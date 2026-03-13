@@ -1,11 +1,3 @@
-# =============================================================================
-# ПУТЬ: services/causal-ai-correlator/deployment.yaml
-#
-# FIX: ServiceMonitor убран отсюда в monitoring.yaml.
-# Проблема была в том, что kubectl apply падал на весь файл целиком
-# при отсутствии CRD servicemonitors.monitoring.coreos.com (Prometheus Operator).
-# Deployment и Service при этом не создавались вообще.
-# =============================================================================
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -13,10 +5,9 @@ metadata:
   namespace: platform-aiops-correlator
   labels:
     app: causal-ai-correlator
-    component: correlation
-    tier: analysis
+    component: ml
 spec:
-  replicas: 2
+  replicas: 1
   selector:
     matchLabels:
       app: causal-ai-correlator
@@ -24,68 +15,78 @@ spec:
     metadata:
       labels:
         app: causal-ai-correlator
-        component: correlation
+        component: ml
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "8080"
         prometheus.io/path: "/metrics"
     spec:
-      # FIX: imagePullSecrets для ghcr.io
-      imagePullSecrets:
-      - name: ghcr-secret
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 1000
-        fsGroup: 1000
-        seccompProfile:
-          type: RuntimeDefault
+      serviceAccountName: default
       containers:
-      - name: causal-ai
-        image: ghcr.io/necrustulum/causal-ai-correlator:latest
-        # FIX: Always → IfNotPresent (см. governance-agent/deployment.yaml)
-        imagePullPolicy: IfNotPresent
-        ports:
-        - containerPort: 8080
-          name: http
-          protocol: TCP
-        env:
-        - name: CLICKHOUSE_URL
-          value: "http://clickhouse.platform-clickhouse:8123"
-        - name: NEO4J_URL
-          value: "bolt://neo4j.platform-neo4j:7687"
-        - name: LOG_LEVEL
-          value: "INFO"
-        resources:
-          requests:
-            memory: "512Mi"
-            cpu: "250m"
-          limits:
-            memory: "2Gi"
-            cpu: "1000m"
-        livenessProbe:
-          httpGet:
-            path: /health
-            port: 8080
-          initialDelaySeconds: 30
-          periodSeconds: 10
-          timeoutSeconds: 5
-          failureThreshold: 3
-        readinessProbe:
-          httpGet:
-            path: /health
-            port: 8080
-          initialDelaySeconds: 15
-          periodSeconds: 5
-          timeoutSeconds: 3
-          failureThreshold: 2
-        securityContext:
-          allowPrivilegeEscalation: false
-          readOnlyRootFilesystem: false
-          runAsNonRoot: true
-          runAsUser: 1000
-          capabilities:
-            drop:
-            - ALL
+        - name: causal-ai-correlator
+          image: ghcr.io/necrustulum/causal-ai-correlator:latest
+          imagePullPolicy: Never   # kind-loaded image
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            # Kafka
+            - name: KAFKA_BOOTSTRAP
+              value: "kafka-kafka-bootstrap.kafka.svc:9092"
+            - name: KAFKA_INPUT_TOPIC
+              value: "alerts.processed"
+            - name: KAFKA_OUTPUT_TOPIC
+              value: "incidents.correlated"
+            - name: KAFKA_GROUP_ID
+              value: "causal-ai-correlator"
+            # Neo4j (граф зависимостей)
+            - name: NEO4J_URI
+              value: "bolt://neo4j.platform-neo4j.svc:7687"
+            - name: NEO4J_USER
+              value: "neo4j"
+            - name: NEO4J_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: neo4j-auth
+                  key: password
+                  optional: true
+            # ClickHouse (исторические данные)
+            - name: CLICKHOUSE_ADDR
+              value: "clickhouse.platform-clickhouse.svc:9000"
+            - name: CLICKHOUSE_USER
+              value: "default"
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: clickhouse-auth
+                  key: password
+                  optional: true
+            - name: CLICKHOUSE_DATABASE
+              value: "default"
+            # LLM (через llm-router)
+            - name: LLM_ROUTER_URL
+              value: "http://llm-router.platform-ml.svc:8080"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 10
 ---
 apiVersion: v1
 kind: Service
@@ -95,11 +96,11 @@ metadata:
   labels:
     app: causal-ai-correlator
 spec:
-  type: ClusterIP
   selector:
     app: causal-ai-correlator
   ports:
-  - port: 8080
-    targetPort: 8080
-    protocol: TCP
-    name: http
+    - name: http
+      port: 8080
+      targetPort: 8080
+
+

@@ -1,6 +1,3 @@
-# =============================================================================
-# ПУТЬ: services/business-impact-predictor/deployment.yaml
-# =============================================================================
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -8,10 +5,9 @@ metadata:
   namespace: platform-ml
   labels:
     app: business-impact-predictor
-    component: prediction
-    tier: ml
+    component: ml
 spec:
-  replicas: 2
+  replicas: 1
   selector:
     matchLabels:
       app: business-impact-predictor
@@ -19,62 +15,66 @@ spec:
     metadata:
       labels:
         app: business-impact-predictor
-        component: prediction
+        component: ml
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "8080"
         prometheus.io/path: "/metrics"
     spec:
-      # FIX: imagePullSecrets для ghcr.io
-      imagePullSecrets:
-      - name: ghcr-secret
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 1000
-        fsGroup: 1000
+      serviceAccountName: default
       containers:
-      - name: business-impact
-        image: ghcr.io/necrustulum/business-impact-predictor:latest
-        # FIX: Always → IfNotPresent (см. governance-agent/deployment.yaml)
-        imagePullPolicy: IfNotPresent
-        ports:
-        - containerPort: 8080
-          name: http
-          protocol: TCP
-        env:
-        - name: CLICKHOUSE_URL
-          value: "http://clickhouse.platform-clickhouse:8123"
-        - name: GRAFANA_URL
-          value: "http://grafana.platform-observability:3000"
-        - name: LOG_LEVEL
-          value: "INFO"
-        resources:
-          requests:
-            memory: "512Mi"
-            cpu: "250m"
-          limits:
-            memory: "1Gi"
-            cpu: "500m"
-        livenessProbe:
-          httpGet:
-            path: /health
-            port: 8080
-          initialDelaySeconds: 30
-          periodSeconds: 10
-        readinessProbe:
-          httpGet:
-            path: /health
-            port: 8080
-          initialDelaySeconds: 15
-          periodSeconds: 5
-        securityContext:
-          allowPrivilegeEscalation: false
-          readOnlyRootFilesystem: false
-          runAsNonRoot: true
-          runAsUser: 1000
-          capabilities:
-            drop:
-            - ALL
+        - name: business-impact-predictor
+          image: ghcr.io/necrustulum/business-impact-predictor:latest
+          imagePullPolicy: Never   # kind-loaded image
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            # Kafka — читает скоррелированные инциденты
+            - name: KAFKA_BOOTSTRAP
+              value: "kafka-kafka-bootstrap.kafka.svc:9092"
+            - name: KAFKA_INPUT_TOPIC
+              value: "incidents.correlated"
+            - name: KAFKA_OUTPUT_TOPIC
+              value: "incidents.enriched"
+            - name: KAFKA_GROUP_ID
+              value: "business-impact-predictor"
+            # ClickHouse — хранит предсказания и исторические метрики
+            - name: CLICKHOUSE_ADDR
+              value: "clickhouse.platform-clickhouse.svc:9000"
+            - name: CLICKHOUSE_USER
+              value: "default"
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: clickhouse-auth
+                  key: password
+                  optional: true
+            - name: CLICKHOUSE_DATABASE
+              value: "default"
+            # LLM-роутер для объяснений бизнес-влияния
+            - name: LLM_ROUTER_URL
+              value: "http://llm-router.platform-ml.svc:8080"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 10
 ---
 apiVersion: v1
 kind: Service
@@ -84,11 +84,11 @@ metadata:
   labels:
     app: business-impact-predictor
 spec:
-  type: ClusterIP
   selector:
     app: business-impact-predictor
   ports:
-  - port: 8080
-    targetPort: 8080
-    protocol: TCP
-    name: http
+    - name: http
+      port: 8080
+      targetPort: 8080
+
+

@@ -17,6 +17,19 @@ spec:
     - namespaceSelector:
         matchLabels:
           kubernetes.io/metadata.name: platform-aiops-correlator
+    # ── FIX: добавлены namespace которые тоже обращаются к ClickHouse ──
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: platform-webui
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: platform-ml
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: platform-remediation-controller
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: platform-aiops-orchestrator
     ports:
     - protocol: TCP
       port: 9000
@@ -43,6 +56,20 @@ spec:
     - namespaceSelector:
         matchLabels:
           kubernetes.io/metadata.name: platform-agent-server
+    # ── FIX: добавлены 4 namespace которые тоже подключаются к Neo4j ──
+    # Без этого webui-backend получал connection refused → 500 на /api/incidents
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: platform-webui
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: platform-ml
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: platform-remediation-controller
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: platform-aiops-orchestrator
     ports:
     - protocol: TCP
       port: 7687
