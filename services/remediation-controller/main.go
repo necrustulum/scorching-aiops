@@ -1,4 +1,3 @@
-// services/remediation-controller/main.go
 package main
 
 import (
@@ -169,12 +168,37 @@ func NewRemediationController(neo4jURI, neo4jUser, neo4jPassword string) (*Remed
 	}
 
 	// Верификация соединений Neo4j и Kubernetes
+	// Neo4j rate-limits auth after too many failed attempts (e.g. from pod restarts).
+	// We retry with exponential backoff to let the rate limit window expire.
+	var neo4jErr error
+	for attempt := 1; attempt <= 12; attempt++ {
+		verifyCtx, verifyCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		neo4jErr = driver.VerifyConnectivity(verifyCtx)
+		verifyCancel()
+
+		if neo4jErr == nil {
+			log.Printf("Neo4j connectivity verified (attempt %d)", attempt)
+			break
+		}
+
+		if strings.Contains(neo4jErr.Error(), "AuthenticationRateLimit") {
+			// Rate limited — wait longer, the window is typically 30-60s
+			waitSec := attempt * 15 // 15s, 30s, 45s, ...
+			log.Printf("Neo4j auth rate limited, waiting %ds before retry (attempt %d/12)...", waitSec, attempt)
+			time.Sleep(time.Duration(waitSec) * time.Second)
+			continue
+		}
+
+		// Other errors (network, wrong password, etc.) — shorter retry
+		log.Printf("Neo4j connectivity check failed (attempt %d/12): %v", attempt, neo4jErr)
+		time.Sleep(5 * time.Second)
+	}
+	if neo4jErr != nil {
+		return nil, fmt.Errorf("neo4j connectivity failed after 12 retries: %v", neo4jErr)
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-
-	if err := driver.VerifyConnectivity(ctx); err != nil {
-		return nil, fmt.Errorf("neo4j connectivity failed: %v", err)
-	}
 
 	if _, err = k8sClient.CoreV1().Namespaces().List(ctx, metav1.ListOptions{Limit: 1}); err != nil {
 		return nil, fmt.Errorf("kubernetes connectivity failed: %v", err)
@@ -201,7 +225,7 @@ func NewRemediationController(neo4jURI, neo4jUser, neo4jPassword string) (*Remed
 		err = chConn.Exec(context.Background(), `
 CREATE TABLE IF NOT EXISTS otel.auditlogs
 (
-    timestamp   DateTime64(3, 'UTC'),
+    timestamp   DateTime('UTC'),
     incidentid  String,
     actor       String,
     action      String,
@@ -373,7 +397,7 @@ func (c *RemediationController) StartKafkaConsumer(brokers []string) {
 		time.Sleep(5 * time.Second)
 	}
 	if err != nil {
-		log.Fatalf("Could not connect to Kafka after retries: %v", err)
+		log.Printf("WARNING: Could not connect to Kafka after retries: %v (running without Kafka)", err)
 	}
 	defer consumer.Close()
 
@@ -478,7 +502,7 @@ func (c *RemediationController) StartRemediationCommandConsumer(brokers []string
 		time.Sleep(5 * time.Second)
 	}
 	if err != nil {
-		log.Fatalf("Could not connect to Kafka for commands after retries: %v", err)
+		log.Printf("WARNING: Could not connect to Kafka for commands after retries: %v (running without Kafka)", err)
 	}
 	defer consumer.Close()
 
@@ -1257,7 +1281,7 @@ func main() {
 	neo4jURI := getEnv("NEO4J_URI", "bolt://neo4j.platform-neo4j.svc:7687")
 	neo4jUser := getEnv("NEO4J_USER", "neo4j")
 	neo4jPass := getEnv("NEO4J_PASSWORD", "password")
-	kafkaBrokersStr := getEnv("KAFKA_BROKERS", "kafka-cluster-kafka-bootstrap.kafka.svc:9092")
+	kafkaBrokersStr := getEnv("KAFKA_BOOTSTRAP", getEnv("KAFKA_BROKERS", "kafka-kafka-bootstrap.kafka.svc:9092"))
 	enableKafka := getEnv("ENABLE_KAFKA", "true") == "true"
 
 	controller, err := NewRemediationController(neo4jURI, neo4jUser, neo4jPass)
@@ -1303,3 +1327,7 @@ func getEnv(key, defaultValue string) string {
 	}
 	return defaultValue
 }
+
+
+
+

@@ -841,18 +841,12 @@ bootstrap_platform() {
 
     local project_root="${SCRIPT_DIR}/../.."
 
-    # ── FIX: Apply bootstrap files from platform/bootstrap/ ──
-    # Раньше AppProject создавался inline с именем "aiops-platform",
-    # но applicationset.yaml ссылается на "platform-production" → mismatch.
-    # Теперь применяем файлы из git, где всё консистентно.
-
-    # 1) Namespaces (должны существовать до secrets)
+    # 1) Namespaces
     if [[ -f "${project_root}/platform/bootstrap/namespaces.yaml" ]]; then
         kubectl apply -f "${project_root}/platform/bootstrap/namespaces.yaml"
         log_info "Applied platform/bootstrap/namespaces.yaml"
     fi
 
-    # Label namespaces для NetworkPolicy selectors
     for ns in platform-observability platform-neo4j platform-clickhouse platform-kafka \
                platform-webui platform-aiops-correlator platform-aiops-orchestrator \
                platform-remediation-controller platform-ml platform-devinfra; do
@@ -866,18 +860,17 @@ bootstrap_platform() {
         log_info "Applied network-policies.yaml"
     fi
 
-    # 3) Secrets (пароли для Neo4j, ClickHouse и т.д.)
+    # 3) Secrets
     if [[ -f "${project_root}/platform/bootstrap/production-secrets.yaml" ]]; then
         kubectl apply -f "${project_root}/platform/bootstrap/production-secrets.yaml"
         log_info "Applied production-secrets.yaml"
     fi
 
-    # 4) ArgoCD AppProject (создаёт "platform-production" — совпадает с applicationset.yaml)
+    # 4) ArgoCD AppProject
     if [[ -f "${project_root}/platform/bootstrap/argocd-project.yaml" ]]; then
         kubectl apply -f "${project_root}/platform/bootstrap/argocd-project.yaml"
         log_info "Applied ArgoCD project"
     else
-        # Fallback: создаём inline если файл не найден
         kubectl apply -f - <<EOF
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
@@ -897,7 +890,7 @@ spec:
 EOF
     fi
 
-    # 5) ApplicationSet (ArgoCD apps из git)
+    # 5) ApplicationSet
     if [[ -f "${project_root}/platform/bootstrap/applicationset.yaml" ]]; then
         kubectl apply -f "${project_root}/platform/bootstrap/applicationset.yaml"
         log_info "Applied ArgoCD ApplicationSet"
@@ -1640,7 +1633,7 @@ metadata:
   name: remediation-controller
 rules:
   - apiGroups: [""]
-    resources: ["pods", "services", "endpoints", "events", "configmaps"]
+    resources: ["pods", "services", "endpoints", "events", "configmaps", "namespaces", "nodes"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["apps"]
     resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
@@ -1726,6 +1719,13 @@ spec:
                 secretKeyRef: {name: neo4j-auth, key: password, optional: true}
             - {name: PLAYBOOKS_PATH, value: /etc/aiops/playbooks/response_plans.yaml}
             - {name: KAFKA_BOOTSTRAP, value: "kafka-kafka-bootstrap.kafka.svc:9092"}
+            - {name: ENABLE_KAFKA, value: "true"}
+            - {name: CLICKHOUSE_ADDR, value: "clickhouse.platform-clickhouse.svc:9000"}
+            - {name: CLICKHOUSE_USER, value: default}
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: clickhouse-auth, key: password, optional: true}
+            - {name: CLICKHOUSE_DATABASE, value: otel}
           volumeMounts:
             - {name: playbooks, mountPath: /etc/aiops/playbooks, readOnly: true}
           resources:
