@@ -54,6 +54,13 @@ COPY .eslintrc.json .npmrc .prettierrc.json next-env.d.ts next.config.mjs packag
 # Build with standalone output
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV NODE_ENV=production
+# Server-side (Next.js route handlers) — resolve via K8s DNS
+ENV BACKEND_URL=http://webui-backend.platform-webui.svc.cluster.local:8000
+ENV BACKEND_API_URL=http://webui-backend.platform-webui.svc.cluster.local:8000
+ENV BACKEND_BASE_URL=http://webui-backend.platform-webui.svc.cluster.local:8000
+# Client-side (browser) — empty = use relative URLs = goes through Ingress
+ENV NEXT_PUBLIC_BACKEND_URL=
+ENV NEXT_PUBLIC_API_URL=
 
 RUN --mount=type=cache,id=next,target=/app/.next/cache \
     pnpm build
@@ -97,3 +104,5 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=40s --retries=3 \
 
 # Start
 CMD ["node", "server.js"]
+
+

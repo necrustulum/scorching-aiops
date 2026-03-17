@@ -183,6 +183,49 @@ export default function DevInfraPage() {
           </p>
         </div>
       )}
+
+      {/* AI Agent Launch */}
+      <section
+        className="glass-card"
+        style={{
+          marginTop: '2rem',
+          borderRadius: '24px',
+          padding: '2rem 2.5rem',
+          background: 'linear-gradient(135deg, rgba(99,102,241,0.12) 0%, rgba(6,182,212,0.08) 100%)',
+          border: '1px solid rgba(99,102,241,0.2)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+        }}
+      >
+        <div>
+          <h3 className="text-xl font-bold text-white" style={{ marginBottom: '0.5rem' }}>
+            🤖 AIOps AI Agent
+          </h3>
+          <p className="text-sm text-white/60">
+            Chat with AI to observe, analyze, plan and apply changes to your Kubernetes cluster in real-time.
+          </p>
+        </div>
+        <Link
+          href="/devinfra/live"
+          style={{
+            background: 'linear-gradient(135deg, #6366f1, #4f46e5)',
+            color: 'white',
+            padding: '12px 28px',
+            borderRadius: '14px',
+            fontWeight: 600,
+            fontSize: '14px',
+            textDecoration: 'none',
+            whiteSpace: 'nowrap',
+            transition: 'all 200ms',
+            boxShadow: '0 4px 20px rgba(99,102,241,0.3)',
+          }}
+        >
+          ▶ Launch Agent
+        </Link>
+      </section>
     </>
   )
 }
+
+

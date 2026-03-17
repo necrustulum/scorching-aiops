@@ -397,7 +397,7 @@ func (c *RemediationController) StartKafkaConsumer(brokers []string) {
 		time.Sleep(5 * time.Second)
 	}
 	if err != nil {
-		log.Printf("WARNING: Could not connect to Kafka after retries: %v (running without Kafka)", err)
+		log.Printf("WARNING: Could not connect to Kafka after retries (running without): %v", err)
 	}
 	defer consumer.Close()
 
@@ -502,7 +502,7 @@ func (c *RemediationController) StartRemediationCommandConsumer(brokers []string
 		time.Sleep(5 * time.Second)
 	}
 	if err != nil {
-		log.Printf("WARNING: Could not connect to Kafka for commands after retries: %v (running without Kafka)", err)
+		log.Printf("WARNING: Could not connect to Kafka for commands after retries (running without): %v", err)
 	}
 	defer consumer.Close()
 

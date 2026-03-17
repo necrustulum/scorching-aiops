@@ -838,35 +838,25 @@ install_opentelemetry() {
 # =============================================================================
 bootstrap_platform() {
     print_header "Bootstrapping Platform"
-
     local project_root="${SCRIPT_DIR}/../.."
-
-    # 1) Namespaces
     if [[ -f "${project_root}/platform/bootstrap/namespaces.yaml" ]]; then
         kubectl apply -f "${project_root}/platform/bootstrap/namespaces.yaml"
         log_info "Applied platform/bootstrap/namespaces.yaml"
     fi
-
     for ns in platform-observability platform-neo4j platform-clickhouse platform-kafka \
                platform-webui platform-aiops-correlator platform-aiops-orchestrator \
                platform-remediation-controller platform-ml platform-devinfra; do
         kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - || true
         kubectl label namespace "$ns" "kubernetes.io/metadata.name=$ns" --overwrite 2>/dev/null || true
     done
-
-    # 2) NetworkPolicies
     if [[ -f "${project_root}/platform/bootstrap/network-policies.yaml" ]]; then
         kubectl apply -f "${project_root}/platform/bootstrap/network-policies.yaml"
         log_info "Applied network-policies.yaml"
     fi
-
-    # 3) Secrets
     if [[ -f "${project_root}/platform/bootstrap/production-secrets.yaml" ]]; then
         kubectl apply -f "${project_root}/platform/bootstrap/production-secrets.yaml"
         log_info "Applied production-secrets.yaml"
     fi
-
-    # 4) ArgoCD AppProject
     if [[ -f "${project_root}/platform/bootstrap/argocd-project.yaml" ]]; then
         kubectl apply -f "${project_root}/platform/bootstrap/argocd-project.yaml"
         log_info "Applied ArgoCD project"
@@ -879,23 +869,15 @@ metadata:
   namespace: argocd
 spec:
   description: AIOps Platform Production Project
-  sourceRepos:
-    - '*'
-  destinations:
-    - namespace: '*'
-      server: https://kubernetes.default.svc
-  clusterResourceWhitelist:
-    - group: '*'
-      kind: '*'
+  sourceRepos: ['*']
+  destinations: [{namespace: '*', server: 'https://kubernetes.default.svc'}]
+  clusterResourceWhitelist: [{group: '*', kind: '*'}]
 EOF
     fi
-
-    # 5) ApplicationSet
     if [[ -f "${project_root}/platform/bootstrap/applicationset.yaml" ]]; then
         kubectl apply -f "${project_root}/platform/bootstrap/applicationset.yaml"
         log_info "Applied ArgoCD ApplicationSet"
     fi
-
     log_success "Platform bootstrapped"
 }
 
@@ -980,8 +962,8 @@ OLLAMAEOF
     log_info "Waiting for Ollama to be ready (pulling image)..."
     kubectl rollout status deployment/ollama -n platform-ml --timeout="${KUBECTL_TIMEOUT}" || true
 
-    # Non-blocking background model pull — qwen2.5-coder:3b (~2GB)
-    log_info "Queuing qwen2.5-coder:3b pull job (runs in background)..."
+    # Non-blocking background model pull — qwen3.5:2b (~2GB)
+    log_info "Queuing qwen3.5:2b pull job (runs in background)..."
     kubectl apply -n platform-ml -f - <<'PULLJOB'
 apiVersion: batch/v1
 kind: Job
@@ -1004,7 +986,7 @@ spec:
                 curl -sf http://ollama.platform-ml.svc:11434/ && break || sleep 10
               done
               curl -X POST http://ollama.platform-ml.svc:11434/api/pull \
-                -d '{"name":"qwen2.5-coder:3b"}' || true
+                -d '{"name":"qwen3.5:2b"}' || true
 PULLJOB
 
     log_success "Ollama installed (model pull running in background)"
@@ -1481,8 +1463,15 @@ spec:
                 secretKeyRef: {name: clickhouse-auth, key: password, optional: true}
             - {name: LLM_PROVIDER, value: "ollama-openai"}
             - {name: OLLAMA_OPENAI_BASE_URL, value: "http://ollama.platform-ml.svc:11434/v1"}
-            - {name: OLLAMA_MODEL_NAME, value: "qwen2.5-coder:3b"}
+            - {name: OLLAMA_MODEL_NAME, value: "qwen3.5:2b"}
             - {name: KAFKA_BOOTSTRAP, value: "kafka-kafka-bootstrap.kafka.svc:9092"}
+            - {name: ENABLE_KAFKA, value: "true"}
+            - {name: CLICKHOUSE_ADDR, value: "clickhouse.platform-clickhouse.svc:9000"}
+            - {name: CLICKHOUSE_USER, value: default}
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: clickhouse-auth, key: password, optional: true}
+            - {name: CLICKHOUSE_DATABASE, value: otel}
           readinessProbe:
             httpGet: {path: /api/health, port: 8000}
             initialDelaySeconds: 15
@@ -1536,7 +1525,9 @@ spec:
           env:
             - {name: NODE_ENV, value: production}
             - {name: NEXT_TELEMETRY_DISABLED, value: "1"}
-            - {name: BACKEND_API_URL, value: "http://webui-backend.platform-webui.svc:8000"}
+            - {name: BACKEND_API_URL, value: "http://webui-backend.platform-webui.svc.cluster.local:8000"}
+            - {name: BACKEND_URL, value: "http://webui-backend.platform-webui.svc.cluster.local:8000"}
+            - {name: BACKEND_BASE_URL, value: "http://webui-backend.platform-webui.svc.cluster.local:8000"}
           readinessProbe:
             httpGet: {path: /, port: 3000}
             initialDelaySeconds: 20
@@ -1778,8 +1769,15 @@ spec:
             - {name: AIOPS_BACKEND_URL, value: "http://webui-backend.platform-webui.svc:8000"}
             - {name: LLM_PROVIDER, value: "ollama-openai"}
             - {name: OLLAMA_OPENAI_BASE_URL, value: "http://ollama.platform-ml.svc:11434/v1"}
-            - {name: OLLAMA_MODEL_NAME, value: "qwen2.5-coder:3b"}
+            - {name: OLLAMA_MODEL_NAME, value: "qwen3.5:2b"}
             - {name: KAFKA_BOOTSTRAP, value: "kafka-kafka-bootstrap.kafka.svc:9092"}
+            - {name: ENABLE_KAFKA, value: "true"}
+            - {name: CLICKHOUSE_ADDR, value: "clickhouse.platform-clickhouse.svc:9000"}
+            - {name: CLICKHOUSE_USER, value: default}
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: clickhouse-auth, key: password, optional: true}
+            - {name: CLICKHOUSE_DATABASE, value: otel}
             - {name: HEADLESS_ENABLED, value: "true"}
             - {name: HEADLESS_POLL_INTERVAL, value: "60"}
           resources:
@@ -1826,6 +1824,13 @@ spec:
             - {containerPort: 8080, name: http}
           env:
             - {name: KAFKA_BOOTSTRAP, value: "kafka-kafka-bootstrap.kafka.svc:9092"}
+            - {name: ENABLE_KAFKA, value: "true"}
+            - {name: CLICKHOUSE_ADDR, value: "clickhouse.platform-clickhouse.svc:9000"}
+            - {name: CLICKHOUSE_USER, value: default}
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: clickhouse-auth, key: password, optional: true}
+            - {name: CLICKHOUSE_DATABASE, value: otel}
             - {name: CLICKHOUSE_URL, value: "http://clickhouse.platform-clickhouse.svc:8123"}
           resources:
             requests: {cpu: 100m, memory: 128Mi}

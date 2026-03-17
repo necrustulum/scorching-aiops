@@ -1,668 +1,714 @@
 'use client'
 
-import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
-import {
-  ReactFlow,
-  Node,
-  Edge,
-  Controls,
-  Background,
-  useNodesState,
-  useEdgesState,
-  MarkerType,
-  Panel,
-  MiniMap,
-  ConnectionLineType,
-  type NodeTypes,
-} from '@xyflow/react'
-import '@xyflow/react/dist/style.css'
+import React, { useState, useRef, useEffect, useCallback } from 'react'
 import { toast, Toaster } from 'react-hot-toast'
-import {
-  CheckCircle2,
-  XCircle,
-  Loader2,
-  Wifi,
-  WifiOff,
-  Play,
-  Pause,
-  RotateCcw,
-  AlertTriangle,
-} from 'lucide-react'
+import Link from 'next/link'
 
 // ============================================================
 // TYPES
 // ============================================================
 
-interface DevInfraEvent {
+interface ChatMessage {
   id: string
-  step: 'observe' | 'analyze' | 'plan' | 'apply' | 'verify'
-  status: 'running' | 'success' | 'error'
+  role: 'user' | 'assistant' | 'system'
+  content: string
   timestamp: string
-  details: Record<string, unknown>
-  namespace?: string
-  duration?: number
-  error_message?: string
+  step?: 'observe' | 'analyze' | 'plan' | 'apply' | 'verify'
+  status?: 'running' | 'success' | 'error'
+  k8s_context?: Record<string, unknown>
 }
 
-type CustomNodeData = {
-  label: React.ReactNode
-  event: DevInfraEvent
+interface ClusterStatus {
+  total_pods: number
+  running_pods: number
+  error_pods: number
+  namespaces: string[]
 }
-
-type CustomNodeType = Node<CustomNodeData>
 
 // ============================================================
 // CONSTANTS
 // ============================================================
 
-const STEP_POSITIONS: Record<string, { x: number; y: number }> = {
-  observe: { x: 100, y: 100 },
-  analyze: { x: 350, y: 100 },
-  plan: { x: 600, y: 100 },
-  apply: { x: 850, y: 100 },
-  verify: { x: 1100, y: 100 },
+const STEP_BADGES: Record<string, { emoji: string; color: string; label: string }> = {
+  observe: { emoji: '👁️', color: '#3b82f6', label: 'Observe' },
+  analyze: { emoji: '🔍', color: '#8b5cf6', label: 'Analyze' },
+  plan: { emoji: '📋', color: '#f59e0b', label: 'Plan' },
+  apply: { emoji: '⚙️', color: '#10b981', label: 'Apply' },
+  verify: { emoji: '✅', color: '#06b6d4', label: 'Verify' },
 }
 
-const STATUS_COLORS: Record<string, { bg: string; border: string }> = {
-  running: { bg: '#3b82f6', border: '#2563eb' },
-  success: { bg: '#10b981', border: '#059669' },
-  error: { bg: '#ef4444', border: '#dc2626' },
-}
+const QUICK_ACTIONS = [
+  { label: '📊 Cluster Status', prompt: 'Show me the current cluster status and health of all pods' },
+  { label: '🔍 Find Issues', prompt: 'Analyze the cluster for potential issues and anomalies' },
+  { label: '📋 Generate Plan', prompt: 'Create a remediation plan for any detected issues' },
+  { label: '🚀 Scale Services', prompt: 'How can I scale the ML services for better performance?' },
+  { label: '🔐 Security Audit', prompt: 'Run a security audit on the platform RBAC and network policies' },
+  { label: '📈 Performance', prompt: 'Analyze resource usage and suggest optimizations' },
+]
 
-function calculateBackoffDelay(attemptCount: number): number {
-  const baseDelay = 1000
-  const maxDelay = 30000
-  const exponentialDelay = Math.min(baseDelay * Math.pow(2, attemptCount), maxDelay)
-  const jitter = exponentialDelay * (0.8 + Math.random() * 0.4)
-  return Math.round(jitter)
-}
-
-// ============================================================
-// CUSTOM NODE
-// ============================================================
-
-const CustomNode: React.FC<{ data: CustomNodeData }> = ({ data }): JSX.Element => {
-  return (
-    <div className="rounded-lg px-4 py-2 text-center text-sm font-medium text-white shadow-lg">
-      {data.label}
-    </div>
-  )
-}
-
-const nodeTypes: NodeTypes = {
-  custom: CustomNode,
-}
-
-// ============================================================
-// HELPERS
-// ============================================================
-
-const formatDuration = (ms?: number): string => {
-  if (!ms) return '—'
-  if (ms < 1000) return `${ms}ms`
-  return `${(ms / 1000).toFixed(2)}s`
-}
-
-const getStepIcon = (step: string): string => {
-  const icons: Record<string, string> = {
-    observe: '👁️',
-    analyze: '🔍',
-    plan: '📋',
-    apply: '⚙️',
-    verify: '✅',
-  }
-  return icons[step] || '•'
-}
-
-// ============================================================
-// ERROR BOUNDARY
-// ============================================================
-
-interface ErrorBoundaryState {
-  hasError: boolean
-  error: Error | null
-}
-
-class ErrorBoundary extends React.Component<{ children: React.ReactNode }, ErrorBoundaryState> {
-  constructor(props: { children: React.ReactNode }) {
-    super(props)
-    this.state = { hasError: false, error: null }
-  }
-
-  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    return { hasError: true, error }
-  }
-
-  componentDidCatch(error: Error) {
-    console.error('[ErrorBoundary] Caught error:', error)
-    toast.error(`DevInfra Monitor Error: ${error.message}`)
-  }
-
-  render() {
-    if (this.state.hasError) {
-      return (
-        <div className="flex h-screen w-full flex-col items-center justify-center bg-slate-950 text-white">
-          <AlertTriangle className="mb-4 h-16 w-16 text-red-500" />
-          <h1 className="mb-2 text-2xl font-bold">Monitor Error</h1>
-          <p className="mb-4 text-slate-300">{this.state.error?.message}</p>
-          <button
-            onClick={() => window.location.reload()}
-            className="rounded-lg bg-blue-500 px-4 py-2 transition hover:bg-blue-600"
-          >
-            Reload Monitor
-          </button>
-        </div>
-      )
-    }
-
-    return this.props.children
-  }
-}
+const AVAILABLE_MODELS = [
+  { id: 'qwen3.5:2b', name: 'Qwen 3.5 2B', size: '2.7GB', desc: 'Fast, multimodal' },
+  { id: 'qwen3:4b', name: 'Qwen 3 4B', size: '2.6GB', desc: 'Balanced reasoning' },
+  { id: 'qwen3:8b', name: 'Qwen 3 8B', size: '4.9GB', desc: 'Strong reasoning' },
+  { id: 'qwen3.5:4b', name: 'Qwen 3.5 4B', size: '4.5GB', desc: 'Multimodal, powerful' },
+  { id: 'llama3.2:3b', name: 'Llama 3.2 3B', size: '2.0GB', desc: 'Meta, fast' },
+  { id: 'deepseek-r1:8b', name: 'DeepSeek R1 8B', size: '4.9GB', desc: 'Deep reasoning' },
+]
 
 // ============================================================
 // MAIN COMPONENT
 // ============================================================
 
-export default function DevInfraLivePage(): JSX.Element {
-  // ✅ ИСПРАВЛЕНО: Типизация для Edge[]
-  const [nodes, setNodes, onNodesChange] = useNodesState<CustomNodeType>([])
-  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
-  const [events, setEvents] = useState<DevInfraEvent[]>([])
-  const [selectedEvent, setSelectedEvent] = useState<DevInfraEvent | null>(null)
-  const [isConnected, setIsConnected] = useState(false)
-  const [isPaused, setIsPaused] = useState(false)
-  const [namespace, setNamespace] = useState('default')
-  const [reconnectCount, setReconnectCount] = useState(0)
-  const [connectionError, setConnectionError] = useState<string | null>(null)
-
-  const eventSourceRef = useRef<EventSource | null>(null)
-  const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null)
-  const heartbeatTimeoutRef = useRef<NodeJS.Timeout | null>(null)
-  const shownAlertIdsRef = useRef<Set<string>>(new Set())
-
-  // ✅ updateFlowGraph - вынесен из useCallback
-  const updateFlowGraph = useCallback(
-    (event: DevInfraEvent) => {
-      const colors = STATUS_COLORS[event.status] || STATUS_COLORS.running
-
-      const newNode: CustomNodeType = {
-        id: event.id,
-        type: 'custom',
-        data: {
-          label: (
-            <div className="space-y-1">
-              <div className="flex items-center justify-center gap-2">
-                {event.status === 'running' && <Loader2 className="h-4 w-4 animate-spin" />}
-                {event.status === 'success' && <CheckCircle2 className="h-4 w-4" />}
-                {event.status === 'error' && <XCircle className="h-4 w-4" />}
-                <span className="font-semibold">
-                  {getStepIcon(event.step)} {event.step.toUpperCase()}
-                </span>
-              </div>
-              {event.duration && (
-                <div className="text-xs opacity-80">{formatDuration(event.duration)}</div>
-              )}
-            </div>
-          ),
-          event,
-        },
-        position: STEP_POSITIONS[event.step] || { x: 0, y: 0 },
-        style: {
-          background: colors.bg,
-          color: 'white',
-          border: `2px solid ${colors.border}`,
-          borderRadius: '12px',
-          padding: '12px 20px',
-          fontSize: '14px',
-          boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
-        },
-      }
-
-      setNodes(prevNodes => {
-        const existingIndex = prevNodes.findIndex(n => n.id === event.id)
-        if (existingIndex >= 0) {
-          const updated = [...prevNodes]
-          updated[existingIndex] = newNode
-          return updated
-        }
-        return [...prevNodes, newNode]
-      })
-
-      // Edges
-      const stepOrder = ['observe', 'analyze', 'plan', 'apply', 'verify'] as const
-      const currentIndex = stepOrder.indexOf(event.step as (typeof stepOrder)[number])
-
-      if (currentIndex > 0) {
-        const prevStep = stepOrder[currentIndex - 1]
-        const prevEvent = events.find(e => e.step === prevStep)
-
-        if (prevEvent) {
-          const newEdge: Edge = {
-            id: `e-${prevEvent.id}-${event.id}`,
-            source: prevEvent.id,
-            target: event.id,
-            type: ConnectionLineType.SmoothStep,
-            animated: event.status === 'running',
-            style: {
-              stroke: colors.border,
-              strokeWidth: 2,
-            },
-            markerEnd: {
-              type: MarkerType.ArrowClosed,
-              color: colors.border,
-            },
-          }
-
-          // ✅ ИСПРАВЛЕНО: правильная типизация Edge[]
-          setEdges((prevEdges: Edge[]) => {
-            const exists = prevEdges.some(e => e.id === newEdge.id)
-            return exists ? prevEdges : [...prevEdges, newEdge]
-          })
-        }
-      }
+export default function DevInfraLivePage() {
+  const [messages, setMessages] = useState<ChatMessage[]>([
+    {
+      id: 'welcome',
+      role: 'system',
+      content: '🤖 **AIOps DevInfra Agent** connected. I can observe, analyze, plan, and apply changes to your Kubernetes cluster. Ask me anything about your infrastructure.',
+      timestamp: new Date().toISOString(),
     },
-    [events, setNodes, setEdges]
-  )
+  ])
+  const [input, setInput] = useState('')
+  const [isLoading, setIsLoading] = useState(false)
+  const [namespace, setNamespace] = useState('default')
+  const [selectedModel, setSelectedModel] = useState('qwen3.5:2b')
+  const [showModelPicker, setShowModelPicker] = useState(false)
+  const [pullingModel, setPullingModel] = useState<string | null>(null)
+  const [loadedModels, setLoadedModels] = useState<string[]>([])
+  const [clusterStatus, setClusterStatus] = useState<ClusterStatus | null>(null)
+  const [sseConnected, setSseConnected] = useState(false)
+  const messagesEndRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const eventSourceRef = useRef<EventSource | null>(null)
 
-  // SSE CONNECTION
+  // Auto-scroll to bottom
   useEffect(() => {
-    if (isPaused) return
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [messages])
 
-    const connectSSE = (): void => {
-      if (eventSourceRef.current) {
-        eventSourceRef.current.close()
-      }
-
-      if (reconnectTimeoutRef.current) {
-        clearTimeout(reconnectTimeoutRef.current)
-      }
-      if (heartbeatTimeoutRef.current) {
-        clearTimeout(heartbeatTimeoutRef.current)
-      }
-
-      const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:8000'
-      const url = `${backendUrl}/api/devinfra/stream?namespace=${namespace}`
-
-      console.log(`[SSE] Connecting to: ${url}`)
-
-      const eventSource = new EventSource(url)
-      eventSourceRef.current = eventSource
-
-      const setupHeartbeatDetection = () => {
-        if (heartbeatTimeoutRef.current) {
-          clearTimeout(heartbeatTimeoutRef.current)
-        }
-
-        heartbeatTimeoutRef.current = setTimeout(() => {
-          console.warn('[SSE] No heartbeat for 45s, reconnecting...')
-          if (eventSourceRef.current) {
-            eventSourceRef.current.close()
+  // Fetch loaded models from Ollama
+  useEffect(() => {
+    const fetchModels = async () => {
+      try {
+        const res = await fetch('/api/admin/ollama/status')
+        if (res.ok) {
+          const data = await res.json()
+          if (data.models) {
+            setLoadedModels(data.models.map((m: { name: string }) => m.name))
           }
-        }, 45000)
-      }
-
-      const resetHeartbeatDetection = () => {
-        setupHeartbeatDetection()
-      }
-
-      eventSource.onopen = () => {
-        console.log('[SSE] Connected')
-        setIsConnected(true)
-        setReconnectCount(0)
-        setConnectionError(null)
-        toast.success('🔗 Connected to DevInfra Agent stream', {
-          duration: 3000,
-          position: 'top-right',
-        })
-        setupHeartbeatDetection()
-      }
-
-      eventSource.addEventListener('devinfra_update', (e: MessageEvent) => {
-        try {
-          const event: DevInfraEvent = JSON.parse(e.data)
-          console.log('[SSE] Event received:', event.step, event.status)
-
-          resetHeartbeatDetection()
-
-          setEvents(prev => [...prev, event].slice(-100))
-
-          updateFlowGraph(event)
-
-          if (!shownAlertIdsRef.current.has(event.id)) {
-            shownAlertIdsRef.current.add(event.id)
-
-            if (event.status === 'error') {
-              toast.error(
-                `❌ Step ${event.step} failed: ${event.error_message || 'Unknown error'}`,
-                {
-                  duration: 5000,
-                }
-              )
-            } else if (event.status === 'success' && event.step === 'apply') {
-              toast.success(`✅ Changes applied! (${formatDuration(event.duration)})`, {
-                duration: 4000,
-                icon: '🚀',
-              })
-            } else if (event.status === 'running') {
-              toast(`⚙️ Running ${event.step}...`, {
-                duration: 2000,
-                icon: '⚡',
-              })
-            }
-          }
-        } catch (err) {
-          console.error('[SSE] Failed to parse event:', err)
-          toast.error('Failed to parse event data', { duration: 3000 })
         }
-      })
-
-      eventSource.addEventListener('heartbeat', () => {
-        console.log('[SSE] 💓 Heartbeat')
-        resetHeartbeatDetection()
-      })
-
-      eventSource.addEventListener('connected', (e: MessageEvent) => {
-        try {
-          const data = JSON.parse(e.data)
-          console.log('[SSE] Connected event:', data)
-          toast.success(`Connected to ${data.namespace || 'default'} namespace`, { duration: 2000 })
-        } catch (err) {
-          console.error('[SSE] Failed to parse connected event:', err)
-        }
-      })
-
-      eventSource.onerror = () => {
-        console.error('[SSE] Connection error')
-        setIsConnected(false)
-
-        const currentCount = reconnectCount + 1
-        setReconnectCount(currentCount)
-        setConnectionError(`Reconnecting... (${currentCount}/5)`)
-
-        if (currentCount <= 5) {
-          const delay = calculateBackoffDelay(currentCount - 1)
-          console.log(`[SSE] Reconnecting in ${delay}ms... (attempt ${currentCount}/5)`)
-
-          toast.error(`Connection lost. Reconnecting in ${(delay / 1000).toFixed(1)}s...`, {
-            duration: 3000,
-          })
-
-          reconnectTimeoutRef.current = setTimeout(() => {
-            if (!isPaused && eventSourceRef.current?.readyState !== EventSource.OPEN) {
-              connectSSE()
-            }
-          }, delay)
-        } else {
-          const errorMsg = 'Max reconnection attempts reached. Please refresh the page.'
-          console.error('[SSE]', errorMsg)
-          setConnectionError(errorMsg)
-          toast.error(`❌ ${errorMsg}`, { duration: 0 })
-        }
-
-        eventSource.close()
-      }
+      } catch { /* ignore */ }
     }
-
-    connectSSE()
-
-    return () => {
-      console.log('[SSE] Cleanup: closing connection')
-      if (eventSourceRef.current) {
-        eventSourceRef.current.close()
-      }
-      if (reconnectTimeoutRef.current) {
-        clearTimeout(reconnectTimeoutRef.current)
-      }
-      if (heartbeatTimeoutRef.current) {
-        clearTimeout(heartbeatTimeoutRef.current)
-      }
-    }
-  }, [namespace, isPaused, reconnectCount, updateFlowGraph])
-
-  const handleNodeClick = useCallback((_event: React.MouseEvent, node: Node) => {
-    const customNode = node as CustomNodeType
-    setSelectedEvent(customNode.data.event)
-    toast(`Selected: ${customNode.data.event.step}`, {
-      icon: getStepIcon(customNode.data.event.step),
-      duration: 1500,
-    })
+    fetchModels()
+    const interval = setInterval(fetchModels, 60000)
+    return () => clearInterval(interval)
   }, [])
 
-  const handleReset = (): void => {
-    if (!confirm('Reset the graph? This will clear all events.')) {
-      return
-    }
-
-    setNodes([])
-    setEdges([])
-    setEvents([])
-    setSelectedEvent(null)
-    shownAlertIdsRef.current.clear()
-    toast.success('🔄 Graph reset')
-  }
-
-  const handleTogglePause = (): void => {
-    setIsPaused(prev => !prev)
-    if (isPaused) {
-      toast.success('▶️ Stream resumed')
-    } else {
-      toast('⏸️ Stream paused')
-    }
-  }
-
-  const handleNamespaceChange = (newNamespace: string): void => {
-    if (newNamespace !== namespace) {
-      setNamespace(newNamespace)
-      setNodes([])
-      setEdges([])
-      setEvents([])
-      setSelectedEvent(null)
-      shownAlertIdsRef.current.clear()
-      toast.success(`Switched to namespace: ${newNamespace}`)
+  // Pull a model
+  const pullModel = async (modelId: string) => {
+    setPullingModel(modelId)
+    toast.loading(`Downloading ${modelId}...`, { id: 'pull' })
+    try {
+      const res = await fetch('/api/admin/ollama/install', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: modelId }),
+      })
+      if (res.ok) {
+        toast.success(`${modelId} installed!`, { id: 'pull' })
+        setLoadedModels((prev) => [...prev, modelId])
+        setSelectedModel(modelId)
+      } else {
+        toast.error(`Failed to install ${modelId}`, { id: 'pull' })
+      }
+    } catch (err) {
+      toast.error(`Pull error: ${err instanceof Error ? err.message : 'unknown'}`, { id: 'pull' })
+    } finally {
+      setPullingModel(null)
     }
   }
 
-  const stats = useMemo(
-    () => ({
-      total: events.length,
-      success: events.filter(e => e.status === 'success').length,
-      error: events.filter(e => e.status === 'error').length,
-      running: events.filter(e => e.status === 'running').length,
-      avgDuration:
-        events.filter(e => e.duration).reduce((sum, e) => sum + (e.duration || 0), 0) /
-          events.length || 0,
-    }),
-    [events]
+  // Fetch cluster status
+  useEffect(() => {
+    const fetchStatus = async () => {
+      try {
+        const res = await fetch('/api/devinfra/live-status')
+        if (res.ok) {
+          const data = await res.json()
+          setClusterStatus(data)
+        }
+      } catch {
+        // silently fail - status is optional
+      }
+    }
+    fetchStatus()
+    const interval = setInterval(fetchStatus, 30000)
+    return () => clearInterval(interval)
+  }, [])
+
+  // SSE connection for real-time events
+  useEffect(() => {
+    const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || ''
+    const url = `${backendUrl}/api/devinfra/stream?namespace=${namespace}`
+
+    try {
+      const es = new EventSource(url)
+      eventSourceRef.current = es
+
+      es.onopen = () => {
+        setSseConnected(true)
+      }
+
+      es.addEventListener('devinfra_update', (e: MessageEvent) => {
+        try {
+          const event = JSON.parse(e.data)
+          const step = STEP_BADGES[event.step]
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: event.id || `sse-${Date.now()}`,
+              role: 'system',
+              content: `${step?.emoji || '•'} **${(event.step || 'event').toUpperCase()}** — ${event.details?.message || event.status || 'Update received'}`,
+              timestamp: event.timestamp || new Date().toISOString(),
+              step: event.step,
+              status: event.status,
+            },
+          ])
+        } catch {
+          // ignore parse errors
+        }
+      })
+
+      es.addEventListener('heartbeat', () => {
+        setSseConnected(true)
+      })
+
+      es.onerror = () => {
+        setSseConnected(false)
+      }
+
+      return () => {
+        es.close()
+        eventSourceRef.current = null
+      }
+    } catch {
+      setSseConnected(false)
+    }
+  }, [namespace])
+
+  // Send message to AI
+  const sendMessage = useCallback(
+    async (text?: string) => {
+      const messageText = text || input.trim()
+      if (!messageText || isLoading) return
+
+      const userMsg: ChatMessage = {
+        id: `user-${Date.now()}`,
+        role: 'user',
+        content: messageText,
+        timestamp: new Date().toISOString(),
+      }
+
+      setMessages((prev) => [...prev, userMsg])
+      setInput('')
+      setIsLoading(true)
+
+      // Add thinking indicator
+      const thinkingId = `thinking-${Date.now()}`
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: thinkingId,
+          role: 'assistant',
+          content: '',
+          timestamp: new Date().toISOString(),
+          status: 'running',
+        },
+      ])
+
+      try {
+        const res = await fetch('/api/devinfra/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            message: messageText,
+            namespace,
+            model: selectedModel,
+            history: messages.filter((m) => m.role !== 'system').slice(-10),
+          }),
+        })
+
+        const data = await res.json()
+
+        // Remove thinking indicator and add real response
+        setMessages((prev) => {
+          const filtered = prev.filter((m) => m.id !== thinkingId)
+          return [
+            ...filtered,
+            {
+              id: `ai-${Date.now()}`,
+              role: 'assistant',
+              content: data.response || data.detail || 'No response from AI agent.',
+              timestamp: new Date().toISOString(),
+              step: data.step,
+              status: data.status || 'success',
+              k8s_context: data.k8s_context,
+            },
+          ]
+        })
+      } catch (err) {
+        setMessages((prev) => {
+          const filtered = prev.filter((m) => m.id !== thinkingId)
+          return [
+            ...filtered,
+            {
+              id: `error-${Date.now()}`,
+              role: 'assistant',
+              content: `❌ Failed to reach AI agent: ${err instanceof Error ? err.message : 'Unknown error'}. The DevInfra chat endpoint may need to be configured.`,
+              timestamp: new Date().toISOString(),
+              status: 'error',
+            },
+          ]
+        })
+      } finally {
+        setIsLoading(false)
+        inputRef.current?.focus()
+      }
+    },
+    [input, isLoading, namespace, messages],
   )
 
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault()
+      sendMessage()
+    }
+  }
+
   return (
-    <ErrorBoundary>
-      <div className="h-screen w-full bg-slate-950 text-slate-50">
-        <ReactFlow
-          nodes={nodes}
-          edges={edges}
-          onNodesChange={onNodesChange}
-          onEdgesChange={onEdgesChange}
-          nodeTypes={nodeTypes}
-          onNodeClick={handleNodeClick}
-          fitView
-        >
-          <Background />
-          <Controls />
-          <MiniMap
-            nodeColor={node => {
-              const customNode = node as CustomNodeType
-              const status = customNode.data.event.status
-              return status === 'success' ? '#10b981' : status === 'error' ? '#ef4444' : '#3b82f6'
+    <>
+      <Toaster position="top-right" />
+
+      {/* Header */}
+      <section
+        style={{
+          background: 'linear-gradient(135deg, rgba(99,102,241,0.15) 0%, rgba(6,182,212,0.1) 100%)',
+          border: '1px solid rgba(255,255,255,0.08)',
+          borderRadius: '24px',
+          padding: '1.5rem 2rem',
+          marginBottom: '1.5rem',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+          <Link
+            href="/devinfra"
+            style={{
+              color: 'rgba(255,255,255,0.6)',
+              textDecoration: 'none',
+              fontSize: '14px',
+              padding: '6px 12px',
+              borderRadius: '10px',
+              border: '1px solid rgba(255,255,255,0.1)',
+              transition: 'all 200ms',
             }}
-          />
-
-          <Panel
-            position="top-left"
-            className="space-y-3 rounded-lg border border-slate-700 bg-slate-900/90 p-4 backdrop-blur"
           >
-            <h3 className="text-lg font-bold">📊 Statistics</h3>
-            <div className="space-y-2 text-sm">
-              <div>
-                Total: <span className="font-bold text-blue-400">{stats.total}</span>
-              </div>
-              <div>
-                ✅ Success: <span className="font-bold text-green-400">{stats.success}</span>
-              </div>
-              <div>
-                ❌ Error: <span className="font-bold text-red-400">{stats.error}</span>
-              </div>
-              <div>
-                ⚙️ Running: <span className="font-bold text-yellow-400">{stats.running}</span>
-              </div>
-              {stats.avgDuration > 0 && (
-                <div>
-                  ⏱️ Avg:{' '}
-                  <span className="font-bold text-cyan-400">
-                    {formatDuration(stats.avgDuration)}
-                  </span>
-                </div>
-              )}
-            </div>
+            ← Back
+          </Link>
+          <div>
+            <h1 style={{ fontSize: '1.5rem', fontWeight: 700, color: 'white', margin: 0 }}>
+              🤖 AIOps Agent
+            </h1>
+            <p style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)', margin: 0 }}>
+              AI-powered Kubernetes cluster management
+            </p>
+          </div>
+        </div>
 
-            <div className="flex items-center gap-2 border-t border-slate-700 pt-2">
-              {isConnected ? (
-                <>
-                  <Wifi className="h-4 w-4 text-green-500" /> Connected
-                </>
-              ) : (
-                <>
-                  <WifiOff className="h-4 w-4 text-red-500" /> {connectionError || 'Disconnected'}
-                </>
-              )}
-            </div>
-          </Panel>
-
-          <Panel
-            position="top-right"
-            className="space-y-3 rounded-lg border border-slate-700 bg-slate-900/90 p-4 backdrop-blur"
-          >
-            <h3 className="text-lg font-bold">🎮 Controls</h3>
-
-            <div>
-              <label className="text-sm text-slate-300">Namespace</label>
-              <select
-                value={namespace}
-                onChange={e => handleNamespaceChange(e.target.value)}
-                className="mt-1 w-full rounded border border-slate-600 bg-slate-800 px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-              >
-                <option>default</option>
-                <option>kube-system</option>
-                <option>aiops</option>
-                <option>monitoring</option>
-              </select>
-            </div>
-
-            <div className="space-y-2">
-              <button
-                onClick={handleTogglePause}
-                className="flex w-full items-center justify-center gap-2 rounded bg-blue-600 px-4 py-2 transition hover:bg-blue-700"
-              >
-                {isPaused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
-                {isPaused ? 'Resume' : 'Pause'}
-              </button>
-
-              <button
-                onClick={handleReset}
-                className="flex w-full items-center justify-center gap-2 rounded bg-slate-700 px-4 py-2 transition hover:bg-slate-600"
-              >
-                <RotateCcw className="h-4 w-4" />
-                Reset Graph
-              </button>
-            </div>
-          </Panel>
-
-          {selectedEvent && (
-            <Panel
-              position="bottom-right"
-              className="max-h-96 max-w-md overflow-y-auto rounded-lg border border-slate-700 bg-slate-900/90 p-4 backdrop-blur"
+        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+          {/* Model selector */}
+          <div style={{ position: 'relative' }}>
+            <button
+              onClick={() => setShowModelPicker(!showModelPicker)}
+              style={{
+                background: 'rgba(255,255,255,0.06)',
+                border: '1px solid rgba(255,255,255,0.12)',
+                borderRadius: '10px',
+                padding: '8px 12px',
+                color: 'white',
+                fontSize: '12px',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+              }}
             >
-              <div className="space-y-3">
-                <div className="flex items-start justify-between">
-                  <h3 className="text-lg font-bold">📋 Event Details</h3>
-                  <button
-                    onClick={() => setSelectedEvent(null)}
-                    className="text-slate-400 hover:text-white"
-                  >
-                    ✕
-                  </button>
+              🧠 {selectedModel}
+              <span style={{ fontSize: '10px', opacity: 0.5 }}>▼</span>
+            </button>
+
+            {showModelPicker && (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: '100%',
+                  right: 0,
+                  marginTop: '8px',
+                  background: 'rgba(15,15,25,0.98)',
+                  border: '1px solid rgba(255,255,255,0.12)',
+                  borderRadius: '14px',
+                  padding: '12px',
+                  minWidth: '300px',
+                  zIndex: 50,
+                  boxShadow: '0 20px 60px rgba(0,0,0,0.6)',
+                }}
+              >
+                <div style={{ fontSize: '11px', color: 'rgba(255,255,255,0.4)', marginBottom: '8px', fontWeight: 600 }}>
+                  SELECT MODEL
                 </div>
-
-                <div className="space-y-2 text-sm">
-                  <div>
-                    <span className="text-slate-400">Step:</span>
-                    <span className="ml-2 font-bold">
-                      {getStepIcon(selectedEvent.step)} {selectedEvent.step}
-                    </span>
-                  </div>
-
-                  <div>
-                    <span className="text-slate-400">Status:</span>
-                    <span
-                      className={`ml-2 font-bold ${
-                        selectedEvent.status === 'success'
-                          ? 'text-green-400'
-                          : selectedEvent.status === 'error'
-                            ? 'text-red-400'
-                            : 'text-yellow-400'
-                      }`}
+                {AVAILABLE_MODELS.map((m) => {
+                  const isLoaded = loadedModels.some((l) => l.startsWith(m.id.split(':')[0]))
+                  const isPulling = pullingModel === m.id
+                  return (
+                    <div
+                      key={m.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '8px 10px',
+                        borderRadius: '10px',
+                        marginBottom: '4px',
+                        background: selectedModel === m.id ? 'rgba(99,102,241,0.15)' : 'transparent',
+                        border: selectedModel === m.id ? '1px solid rgba(99,102,241,0.3)' : '1px solid transparent',
+                        cursor: 'pointer',
+                        transition: 'all 150ms',
+                      }}
+                      onClick={() => {
+                        if (isLoaded) {
+                          setSelectedModel(m.id)
+                          setShowModelPicker(false)
+                        }
+                      }}
                     >
-                      {selectedEvent.status}
-                    </span>
-                  </div>
-
-                  {selectedEvent.duration && (
-                    <div>
-                      <span className="text-slate-400">Duration:</span>
-                      <span className="ml-2 font-bold">
-                        {formatDuration(selectedEvent.duration)}
-                      </span>
+                      <div>
+                        <div style={{ fontSize: '13px', color: 'white', fontWeight: 500 }}>{m.name}</div>
+                        <div style={{ fontSize: '10px', color: 'rgba(255,255,255,0.4)' }}>{m.size} · {m.desc}</div>
+                      </div>
+                      {isLoaded ? (
+                        <span style={{ fontSize: '10px', color: '#10b981', padding: '2px 8px', borderRadius: '6px', background: 'rgba(16,185,129,0.15)' }}>
+                          ✓ Ready
+                        </span>
+                      ) : (
+                        <button
+                          onClick={(e) => { e.stopPropagation(); pullModel(m.id) }}
+                          disabled={isPulling}
+                          style={{
+                            fontSize: '10px', color: '#6366f1', padding: '4px 10px', borderRadius: '6px',
+                            background: 'rgba(99,102,241,0.15)', border: '1px solid rgba(99,102,241,0.3)',
+                            cursor: isPulling ? 'wait' : 'pointer',
+                          }}
+                        >
+                          {isPulling ? '⏳' : '⬇ Pull'}
+                        </button>
+                      )}
                     </div>
-                  )}
-
-                  <div>
-                    <span className="text-slate-400">Time:</span>
-                    <span className="ml-2 text-xs">
-                      {new Date(selectedEvent.timestamp).toLocaleString()}
-                    </span>
-                  </div>
-
-                  {selectedEvent.error_message && (
-                    <div className="rounded border border-red-500/50 bg-red-500/20 p-2">
-                      <p className="text-xs text-red-300">{selectedEvent.error_message}</p>
-                    </div>
-                  )}
-
-                  {selectedEvent.namespace && (
-                    <div>
-                      <span className="text-slate-400">Namespace:</span>
-                      <span className="ml-2 font-mono text-xs">{selectedEvent.namespace}</span>
-                    </div>
-                  )}
-
-                  {Object.keys(selectedEvent.details || {}).length > 0 && (
-                    <details className="border-t border-slate-700 pt-2">
-                      <summary className="cursor-pointer text-slate-400 hover:text-white">
-                        Details (JSON)
-                      </summary>
-                      <pre className="mt-2 overflow-x-auto rounded bg-slate-800 p-2 text-xs">
-                        {JSON.stringify(selectedEvent.details, null, 2)}
-                      </pre>
-                    </details>
-                  )}
-                </div>
+                  )
+                })}
               </div>
-            </Panel>
-          )}
-        </ReactFlow>
+            )}
+          </div>
 
-        <Toaster position="bottom-right" />
+          {/* Namespace selector */}
+          <select
+            value={namespace}
+            onChange={(e) => setNamespace(e.target.value)}
+            style={{
+              background: 'rgba(255,255,255,0.06)',
+              border: '1px solid rgba(255,255,255,0.12)',
+              borderRadius: '10px',
+              padding: '8px 12px',
+              color: 'white',
+              fontSize: '13px',
+              outline: 'none',
+            }}
+          >
+            <option value="default">default</option>
+            <option value="platform-webui">platform-webui</option>
+            <option value="platform-ml">platform-ml</option>
+            <option value="platform-neo4j">platform-neo4j</option>
+            <option value="kafka">kafka</option>
+            <option value="all">All namespaces</option>
+          </select>
+
+          {/* Connection status */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '6px 12px',
+              borderRadius: '20px',
+              background: sseConnected ? 'rgba(16,185,129,0.15)' : 'rgba(239,68,68,0.15)',
+              border: `1px solid ${sseConnected ? 'rgba(16,185,129,0.3)' : 'rgba(239,68,68,0.3)'}`,
+            }}
+          >
+            <div
+              style={{
+                width: '8px',
+                height: '8px',
+                borderRadius: '50%',
+                background: sseConnected ? '#10b981' : '#ef4444',
+                boxShadow: sseConnected ? '0 0 8px rgba(16,185,129,0.6)' : 'none',
+              }}
+            />
+            <span style={{ fontSize: '11px', color: sseConnected ? '#10b981' : '#ef4444' }}>
+              {sseConnected ? 'Live' : 'Offline'}
+            </span>
+          </div>
+
+          {/* Cluster status */}
+          {clusterStatus && (
+            <div
+              style={{
+                fontSize: '11px',
+                color: 'rgba(255,255,255,0.5)',
+                display: 'flex',
+                gap: '8px',
+              }}
+            >
+              <span>🟢 {clusterStatus.running_pods} pods</span>
+              {clusterStatus.error_pods > 0 && (
+                <span style={{ color: '#ef4444' }}>🔴 {clusterStatus.error_pods} err</span>
+              )}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Quick Actions */}
+      <div
+        style={{
+          display: 'flex',
+          gap: '8px',
+          marginBottom: '1rem',
+          flexWrap: 'wrap',
+        }}
+      >
+        {QUICK_ACTIONS.map((action) => (
+          <button
+            key={action.label}
+            onClick={() => sendMessage(action.prompt)}
+            disabled={isLoading}
+            style={{
+              background: 'rgba(255,255,255,0.04)',
+              border: '1px solid rgba(255,255,255,0.08)',
+              borderRadius: '12px',
+              padding: '8px 14px',
+              color: 'rgba(255,255,255,0.7)',
+              fontSize: '12px',
+              cursor: isLoading ? 'not-allowed' : 'pointer',
+              transition: 'all 150ms',
+              opacity: isLoading ? 0.5 : 1,
+            }}
+            onMouseEnter={(e) => {
+              if (!isLoading) {
+                e.currentTarget.style.background = 'rgba(99,102,241,0.15)'
+                e.currentTarget.style.borderColor = 'rgba(99,102,241,0.3)'
+              }
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = 'rgba(255,255,255,0.04)'
+              e.currentTarget.style.borderColor = 'rgba(255,255,255,0.08)'
+            }}
+          >
+            {action.label}
+          </button>
+        ))}
       </div>
-    </ErrorBoundary>
+
+      {/* Chat Messages */}
+      <div
+        style={{
+          flex: 1,
+          background: 'rgba(255,255,255,0.02)',
+          border: '1px solid rgba(255,255,255,0.06)',
+          borderRadius: '20px',
+          padding: '1.5rem',
+          minHeight: '400px',
+          maxHeight: '55vh',
+          overflowY: 'auto',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '1rem',
+        }}
+      >
+        {messages.map((msg) => (
+          <div
+            key={msg.id}
+            style={{
+              display: 'flex',
+              justifyContent: msg.role === 'user' ? 'flex-end' : 'flex-start',
+              gap: '10px',
+            }}
+          >
+            {msg.role !== 'user' && (
+              <div
+                style={{
+                  width: '32px',
+                  height: '32px',
+                  borderRadius: '10px',
+                  background:
+                    msg.role === 'system'
+                      ? 'linear-gradient(135deg, #6366f1, #06b6d4)'
+                      : msg.status === 'error'
+                        ? 'linear-gradient(135deg, #ef4444, #dc2626)'
+                        : 'linear-gradient(135deg, #10b981, #06b6d4)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: '14px',
+                  flexShrink: 0,
+                }}
+              >
+                {msg.status === 'running' ? '⏳' : msg.role === 'system' ? '🤖' : '✨'}
+              </div>
+            )}
+
+            <div
+              style={{
+                maxWidth: '75%',
+                padding: '12px 16px',
+                borderRadius: msg.role === 'user' ? '16px 16px 4px 16px' : '16px 16px 16px 4px',
+                background:
+                  msg.role === 'user'
+                    ? 'linear-gradient(135deg, rgba(99,102,241,0.3), rgba(99,102,241,0.15))'
+                    : 'rgba(255,255,255,0.04)',
+                border: `1px solid ${
+                  msg.role === 'user' ? 'rgba(99,102,241,0.3)' : 'rgba(255,255,255,0.06)'
+                }`,
+              }}
+            >
+              {/* Step badge */}
+              {msg.step && STEP_BADGES[msg.step] && (
+                <div
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: '2px 8px',
+                    borderRadius: '6px',
+                    background: `${STEP_BADGES[msg.step].color}22`,
+                    border: `1px solid ${STEP_BADGES[msg.step].color}44`,
+                    fontSize: '10px',
+                    color: STEP_BADGES[msg.step].color,
+                    marginBottom: '6px',
+                  }}
+                >
+                  {STEP_BADGES[msg.step].emoji} {STEP_BADGES[msg.step].label}
+                </div>
+              )}
+
+              {/* Loading animation */}
+              {msg.status === 'running' && !msg.content ? (
+                <div style={{ display: 'flex', gap: '4px', padding: '4px 0' }}>
+                  {[0, 1, 2].map((i) => (
+                    <div
+                      key={i}
+                      style={{
+                        width: '8px',
+                        height: '8px',
+                        borderRadius: '50%',
+                        background: '#6366f1',
+                        animation: `pulse 1.4s ${i * 0.2}s infinite ease-in-out`,
+                      }}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div
+                  style={{
+                    fontSize: '13px',
+                    lineHeight: 1.6,
+                    color: 'rgba(255,255,255,0.85)',
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-word',
+                  }}
+                >
+                  {msg.content}
+                </div>
+              )}
+
+              <div style={{ fontSize: '10px', color: 'rgba(255,255,255,0.25)', marginTop: '6px' }}>
+                {new Date(msg.timestamp).toLocaleTimeString()}
+              </div>
+            </div>
+          </div>
+        ))}
+        <div ref={messagesEndRef} />
+      </div>
+
+      {/* Input */}
+      <div
+        style={{
+          marginTop: '1rem',
+          display: 'flex',
+          gap: '10px',
+          alignItems: 'flex-end',
+        }}
+      >
+        <textarea
+          ref={inputRef}
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={handleKeyDown}
+          placeholder="Ask about your cluster... (e.g. 'What pods are failing?' or 'Scale webui to 3 replicas')"
+          rows={1}
+          style={{
+            flex: 1,
+            background: 'rgba(255,255,255,0.04)',
+            border: '1px solid rgba(255,255,255,0.1)',
+            borderRadius: '14px',
+            padding: '14px 18px',
+            color: 'white',
+            fontSize: '14px',
+            outline: 'none',
+            resize: 'none',
+            fontFamily: 'inherit',
+            transition: 'border-color 200ms',
+          }}
+          onFocus={(e) => (e.target.style.borderColor = 'rgba(99,102,241,0.5)')}
+          onBlur={(e) => (e.target.style.borderColor = 'rgba(255,255,255,0.1)')}
+        />
+        <button
+          onClick={() => sendMessage()}
+          disabled={isLoading || !input.trim()}
+          style={{
+            background: isLoading ? 'rgba(99,102,241,0.3)' : 'linear-gradient(135deg, #6366f1, #4f46e5)',
+            border: 'none',
+            borderRadius: '14px',
+            padding: '14px 24px',
+            color: 'white',
+            fontSize: '14px',
+            fontWeight: 600,
+            cursor: isLoading || !input.trim() ? 'not-allowed' : 'pointer',
+            opacity: isLoading || !input.trim() ? 0.5 : 1,
+            transition: 'all 200ms',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {isLoading ? '⏳' : '▶ Send'}
+        </button>
+      </div>
+
+      <style jsx>{`
+        @keyframes pulse {
+          0%, 80%, 100% { transform: scale(0.6); opacity: 0.4; }
+          40% { transform: scale(1); opacity: 1; }
+        }
+      `}</style>
+    </>
   )
 }
