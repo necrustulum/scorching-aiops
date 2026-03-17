@@ -677,12 +677,12 @@ def get_k8s_apis():
 
 
 # --- Ollama on Kubernetes ---
-OLLAMA_NAMESPACE = "platform-ollama"
+OLLAMA_NAMESPACE = "platform-ml"
 OLLAMA_APP_LABEL = "ollama"
 # Внутренний адрес сервиса Ollama в кластере; можно переопределить через env
 OLLAMA_INTERNAL_URL = os.getenv(
     "OLLAMA_INTERNAL_URL",
-    "http://ollama.platform-ollama.svc.cluster.local:11434",
+    "http://ollama.platform-ml.svc:11434",
 )
 
 # --- vLLM on Kubernetes ---
@@ -1299,6 +1299,7 @@ async def ollama_status():
             if resp.status_code == 200:
                 models = resp.json().get("models", [])
                 status["model_ready"] = len(models) > 0
+                status["models"] = [{"name": m.get("name", ""), "size": m.get("size", 0)} for m in models]
             else:
                 status["model_ready"] = False
     except Exception as e:
@@ -2868,8 +2869,7 @@ async def get_platform_metrics(tenant: Optional[str] = Query(None)):
                 ((active_incidents - prev_active) / prev_active) * 100
             )
         else:
-            # Default fallback if no previous data
-            trends["active_incidents"] = -12
+            trends["active_incidents"] = 0
 
         # MTTR trend
         if prev_mttr > 0:
@@ -2877,7 +2877,7 @@ async def get_platform_metrics(tenant: Optional[str] = Query(None)):
                 ((mttr_minutes - prev_mttr) / prev_mttr) * 100
             )
         else:
-            trends["mttr_minutes"] = -8
+            trends["mttr_minutes"] = 0
 
         # RCA accuracy trend
         if prev_accuracy > 0:
@@ -2885,17 +2885,17 @@ async def get_platform_metrics(tenant: Optional[str] = Query(None)):
                 ((rca_accuracy - prev_accuracy) / prev_accuracy) * 100
             )
         else:
-            trends["rca_accuracy"] = 5
+            trends["rca_accuracy"] = 0
 
-        # Auto-remediation trend (placeholder)
-        trends["autonomous_remediations"] = 18
+        # Auto-remediation trend
+        trends["autonomous_remediations"] = 0
     else:
-        # No previous data - use default trend values
+        # No previous data — all zeros, no fake trends
         trends = {
-            "active_incidents": -12,
-            "mttr_minutes": -8,
-            "rca_accuracy": 5,
-            "autonomous_remediations": 18,
+            "active_incidents": 0,
+            "mttr_minutes": 0,
+            "rca_accuracy": 0,
+            "autonomous_remediations": 0,
         }
 
     return PlatformMetrics(
@@ -3436,9 +3436,40 @@ async def metrics_forecast():
     now = datetime.now()
     return {
         "forecast": [{"timestamp": (now + timedelta(minutes=i*10)).isoformat(),
-                      "incidents": max(0, 1 - i*0.1), "mttr": max(0.0, 5.0 - i*0.5)} for i in range(1, 7)],
+                      "incidents": round(max(0, 1 - i*0.1), 2), "mttr": round(max(0.0, 5.0 - i*0.5), 1)} for i in range(1, 7)],
         "model": "qwen3.5:2b", "accuracy": 0.85,
     }
+
+
+@app.get("/api/metrics/summary")
+async def metrics_summary():
+    """Metrics summary — delegates to real /api/metrics data."""
+    try:
+        real = await get_platform_metrics(tenant=None)
+        return {
+            "total_incidents_24h": real.total_incidents,
+            "active_incidents": real.active_incidents,
+            "total_incidents": real.total_incidents,
+            "mttr_minutes": real.mttr_minutes,
+            "avg_mttr_minutes": real.mttr_minutes,
+            "rca_accuracy_percent": round(real.rca_accuracy * 100) if real.rca_accuracy else 0,
+            "rca_accuracy": real.rca_accuracy,
+            "auto_remediations_24h": real.autonomous_remediations,
+            "autonomous_remediations": real.autonomous_remediations,
+            "trends": real.trends or {
+                "active_incidents": 0, "mttr_minutes": 0,
+                "rca_accuracy": 0, "autonomous_remediations": 0,
+            },
+        }
+    except Exception as e:
+        logger.warning(f"metrics/summary fallback: {e}")
+        return {
+            "total_incidents_24h": 0, "active_incidents": 0, "total_incidents": 0,
+            "mttr_minutes": 0.0, "avg_mttr_minutes": 0.0,
+            "rca_accuracy_percent": 0, "rca_accuracy": 0.0,
+            "auto_remediations_24h": 0, "autonomous_remediations": 0,
+            "trends": {"active_incidents": 0, "mttr_minutes": 0, "rca_accuracy": 0, "autonomous_remediations": 0},
+        }
 
 @app.get("/api/autonomous/status")
 async def autonomous_status():
@@ -3507,22 +3538,22 @@ When the user asks about the cluster, analyze the provided context and give spec
 If they ask to perform an action (scale, restart, etc.), describe the exact kubectl commands needed.
 Use markdown formatting for readability. Be helpful and proactive about identifying issues."""
 
-    # Call Ollama
-    ollama_url = os.getenv("OLLAMA_OPENAI_BASE_URL", "http://ollama.platform-ml.svc:11434")
-    # Strip /v1 if present
-    ollama_url = ollama_url.replace("/v1", "").rstrip("/")
+    # Call Ollama — use OLLAMA_INTERNAL_URL (platform-ml namespace)
+    ollama_url = OLLAMA_INTERNAL_URL
     model = request.get("model") or os.getenv("OLLAMA_MODEL", "qwen3.5:2b")
+    enable_thinking = request.get("thinking", False)
 
     try:
         import httpx
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with httpx.AsyncClient(timeout=90.0) as client:
             resp = await client.post(
                 f"{ollama_url}/api/generate",
                 json={
                     "model": model,
                     "prompt": f"{system_prompt}\n\nUser: {message}\n\nAssistant:",
                     "stream": False,
-                    "options": {"temperature": 0.3, "num_predict": 1024},
+                    "think": enable_thinking,
+                    "options": {"temperature": 0.3, "num_predict": 800},
                 },
             )
 

@@ -1,100 +1,82 @@
 /**
- * API utilities with proper TypeScript error handling
- * ✅ Custom ApiError class (extends Error)
- * ✅ Type-safe fetch wrapper
- * ✅ Proper timeout handling
+ * lib/api.ts — Shared API client for AIOps Platform
+ * 
+ * Uses RELATIVE URLs so all requests go through Ingress (port 80).
+ * This avoids CORS issues from direct backend calls (port 8000).
  */
 
-// ✅ Custom error class for API errors
 export class ApiError extends Error {
   status: number
-  statusText: string
-  data?: unknown
-
-  constructor(message: string, status: number, statusText: string, data?: unknown) {
+  constructor(message: string, status: number) {
     super(message)
     this.name = 'ApiError'
     this.status = status
-    this.statusText = statusText
-    this.data = data
-
-    // Restore prototype chain (for instanceof checks)
-    Object.setPrototypeOf(this, ApiError.prototype)
   }
 }
 
-interface FetchOptions extends RequestInit {
+export function isApiError(e: unknown): e is ApiError {
+  return e instanceof ApiError
+}
+
+interface FetchOptions {
+  method?: string
+  body?: unknown
+  headers?: Record<string, string>
   timeout?: number
-  baseURL?: string
 }
 
 export async function fetchAPI<T = unknown>(
-  endpoint: string,
-  options: FetchOptions = {}
+  path: string,
+  options: FetchOptions = {},
 ): Promise<T> {
-  const {
-    timeout = 30000,
-    baseURL = process.env.NEXT_PUBLIC_API_URL || '',
-    ...fetchOptions
-  } = options
-  const url = endpoint.startsWith('http') ? endpoint : `${baseURL}${endpoint}`
+  const { method = 'GET', body, headers = {}, timeout = 30000 } = options
+
+  // Use relative URL — goes through Ingress, no CORS issues
+  const url = path.startsWith('http') ? path : path
 
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), timeout)
 
   try {
-    const response = await fetch(url, {
-      ...fetchOptions,
-      signal: controller.signal,
+    const res = await fetch(url, {
+      method,
       headers: {
         'Content-Type': 'application/json',
-        ...fetchOptions.headers,
+        Accept: 'application/json',
+        ...headers,
       },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: controller.signal,
+      cache: 'no-store',
     })
 
     clearTimeout(timeoutId)
 
-    if (!response.ok) {
-      let errorData: unknown
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`
       try {
-        errorData = await response.json()
+        const errBody = await res.json()
+        detail = errBody.detail || errBody.message || detail
       } catch {
-        errorData = await response.text()
+        // ignore parse error
       }
-
-      throw new ApiError(
-        `API Error: ${response.statusText}`,
-        response.status,
-        response.statusText,
-        errorData
-      )
+      throw new ApiError(detail, res.status)
     }
 
-    const contentType = response.headers.get('content-type')
-    if (contentType?.includes('application/json')) {
-      return (await response.json()) as T
-    }
-    return (await response.text()) as T
-  } catch (error) {
+    return (await res.json()) as T
+  } catch (e) {
     clearTimeout(timeoutId)
 
-    if (error instanceof Error && error.name === 'AbortError') {
-      throw new ApiError('Request timeout', 408, 'Request Timeout')
+    if (e instanceof ApiError) throw e
+
+    if (e instanceof DOMException && e.name === 'AbortError') {
+      throw new ApiError('Request timeout', 408)
     }
-    if (error instanceof TypeError) {
-      throw new ApiError('Network error', 0, 'Network Error')
-    }
-    if (error instanceof ApiError) {
-      throw error
-    }
+
+    // Network error (CORS, DNS, etc.)
     throw new ApiError(
-      error instanceof Error ? error.message : 'Unknown error',
-      500,
-      'Internal Error'
+      e instanceof Error ? e.message : 'Network error',
+      0,
     )
   }
-}
-
-export function isApiError(error: unknown): error is ApiError {
-  return error instanceof ApiError
 }

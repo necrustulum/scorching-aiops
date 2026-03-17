@@ -72,6 +72,7 @@ export default function DevInfraLivePage() {
   const [isLoading, setIsLoading] = useState(false)
   const [namespace, setNamespace] = useState('default')
   const [selectedModel, setSelectedModel] = useState('qwen3.5:2b')
+  const [thinkingMode, setThinkingMode] = useState(false)
   const [showModelPicker, setShowModelPicker] = useState(false)
   const [pullingModel, setPullingModel] = useState<string | null>(null)
   const [loadedModels, setLoadedModels] = useState<string[]>([])
@@ -93,14 +94,14 @@ export default function DevInfraLivePage() {
         const res = await fetch('/api/admin/ollama/status')
         if (res.ok) {
           const data = await res.json()
-          if (data.models) {
+          if (data.models && Array.isArray(data.models)) {
             setLoadedModels(data.models.map((m: { name: string }) => m.name))
           }
         }
       } catch { /* ignore */ }
     }
     fetchModels()
-    const interval = setInterval(fetchModels, 60000)
+    const interval = setInterval(fetchModels, 30000)
     return () => clearInterval(interval)
   }, [])
 
@@ -234,6 +235,7 @@ export default function DevInfraLivePage() {
             message: messageText,
             namespace,
             model: selectedModel,
+            thinking: thinkingMode,
             history: messages.filter((m) => m.role !== 'system').slice(-10),
           }),
         })
@@ -383,7 +385,7 @@ export default function DevInfraLivePage() {
                         marginBottom: '4px',
                         background: selectedModel === m.id ? 'rgba(99,102,241,0.15)' : 'transparent',
                         border: selectedModel === m.id ? '1px solid rgba(99,102,241,0.3)' : '1px solid transparent',
-                        cursor: 'pointer',
+                        cursor: isLoaded ? 'pointer' : 'default',
                         transition: 'all 150ms',
                       }}
                       onClick={() => {
@@ -442,6 +444,24 @@ export default function DevInfraLivePage() {
             <option value="kafka">kafka</option>
             <option value="all">All namespaces</option>
           </select>
+
+          {/* Thinking toggle */}
+          <button
+            onClick={() => setThinkingMode(!thinkingMode)}
+            style={{
+              background: thinkingMode ? 'rgba(245,158,11,0.2)' : 'rgba(255,255,255,0.06)',
+              border: `1px solid ${thinkingMode ? 'rgba(245,158,11,0.4)' : 'rgba(255,255,255,0.12)'}`,
+              borderRadius: '10px',
+              padding: '8px 12px',
+              color: thinkingMode ? '#f59e0b' : 'rgba(255,255,255,0.6)',
+              fontSize: '12px',
+              cursor: 'pointer',
+              transition: 'all 150ms',
+            }}
+            title={thinkingMode ? 'Chain-of-thought enabled (slower, deeper analysis)' : 'Fast mode (no chain-of-thought)'}
+          >
+            {thinkingMode ? '🧠 Think' : '💬 Fast'}
+          </button>
 
           {/* Connection status */}
           <div
