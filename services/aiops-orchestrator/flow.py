@@ -13,7 +13,7 @@ from devinfra_chain import run_devinfra_plan_chain  # LangChain DevInfra planner
 # URLs твоей платформы и тулов
 BACKEND_URL = os.getenv("AIOPS_BACKEND_URL", "http://webui-backend.platform-webui.svc:8000")
 K8SGPT_URL = os.getenv("K8SGPT_URL", "http://k8sgpt.kube-system.svc:8080")
-LLM_MODEL = os.getenv("LLM_MODEL_NAME", "Qwen/Qwen2.5-Coder-3B-Instruct")
+LLM_MODEL = os.getenv("LLM_MODEL_NAME", "qwen3.5:2b")
 USE_LANGCHAIN_DEVINFRA = os.getenv("USE_LANGCHAIN_DEVINFRA", "true").lower() == "true"
 
 
@@ -359,3 +359,5 @@ def build_incident_graph(dryrun_only: bool = True):
     graph.add_edge("end_fail", END)
 
     return graph.compile()
+
+

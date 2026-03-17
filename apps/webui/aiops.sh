@@ -1375,6 +1375,38 @@ spec:
 OTELEOF
 
     log_success "Observability stack installed"
+
+    # ─── Tetragon (eBPF Security & Telemetry) ───
+    print_header "Installing Tetragon (eBPF)"
+
+    helm repo add cilium https://helm.cilium.io 2>/dev/null || true
+
+    if helm upgrade --install tetragon cilium/tetragon \
+        --namespace kube-system \
+        --set tetragon.enableProcessCred=true \
+        --set tetragon.enableProcessNs=true \
+        --set serviceMonitor.enabled=false \
+        --wait --timeout 5m 2>/dev/null; then
+        kubectl rollout status -n kube-system ds/tetragon --timeout=120s 2>/dev/null || true
+        # Apply TracingPolicy for security observability
+        kubectl apply -f - <<'TPEOF' 2>/dev/null || true
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: aiops-security-monitor
+spec:
+  kprobes:
+    - call: "tcp_connect"
+      syscall: false
+      return: false
+      args:
+        - index: 0
+          type: "sock"
+TPEOF
+        log_success "Tetragon (eBPF) installed"
+    else
+        log_warn "Tetragon install failed (kernel may lack BTF/eBPF support) — continuing without eBPF"
+    fi
 }
 
 # =============================================================================
