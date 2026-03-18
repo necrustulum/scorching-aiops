@@ -98,7 +98,7 @@ export function PredictiveAlertMonitor() {
             <button
               onClick={async () => {
                 try {
-                  const res = await fetch('http://localhost:8000/api/predictive/auto-scale', {
+                  const res = await fetch('/api/predictive/auto-scale', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -159,7 +159,7 @@ export function PredictiveAlertMonitor() {
     lastFetchRef.current = now
 
     try {
-      const res = await fetch('http://localhost:8000/api/predictive/alerts', {
+      const res = await fetch('/api/predictive/alerts', {
         method: 'GET',
         cache: 'no-store',
       })

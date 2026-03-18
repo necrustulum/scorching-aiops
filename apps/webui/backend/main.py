@@ -3399,7 +3399,7 @@ class SettingsData(BaseModel):
     git_repo_url: str = ""
     git_branch: str = "main"
     ollama_base_url: str = "http://ollama.platform-ml.svc:11434/v1"
-    vllm_base_url: str = "http://localhost:8000"
+    vllm_base_url: str = "http://vllm.platform-ml.svc:8000"
     autonomous_enabled: bool = False
 
 @app.get("/api/settings")
@@ -3410,7 +3410,7 @@ async def get_settings():
         git_repo_url=os.getenv("GIT_REPO_URL", ""),
         git_branch=os.getenv("GIT_BRANCH", "main"),
         ollama_base_url=os.getenv("OLLAMA_OPENAI_BASE_URL", "http://ollama.platform-ml.svc:11434/v1"),
-        vllm_base_url=os.getenv("VLLM_BASE_URL", "http://localhost:8000"),
+        vllm_base_url=os.getenv("VLLM_BASE_URL", "http://vllm.platform-ml.svc:8000"),
         autonomous_enabled=os.getenv("AUTONOMOUS_ENABLED", "false").lower() == "true",
     )
 

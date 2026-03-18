@@ -144,7 +144,7 @@ export function GitOpsDiffViewer({
         return
       }
 
-      const res = await fetchWithRetry('http://localhost:8000/api/gitops/diff', {
+      const res = await fetchWithRetry('/api/gitops/diff', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -185,7 +185,7 @@ export function GitOpsDiffViewer({
     setCommitting(true)
 
     try {
-      const res = await fetchWithRetry('http://localhost:8000/api/gitops/commit', {
+      const res = await fetchWithRetry('/api/gitops/commit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

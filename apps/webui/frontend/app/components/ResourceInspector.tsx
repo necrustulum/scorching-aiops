@@ -49,7 +49,7 @@ export function ResourceInspector({ kind, namespace, name, onClose }: ResourceIn
     setLoading(true)
     try {
       const res = await fetch(
-        `http://localhost:8000/api/k8s/resources/${kind}/${namespace}/${name}`
+        `/api/k8s/resources/${kind}/${namespace}/${name}`
       )
 
       if (!res.ok) {
@@ -98,7 +98,7 @@ export function ResourceInspector({ kind, namespace, name, onClose }: ResourceIn
 
     setSaving(true)
     try {
-      const res = await fetch('http://localhost:8000/api/k8s/apply', {
+      const res = await fetch('/api/k8s/apply', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ yaml: editedYaml, namespace }),

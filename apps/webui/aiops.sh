@@ -874,10 +874,7 @@ spec:
   clusterResourceWhitelist: [{group: '*', kind: '*'}]
 EOF
     fi
-    if [[ -f "${project_root}/platform/bootstrap/applicationset.yaml" ]]; then
-        kubectl apply -f "${project_root}/platform/bootstrap/applicationset.yaml"
-        log_info "Applied ArgoCD ApplicationSet"
-    fi
+    # ApplicationSet deferred to after infrastructure install (avoids StatefulSet conflicts)
     log_success "Platform bootstrapped"
 }
 
@@ -999,6 +996,7 @@ install_clickhouse() {
     print_header "Installing ClickHouse 24.8"
 
     local ch_password="${CLICKHOUSE_PASSWORD:-clickhouse_password}"
+    local project_root="${SCRIPT_DIR}/../.."
 
     kubectl create secret generic clickhouse-auth \
         --namespace platform-clickhouse \
@@ -1006,7 +1004,17 @@ install_clickhouse() {
         --from-literal=password="${ch_password}" \
         --dry-run=client -o yaml | kubectl apply -f -
 
-    kubectl apply -n platform-clickhouse -f - <<'SQLEOF'
+    # Create init-sql ConfigMap from repo file (contains FULL schema with metrics table)
+    local init_sql="${project_root}/apps/webui/clickhouse-init/01-init.sql"
+    if [[ -f "$init_sql" ]]; then
+        kubectl create configmap clickhouse-init-sql \
+            --namespace platform-clickhouse \
+            --from-file=init.sql="$init_sql" \
+            --dry-run=client -o yaml | kubectl apply -f -
+        log_info "ClickHouse init SQL loaded from repo (01-init.sql)"
+    else
+        log_warn "01-init.sql not found, using inline minimal schema"
+        kubectl apply -n platform-clickhouse -f - <<'SQLEOF'
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -1015,7 +1023,6 @@ metadata:
 data:
   init.sql: |
     CREATE DATABASE IF NOT EXISTS otel;
-
     CREATE TABLE IF NOT EXISTS otel.incidents (
         incident_id String, timestamp DateTime64(3,'UTC'),
         severity Enum8('low'=1,'medium'=2,'high'=3,'critical'=4),
@@ -1028,15 +1035,17 @@ data:
         resolved_at Nullable(DateTime64(3,'UTC')),
         created_at DateTime64(3,'UTC') DEFAULT now64(3),
         updated_at DateTime64(3,'UTC') DEFAULT now64(3)
-    ) ENGINE=MergeTree() PARTITION BY toYYYYMM(timestamp)
-    ORDER BY (tenant_id, timestamp, severity) SETTINGS index_granularity=8192;
-
+    ) ENGINE=MergeTree() PARTITION BY toYYYYMM(timestamp) ORDER BY (tenant_id, timestamp, severity);
+    CREATE TABLE IF NOT EXISTS otel.metrics (
+        metric_name String, timestamp DateTime64(3,'UTC'), value Float64,
+        labels Map(String, String), resource_type String, resource_id String,
+        namespace String DEFAULT 'default', tenant_id String DEFAULT 'default'
+    ) ENGINE=MergeTree() PARTITION BY toYYYYMM(timestamp) ORDER BY (tenant_id, metric_name, timestamp);
     CREATE TABLE IF NOT EXISTS otel.agent_audit (
         incident_id String, timestamp DateTime64(3,'UTC'),
         step String, status String, details String DEFAULT '',
         tenant_id String DEFAULT 'default'
-    ) ENGINE=MergeTree() ORDER BY (tenant_id, timestamp) SETTINGS index_granularity=8192;
-
+    ) ENGINE=MergeTree() ORDER BY (tenant_id, timestamp);
     CREATE TABLE IF NOT EXISTS otel.evaluation_runs (
         scenarioid String, iteration UInt32,
         startedat DateTime64(3,'UTC'), detectedat Nullable(DateTime64(3,'UTC')),
@@ -1045,25 +1054,50 @@ data:
         incidentid String DEFAULT '', mttrminutes Nullable(Float64),
         detectiondelayseconds Nullable(Float64),
         created_at DateTime64(3,'UTC') DEFAULT now64(3)
-    ) ENGINE=MergeTree() ORDER BY (scenarioid, startedat) SETTINGS index_granularity=8192;
-
-
-
-
-    INSERT INTO otel.incidents (incident_id, timestamp, severity, status, type, description, affected_service, namespace, auto_resolved)
-    VALUES
-    ('inc-demo-001', now64(3) - INTERVAL 2 HOUR, 'high', 'resolved', 'OOMKilled', 'Pod OOMKilled in frontend namespace', 'webui-frontend', 'platform-webui', true),
-    ('inc-demo-002', now64(3) - INTERVAL 1 HOUR, 'medium', 'resolved', 'CrashLoopBackOff', 'llm-router crash loop detected', 'llm-router', 'platform-ml', true),
-    ('inc-demo-003', now64(3) - INTERVAL 30 MINUTE, 'low', 'investigating', 'HighLatency', 'API P99 latency > 2s', 'webui-backend', 'platform-webui', false);
-
-    INSERT INTO otel.agent_audit (incident_id, timestamp, step, status, details, tenant_id)
-    VALUES
-    ('inc-demo-001', now64(3) - INTERVAL 120 MINUTE, 'observe', 'completed', 'Detected OOMKilled in platform-webui', 'production'),
-    ('inc-demo-001', now64(3) - INTERVAL 110 MINUTE, 'analyze', 'completed', 'Root cause: memory limit too low (512Mi)', 'production'),
-    ('inc-demo-001', now64(3) - INTERVAL 100 MINUTE, 'plan', 'completed', 'Increase memory limit to 1Gi', 'production'),
-    ('inc-demo-001', now64(3) - INTERVAL 90 MINUTE, 'apply', 'completed', 'kubectl set resources deployment/webui-frontend --limits memory=1Gi', 'production'),
-    ('inc-demo-001', now64(3) - INTERVAL 80 MINUTE, 'verify', 'completed', 'Pod running stable for 10 minutes', 'production');
+    ) ENGINE=MergeTree() ORDER BY (scenarioid, startedat);
+    CREATE TABLE IF NOT EXISTS otel.audit_logs (
+        log_id String, timestamp DateTime64(3,'UTC'),
+        action Enum8('approve'=1,'reject'=2,'remediate'=3,'rollback'=4,'manual_intervention'=5),
+        incident_id String, agent_decision String, reasoning Text,
+        user_id Nullable(String),
+        outcome Enum8('success'=1,'failure'=2,'pending'=3),
+        tenant_id String DEFAULT 'default', metadata String DEFAULT '{}',
+        actor String DEFAULT 'system', target String DEFAULT '', status String DEFAULT 'completed', details String DEFAULT ''
+    ) ENGINE=MergeTree() ORDER BY (tenant_id, timestamp, action);
+    CREATE TABLE IF NOT EXISTS otel.alerts_history (
+        alert_id String, alert_name String, severity String,
+        timestamp DateTime64(3,'UTC') DEFAULT now64(3),
+        labels Map(String, String), namespace String DEFAULT 'default',
+        suppressed Bool DEFAULT false
+    ) ENGINE=MergeTree() PARTITION BY toYYYYMM(timestamp) ORDER BY (alert_name, timestamp)
+    TTL toDateTime(timestamp) + INTERVAL 30 DAY;
 SQLEOF
+    fi
+
+    # Allow passwordless access from pod network (services use clickhouse-driver without password)
+    kubectl apply -n platform-clickhouse -f - <<'USERSEOF'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: clickhouse-users-override
+  namespace: platform-clickhouse
+data:
+  zz-allow-pods.xml: |
+    <clickhouse>
+      <users>
+        <default>
+          <password></password>
+          <networks>
+            <ip>10.0.0.0/8</ip>
+            <ip>172.16.0.0/12</ip>
+            <ip>192.168.0.0/16</ip>
+            <ip>::/0</ip>
+            <ip>127.0.0.1</ip>
+          </networks>
+        </default>
+      </users>
+    </clickhouse>
+USERSEOF
 
     kubectl apply -f - <<EOF
 apiVersion: v1
@@ -1110,17 +1144,15 @@ spec:
             - {containerPort: 9000, name: native}
           env:
             - {name: CLICKHOUSE_DB, value: otel}
-            - name: CLICKHOUSE_USER
-              valueFrom:
-                secretKeyRef: {name: clickhouse-auth, key: username}
-            - name: CLICKHOUSE_PASSWORD
-              valueFrom:
-                secretKeyRef: {name: clickhouse-auth, key: password}
+            - {name: CLICKHOUSE_USER, value: default}
           volumeMounts:
             - {name: data, mountPath: /var/lib/clickhouse}
             - name: init-sql
               mountPath: /docker-entrypoint-initdb.d/init.sql
               subPath: init.sql
+            - name: users-override
+              mountPath: /etc/clickhouse-server/users.d/zz-allow-pods.xml
+              subPath: zz-allow-pods.xml
           readinessProbe:
             httpGet: {path: /ping, port: 8123}
             initialDelaySeconds: 20
@@ -1137,6 +1169,9 @@ spec:
         - name: init-sql
           configMap:
             name: clickhouse-init-sql
+        - name: users-override
+          configMap:
+            name: clickhouse-users-override
   volumeClaimTemplates:
     - metadata:
         name: data
@@ -1316,13 +1351,6 @@ spec:
   image: otel/opentelemetry-collector-contrib:0.147.0
   mode: deployment
   replicas: 1
-  # env injects CH password from Secret into collector env
-  env:
-    - name: CH_PASSWORD
-      valueFrom:
-        secretKeyRef:
-          name: clickhouse-auth
-          key: password
   config:
     receivers:
       otlp:
@@ -1346,7 +1374,7 @@ spec:
         endpoint: tcp://clickhouse.platform-clickhouse.svc:9000?dial_timeout=10s
         database: otel
         username: default
-        password: ${CH_PASSWORD}
+        password: ""
         # Standard OTel table names — exporter creates them automatically
         # Separate from application tables (incidents, agent_audit, evaluation_runs)
         logs_table_name: otel_logs
@@ -1378,9 +1406,7 @@ OTELEOF
 
     # ─── Tetragon (eBPF Security & Telemetry) ───
     print_header "Installing Tetragon (eBPF)"
-
     helm repo add cilium https://helm.cilium.io 2>/dev/null || true
-
     if helm upgrade --install tetragon cilium/tetragon \
         --namespace kube-system \
         --set tetragon.enableProcessCred=true \
@@ -1388,7 +1414,6 @@ OTELEOF
         --set serviceMonitor.enabled=false \
         --wait --timeout 5m 2>/dev/null; then
         kubectl rollout status -n kube-system ds/tetragon --timeout=120s 2>/dev/null || true
-        # Apply TracingPolicy for security observability
         kubectl apply -f - <<'TPEOF' 2>/dev/null || true
 apiVersion: cilium.io/v1alpha1
 kind: TracingPolicy
@@ -1405,7 +1430,7 @@ spec:
 TPEOF
         log_success "Tetragon (eBPF) installed"
     else
-        log_warn "Tetragon install failed (kernel may lack BTF/eBPF support) — continuing without eBPF"
+        log_warn "Tetragon install failed (kernel may lack BTF/eBPF) — continuing"
     fi
 }
 
@@ -1488,22 +1513,17 @@ spec:
               valueFrom:
                 secretKeyRef: {name: neo4j-auth, key: password, optional: true}
             - {name: CLICKHOUSE_URL, value: "http://clickhouse.platform-clickhouse.svc:8123"}
+            - {name: CLICKHOUSE_ADDR, value: "clickhouse.platform-clickhouse.svc:9000"}
             - {name: CLICKHOUSE_DB, value: otel}
+            - {name: CLICKHOUSE_DATABASE, value: otel}
             - {name: CLICKHOUSE_USER, value: default}
-            - name: CLICKHOUSE_PASSWORD
-              valueFrom:
-                secretKeyRef: {name: clickhouse-auth, key: password, optional: true}
+            - {name: CLICKHOUSE_PASSWORD, value: ""}
             - {name: LLM_PROVIDER, value: "ollama-openai"}
             - {name: OLLAMA_OPENAI_BASE_URL, value: "http://ollama.platform-ml.svc:11434/v1"}
             - {name: OLLAMA_MODEL_NAME, value: "qwen3.5:2b"}
+            - {name: LLM_MODEL_NAME, value: "qwen3.5:2b"}
             - {name: KAFKA_BOOTSTRAP, value: "kafka-kafka-bootstrap.kafka.svc:9092"}
             - {name: ENABLE_KAFKA, value: "true"}
-            - {name: CLICKHOUSE_ADDR, value: "clickhouse.platform-clickhouse.svc:9000"}
-            - {name: CLICKHOUSE_USER, value: default}
-            - name: CLICKHOUSE_PASSWORD
-              valueFrom:
-                secretKeyRef: {name: clickhouse-auth, key: password, optional: true}
-            - {name: CLICKHOUSE_DATABASE, value: otel}
           readinessProbe:
             httpGet: {path: /api/health, port: 8000}
             initialDelaySeconds: 15
@@ -1745,9 +1765,7 @@ spec:
             - {name: ENABLE_KAFKA, value: "true"}
             - {name: CLICKHOUSE_ADDR, value: "clickhouse.platform-clickhouse.svc:9000"}
             - {name: CLICKHOUSE_USER, value: default}
-            - name: CLICKHOUSE_PASSWORD
-              valueFrom:
-                secretKeyRef: {name: clickhouse-auth, key: password, optional: true}
+            - {name: CLICKHOUSE_PASSWORD, value: ""}
             - {name: CLICKHOUSE_DATABASE, value: otel}
           volumeMounts:
             - {name: playbooks, mountPath: /etc/aiops/playbooks, readOnly: true}
@@ -1802,13 +1820,12 @@ spec:
             - {name: LLM_PROVIDER, value: "ollama-openai"}
             - {name: OLLAMA_OPENAI_BASE_URL, value: "http://ollama.platform-ml.svc:11434/v1"}
             - {name: OLLAMA_MODEL_NAME, value: "qwen3.5:2b"}
+            - {name: LLM_MODEL_NAME, value: "qwen3.5:2b"}
             - {name: KAFKA_BOOTSTRAP, value: "kafka-kafka-bootstrap.kafka.svc:9092"}
             - {name: ENABLE_KAFKA, value: "true"}
             - {name: CLICKHOUSE_ADDR, value: "clickhouse.platform-clickhouse.svc:9000"}
             - {name: CLICKHOUSE_USER, value: default}
-            - name: CLICKHOUSE_PASSWORD
-              valueFrom:
-                secretKeyRef: {name: clickhouse-auth, key: password, optional: true}
+            - {name: CLICKHOUSE_PASSWORD, value: ""}
             - {name: CLICKHOUSE_DATABASE, value: otel}
             - {name: HEADLESS_ENABLED, value: "true"}
             - {name: HEADLESS_POLL_INTERVAL, value: "60"}
@@ -1856,14 +1873,9 @@ spec:
             - {containerPort: 8080, name: http}
           env:
             - {name: KAFKA_BOOTSTRAP, value: "kafka-kafka-bootstrap.kafka.svc:9092"}
-            - {name: ENABLE_KAFKA, value: "true"}
-            - {name: CLICKHOUSE_ADDR, value: "clickhouse.platform-clickhouse.svc:9000"}
-            - {name: CLICKHOUSE_USER, value: default}
-            - name: CLICKHOUSE_PASSWORD
-              valueFrom:
-                secretKeyRef: {name: clickhouse-auth, key: password, optional: true}
-            - {name: CLICKHOUSE_DATABASE, value: otel}
-            - {name: CLICKHOUSE_URL, value: "http://clickhouse.platform-clickhouse.svc:8123"}
+            - {name: CLICKHOUSE_HOST, value: "clickhouse.platform-clickhouse.svc.cluster.local"}
+            - {name: CLICKHOUSE_PORT, value: "9000"}
+            - {name: CLICKHOUSE_DB, value: "otel"}
           resources:
             requests: {cpu: 100m, memory: 128Mi}
             limits: {cpu: 250m, memory: 256Mi}
@@ -1890,9 +1902,11 @@ spec:
           image: ${registry}/model-maintenance-service:latest
           imagePullPolicy: IfNotPresent
           ports:
-            - {containerPort: 8080, name: http}
+            - {containerPort: 8081, name: http}
           env:
-            - {name: CLICKHOUSE_URL, value: "http://clickhouse.platform-clickhouse.svc:8123"}
+            - {name: CLICKHOUSE_HOST, value: "clickhouse.platform-clickhouse.svc.cluster.local"}
+            - {name: CLICKHOUSE_PORT, value: "9000"}
+            - {name: CLICKHOUSE_DB, value: "otel"}
             - {name: PROMETHEUS_URL, value: "http://prometheus-server.platform-observability.svc:80"}
           resources:
             requests: {cpu: 100m, memory: 128Mi}
@@ -1984,6 +1998,13 @@ cmd_init() {
     install_clickhouse
     install_neo4j
     install_observability
+
+    # Apply ArgoCD ApplicationSet AFTER infrastructure (prevents race with StatefulSets)
+    local project_root="${SCRIPT_DIR}/../.."
+    if [[ -f "${project_root}/platform/bootstrap/applicationset.yaml" ]]; then
+        kubectl apply -f "${project_root}/platform/bootstrap/applicationset.yaml"
+        log_info "Applied ArgoCD ApplicationSet (deferred)"
+    fi
 
     print_success
 }

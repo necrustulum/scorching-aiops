@@ -1,734 +1,556 @@
-'use client'
+"use client";
 
-import React, { useState, useRef, useEffect, useCallback } from 'react'
-import { toast, Toaster } from 'react-hot-toast'
-import Link from 'next/link'
+import React, { useState, useRef, useEffect, useCallback } from "react";
 
-// ============================================================
-// TYPES
-// ============================================================
+/* ═══════════════════════════════════════════════════════
+   Scorching AIOps — AI DevInfra Chat
+   Glassmorphism design inspired by iOS 26+
+   Features: chat history, thinking mode, stop generation
+   ═══════════════════════════════════════════════════════ */
 
-interface ChatMessage {
-  id: string
-  role: 'user' | 'assistant' | 'system'
-  content: string
-  timestamp: string
-  step?: 'observe' | 'analyze' | 'plan' | 'apply' | 'verify'
-  status?: 'running' | 'success' | 'error'
-  k8s_context?: Record<string, unknown>
+// ─── Types ───
+interface Message {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  thinking?: string;
+  model?: string;
+  timestamp: Date;
 }
 
-interface ClusterStatus {
-  total_pods: number
-  running_pods: number
-  error_pods: number
-  namespaces: string[]
+interface ChatSession {
+  id: string;
+  title: string;
+  messages: Message[];
+  createdAt: Date;
 }
 
-// ============================================================
-// CONSTANTS
-// ============================================================
+// ─── API ───
+const API_BASE = "";
+const fetchAPI = async (path: string, options?: RequestInit) => {
+  const res = await fetch(`${API_BASE}${path}`, options);
+  if (!res.ok) throw new Error(`API ${res.status}`);
+  return res.json();
+};
 
-const STEP_BADGES: Record<string, { emoji: string; color: string; label: string }> = {
-  observe: { emoji: '👁️', color: '#3b82f6', label: 'Observe' },
-  analyze: { emoji: '🔍', color: '#8b5cf6', label: 'Analyze' },
-  plan: { emoji: '📋', color: '#f59e0b', label: 'Plan' },
-  apply: { emoji: '⚙️', color: '#10b981', label: 'Apply' },
-  verify: { emoji: '✅', color: '#06b6d4', label: 'Verify' },
-}
+// ─── Glassmorphism Chat Page ───
+export default function AIChatPage() {
+  const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [activeSession, setActiveSession] = useState<string>("");
+  const [input, setInput] = useState("");
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [showThinking, setShowThinking] = useState<Record<string, boolean>>({});
+  const [thinkingEnabled, setThinkingEnabled] = useState(false);
+  const [selectedModel, setSelectedModel] = useState("qwen3.5:2b");
+  const [models, setModels] = useState<string[]>([]);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const abortRef = useRef<AbortController | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
-const QUICK_ACTIONS = [
-  { label: '📊 Cluster Status', prompt: 'Show me the current cluster status and health of all pods' },
-  { label: '🔍 Find Issues', prompt: 'Analyze the cluster for potential issues and anomalies' },
-  { label: '📋 Generate Plan', prompt: 'Create a remediation plan for any detected issues' },
-  { label: '🚀 Scale Services', prompt: 'How can I scale the ML services for better performance?' },
-  { label: '🔐 Security Audit', prompt: 'Run a security audit on the platform RBAC and network policies' },
-  { label: '📈 Performance', prompt: 'Analyze resource usage and suggest optimizations' },
-]
-
-const AVAILABLE_MODELS = [
-  { id: 'qwen3.5:2b', name: 'Qwen 3.5 2B', size: '2.7GB', desc: 'Fast, multimodal' },
-  { id: 'qwen3:4b', name: 'Qwen 3 4B', size: '2.6GB', desc: 'Balanced reasoning' },
-  { id: 'qwen3:8b', name: 'Qwen 3 8B', size: '4.9GB', desc: 'Strong reasoning' },
-  { id: 'qwen3.5:4b', name: 'Qwen 3.5 4B', size: '4.5GB', desc: 'Multimodal, powerful' },
-  { id: 'llama3.2:3b', name: 'Llama 3.2 3B', size: '2.0GB', desc: 'Meta, fast' },
-  { id: 'deepseek-r1:8b', name: 'DeepSeek R1 8B', size: '4.9GB', desc: 'Deep reasoning' },
-]
-
-// ============================================================
-// MAIN COMPONENT
-// ============================================================
-
-export default function DevInfraLivePage() {
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: 'welcome',
-      role: 'system',
-      content: '🤖 **AIOps DevInfra Agent** connected. I can observe, analyze, plan, and apply changes to your Kubernetes cluster. Ask me anything about your infrastructure.',
-      timestamp: new Date().toISOString(),
-    },
-  ])
-  const [input, setInput] = useState('')
-  const [isLoading, setIsLoading] = useState(false)
-  const [namespace, setNamespace] = useState('default')
-  const [selectedModel, setSelectedModel] = useState('qwen3.5:2b')
-  const [thinkingMode, setThinkingMode] = useState(false)
-  const [showModelPicker, setShowModelPicker] = useState(false)
-  const [pullingModel, setPullingModel] = useState<string | null>(null)
-  const [loadedModels, setLoadedModels] = useState<string[]>([])
-  const [clusterStatus, setClusterStatus] = useState<ClusterStatus | null>(null)
-  const [sseConnected, setSseConnected] = useState(false)
-  const messagesEndRef = useRef<HTMLDivElement>(null)
-  const inputRef = useRef<HTMLTextAreaElement>(null)
-  const eventSourceRef = useRef<EventSource | null>(null)
-
-  // Auto-scroll to bottom
+  // Load models
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages])
-
-  // Fetch loaded models from Ollama
-  useEffect(() => {
-    const fetchModels = async () => {
-      try {
-        const res = await fetch('/api/admin/ollama/status')
-        if (res.ok) {
-          const data = await res.json()
-          if (data.models && Array.isArray(data.models)) {
-            setLoadedModels(data.models.map((m: { name: string }) => m.name))
-          }
-        }
-      } catch { /* ignore */ }
-    }
-    fetchModels()
-    const interval = setInterval(fetchModels, 30000)
-    return () => clearInterval(interval)
-  }, [])
-
-  // Pull a model
-  const pullModel = async (modelId: string) => {
-    setPullingModel(modelId)
-    toast.loading(`Downloading ${modelId}...`, { id: 'pull' })
-    try {
-      const res = await fetch('/api/admin/ollama/install', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: modelId }),
+    fetchAPI("/api/devinfra/status")
+      .then((d) => {
+        const m = d?.models?.filter((m: any) => m.ready)?.map((m: any) => m.name) || [];
+        if (m.length) { setModels(m); setSelectedModel(m[0]); }
+        else setModels(["qwen3.5:2b"]);
       })
-      if (res.ok) {
-        toast.success(`${modelId} installed!`, { id: 'pull' })
-        setLoadedModels((prev) => [...prev, modelId])
-        setSelectedModel(modelId)
-      } else {
-        toast.error(`Failed to install ${modelId}`, { id: 'pull' })
+      .catch(() => setModels(["qwen3.5:2b"]));
+  }, []);
+
+  // Auto-scroll
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [sessions, activeSession]);
+
+  // New session
+  const createSession = useCallback(() => {
+    const id = `chat-${Date.now()}`;
+    const session: ChatSession = { id, title: "Новый чат", messages: [], createdAt: new Date() };
+    setSessions((prev) => [session, ...prev]);
+    setActiveSession(id);
+    return id;
+  }, []);
+
+  // Init
+  useEffect(() => {
+    if (!sessions.length) createSession();
+  }, [sessions.length, createSession]);
+
+  const currentSession = sessions.find((s) => s.id === activeSession);
+  const currentMessages = currentSession?.messages || [];
+
+  // Stop generation
+  const stopGeneration = () => {
+    abortRef.current?.abort();
+    setIsGenerating(false);
+  };
+
+  // Send message
+  const sendMessage = async () => {
+    if (!input.trim() || isGenerating) return;
+    let sid = activeSession;
+    if (!sid || !sessions.find((s) => s.id === sid)) sid = createSession();
+
+    const userMsg: Message = {
+      id: `msg-${Date.now()}`,
+      role: "user",
+      content: input.trim(),
+      timestamp: new Date(),
+    };
+
+    // Update session title from first message
+    setSessions((prev) =>
+      prev.map((s) =>
+        s.id === sid
+          ? {
+              ...s,
+              title: s.messages.length === 0 ? input.trim().slice(0, 40) + (input.length > 40 ? "…" : "") : s.title,
+              messages: [...s.messages, userMsg],
+            }
+          : s
+      )
+    );
+    setInput("");
+    setIsGenerating(true);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      const resp = await fetch(`${API_BASE}/api/devinfra/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          message: userMsg.content,
+          namespace: "all",
+          model: selectedModel,
+          thinking: thinkingEnabled,
+        }),
+      });
+      const data = await resp.json();
+
+      const assistantMsg: Message = {
+        id: `msg-${Date.now()}-ai`,
+        role: "assistant",
+        content: data.response || "Нет ответа",
+        thinking: data.thinking || undefined,
+        model: data.model || selectedModel,
+        timestamp: new Date(),
+      };
+
+      setSessions((prev) =>
+        prev.map((s) => (s.id === sid ? { ...s, messages: [...s.messages, assistantMsg] } : s))
+      );
+    } catch (e: any) {
+      if (e.name !== "AbortError") {
+        const errMsg: Message = {
+          id: `msg-${Date.now()}-err`,
+          role: "assistant",
+          content: `Ошибка: ${e.message}`,
+          timestamp: new Date(),
+        };
+        setSessions((prev) =>
+          prev.map((s) => (s.id === sid ? { ...s, messages: [...s.messages, errMsg] } : s))
+        );
       }
-    } catch (err) {
-      toast.error(`Pull error: ${err instanceof Error ? err.message : 'unknown'}`, { id: 'pull' })
     } finally {
-      setPullingModel(null)
+      setIsGenerating(false);
+      abortRef.current = null;
     }
-  }
-
-  // Fetch cluster status
-  useEffect(() => {
-    const fetchStatus = async () => {
-      try {
-        const res = await fetch('/api/devinfra/live-status')
-        if (res.ok) {
-          const data = await res.json()
-          setClusterStatus(data)
-        }
-      } catch {
-        // silently fail - status is optional
-      }
-    }
-    fetchStatus()
-    const interval = setInterval(fetchStatus, 30000)
-    return () => clearInterval(interval)
-  }, [])
-
-  // SSE connection for real-time events
-  useEffect(() => {
-    const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || ''
-    const url = `${backendUrl}/api/devinfra/stream?namespace=${namespace}`
-
-    try {
-      const es = new EventSource(url)
-      eventSourceRef.current = es
-
-      es.onopen = () => {
-        setSseConnected(true)
-      }
-
-      es.addEventListener('devinfra_update', (e: MessageEvent) => {
-        try {
-          const event = JSON.parse(e.data)
-          const step = STEP_BADGES[event.step]
-          setMessages((prev) => [
-            ...prev,
-            {
-              id: event.id || `sse-${Date.now()}`,
-              role: 'system',
-              content: `${step?.emoji || '•'} **${(event.step || 'event').toUpperCase()}** — ${event.details?.message || event.status || 'Update received'}`,
-              timestamp: event.timestamp || new Date().toISOString(),
-              step: event.step,
-              status: event.status,
-            },
-          ])
-        } catch {
-          // ignore parse errors
-        }
-      })
-
-      es.addEventListener('heartbeat', () => {
-        setSseConnected(true)
-      })
-
-      es.onerror = () => {
-        setSseConnected(false)
-      }
-
-      return () => {
-        es.close()
-        eventSourceRef.current = null
-      }
-    } catch {
-      setSseConnected(false)
-    }
-  }, [namespace])
-
-  // Send message to AI
-  const sendMessage = useCallback(
-    async (text?: string) => {
-      const messageText = text || input.trim()
-      if (!messageText || isLoading) return
-
-      const userMsg: ChatMessage = {
-        id: `user-${Date.now()}`,
-        role: 'user',
-        content: messageText,
-        timestamp: new Date().toISOString(),
-      }
-
-      setMessages((prev) => [...prev, userMsg])
-      setInput('')
-      setIsLoading(true)
-
-      // Add thinking indicator
-      const thinkingId = `thinking-${Date.now()}`
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: thinkingId,
-          role: 'assistant',
-          content: '',
-          timestamp: new Date().toISOString(),
-          status: 'running',
-        },
-      ])
-
-      try {
-        const res = await fetch('/api/devinfra/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            message: messageText,
-            namespace,
-            model: selectedModel,
-            thinking: thinkingMode,
-            history: messages.filter((m) => m.role !== 'system').slice(-10),
-          }),
-        })
-
-        const data = await res.json()
-
-        // Remove thinking indicator and add real response
-        setMessages((prev) => {
-          const filtered = prev.filter((m) => m.id !== thinkingId)
-          return [
-            ...filtered,
-            {
-              id: `ai-${Date.now()}`,
-              role: 'assistant',
-              content: data.response || data.detail || 'No response from AI agent.',
-              timestamp: new Date().toISOString(),
-              step: data.step,
-              status: data.status || 'success',
-              k8s_context: data.k8s_context,
-            },
-          ]
-        })
-      } catch (err) {
-        setMessages((prev) => {
-          const filtered = prev.filter((m) => m.id !== thinkingId)
-          return [
-            ...filtered,
-            {
-              id: `error-${Date.now()}`,
-              role: 'assistant',
-              content: `❌ Failed to reach AI agent: ${err instanceof Error ? err.message : 'Unknown error'}. The DevInfra chat endpoint may need to be configured.`,
-              timestamp: new Date().toISOString(),
-              status: 'error',
-            },
-          ]
-        })
-      } finally {
-        setIsLoading(false)
-        inputRef.current?.focus()
-      }
-    },
-    [input, isLoading, namespace, messages],
-  )
+  };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault()
-      sendMessage()
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      sendMessage();
     }
-  }
+  };
+
+  const toggleThinking = (msgId: string) => {
+    setShowThinking((prev) => ({ ...prev, [msgId]: !prev[msgId] }));
+  };
+
+  const deleteSession = (id: string) => {
+    setSessions((prev) => prev.filter((s) => s.id !== id));
+    if (activeSession === id) {
+      const remaining = sessions.filter((s) => s.id !== id);
+      setActiveSession(remaining[0]?.id || "");
+    }
+  };
 
   return (
-    <>
-      <Toaster position="top-right" />
+    <div style={styles.root}>
+      {/* Animated background */}
+      <div style={styles.bgOrb1} />
+      <div style={styles.bgOrb2} />
+      <div style={styles.bgOrb3} />
 
-      {/* Header */}
-      <section
-        style={{
-          background: 'linear-gradient(135deg, rgba(99,102,241,0.15) 0%, rgba(6,182,212,0.1) 100%)',
-          border: '1px solid rgba(255,255,255,0.08)',
-          borderRadius: '24px',
-          padding: '1.5rem 2rem',
-          marginBottom: '1.5rem',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-          <Link
-            href="/devinfra"
-            style={{
-              color: 'rgba(255,255,255,0.6)',
-              textDecoration: 'none',
-              fontSize: '14px',
-              padding: '6px 12px',
-              borderRadius: '10px',
-              border: '1px solid rgba(255,255,255,0.1)',
-              transition: 'all 200ms',
-            }}
-          >
-            ← Back
-          </Link>
-          <div>
-            <h1 style={{ fontSize: '1.5rem', fontWeight: 700, color: 'white', margin: 0 }}>
-              🤖 AIOps Agent
-            </h1>
-            <p style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)', margin: 0 }}>
-              AI-powered Kubernetes cluster management
-            </p>
-          </div>
+      {/* Sidebar */}
+      <aside style={{ ...styles.sidebar, ...(sidebarOpen ? {} : styles.sidebarClosed) }}>
+        <div style={styles.sidebarHeader}>
+          <span style={styles.logo}><img src="/favicon.svg" alt="" style={{width:20,height:20,marginRight:8,display:'inline-block',verticalAlign:'middle'}} />Scorching AI</span>
+          <button onClick={() => setSidebarOpen(false)} style={styles.iconBtn}>✕</button>
         </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-          {/* Model selector */}
-          <div style={{ position: 'relative' }}>
-            <button
-              onClick={() => setShowModelPicker(!showModelPicker)}
+        <button onClick={createSession} style={styles.newChatBtn}>
+          <span>＋</span> Новый чат
+        </button>
+        <div style={styles.chatList}>
+          {sessions.map((s) => (
+            <div
+              key={s.id}
+              onClick={() => setActiveSession(s.id)}
               style={{
-                background: 'rgba(255,255,255,0.06)',
-                border: '1px solid rgba(255,255,255,0.12)',
-                borderRadius: '10px',
-                padding: '8px 12px',
-                color: 'white',
-                fontSize: '12px',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
+                ...styles.chatItem,
+                ...(s.id === activeSession ? styles.chatItemActive : {}),
               }}
             >
-              🧠 {selectedModel}
-              <span style={{ fontSize: '10px', opacity: 0.5 }}>▼</span>
-            </button>
-
-            {showModelPicker && (
-              <div
-                style={{
-                  position: 'absolute',
-                  top: '100%',
-                  right: 0,
-                  marginTop: '8px',
-                  background: 'rgba(15,15,25,0.98)',
-                  border: '1px solid rgba(255,255,255,0.12)',
-                  borderRadius: '14px',
-                  padding: '12px',
-                  minWidth: '300px',
-                  zIndex: 50,
-                  boxShadow: '0 20px 60px rgba(0,0,0,0.6)',
-                }}
+              <span style={styles.chatItemTitle}>{s.title}</span>
+              <button
+                onClick={(e) => { e.stopPropagation(); deleteSession(s.id); }}
+                style={styles.deleteBtn}
               >
-                <div style={{ fontSize: '11px', color: 'rgba(255,255,255,0.4)', marginBottom: '8px', fontWeight: 600 }}>
-                  SELECT MODEL
-                </div>
-                {AVAILABLE_MODELS.map((m) => {
-                  const isLoaded = loadedModels.some((l) => l.startsWith(m.id.split(':')[0]))
-                  const isPulling = pullingModel === m.id
-                  return (
-                    <div
-                      key={m.id}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        padding: '8px 10px',
-                        borderRadius: '10px',
-                        marginBottom: '4px',
-                        background: selectedModel === m.id ? 'rgba(99,102,241,0.15)' : 'transparent',
-                        border: selectedModel === m.id ? '1px solid rgba(99,102,241,0.3)' : '1px solid transparent',
-                        cursor: isLoaded ? 'pointer' : 'default',
-                        transition: 'all 150ms',
-                      }}
-                      onClick={() => {
-                        if (isLoaded) {
-                          setSelectedModel(m.id)
-                          setShowModelPicker(false)
-                        }
-                      }}
-                    >
-                      <div>
-                        <div style={{ fontSize: '13px', color: 'white', fontWeight: 500 }}>{m.name}</div>
-                        <div style={{ fontSize: '10px', color: 'rgba(255,255,255,0.4)' }}>{m.size} · {m.desc}</div>
-                      </div>
-                      {isLoaded ? (
-                        <span style={{ fontSize: '10px', color: '#10b981', padding: '2px 8px', borderRadius: '6px', background: 'rgba(16,185,129,0.15)' }}>
-                          ✓ Ready
-                        </span>
-                      ) : (
-                        <button
-                          onClick={(e) => { e.stopPropagation(); pullModel(m.id) }}
-                          disabled={isPulling}
-                          style={{
-                            fontSize: '10px', color: '#6366f1', padding: '4px 10px', borderRadius: '6px',
-                            background: 'rgba(99,102,241,0.15)', border: '1px solid rgba(99,102,241,0.3)',
-                            cursor: isPulling ? 'wait' : 'pointer',
-                          }}
-                        >
-                          {isPulling ? '⏳' : '⬇ Pull'}
-                        </button>
-                      )}
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-          </div>
+                🗑
+              </button>
+            </div>
+          ))}
+        </div>
+      </aside>
 
-          {/* Namespace selector */}
-          <select
-            value={namespace}
-            onChange={(e) => setNamespace(e.target.value)}
-            style={{
-              background: 'rgba(255,255,255,0.06)',
-              border: '1px solid rgba(255,255,255,0.12)',
-              borderRadius: '10px',
-              padding: '8px 12px',
-              color: 'white',
-              fontSize: '13px',
-              outline: 'none',
-            }}
-          >
-            <option value="default">default</option>
-            <option value="platform-webui">platform-webui</option>
-            <option value="platform-ml">platform-ml</option>
-            <option value="platform-neo4j">platform-neo4j</option>
-            <option value="kafka">kafka</option>
-            <option value="all">All namespaces</option>
-          </select>
-
-          {/* Thinking toggle */}
-          <button
-            onClick={() => setThinkingMode(!thinkingMode)}
-            style={{
-              background: thinkingMode ? 'rgba(245,158,11,0.2)' : 'rgba(255,255,255,0.06)',
-              border: `1px solid ${thinkingMode ? 'rgba(245,158,11,0.4)' : 'rgba(255,255,255,0.12)'}`,
-              borderRadius: '10px',
-              padding: '8px 12px',
-              color: thinkingMode ? '#f59e0b' : 'rgba(255,255,255,0.6)',
-              fontSize: '12px',
-              cursor: 'pointer',
-              transition: 'all 150ms',
-            }}
-            title={thinkingMode ? 'Chain-of-thought enabled (slower, deeper analysis)' : 'Fast mode (no chain-of-thought)'}
-          >
-            {thinkingMode ? '🧠 Think' : '💬 Fast'}
-          </button>
-
-          {/* Connection status */}
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '6px 12px',
-              borderRadius: '20px',
-              background: sseConnected ? 'rgba(16,185,129,0.15)' : 'rgba(239,68,68,0.15)',
-              border: `1px solid ${sseConnected ? 'rgba(16,185,129,0.3)' : 'rgba(239,68,68,0.3)'}`,
-            }}
-          >
-            <div
-              style={{
-                width: '8px',
-                height: '8px',
-                borderRadius: '50%',
-                background: sseConnected ? '#10b981' : '#ef4444',
-                boxShadow: sseConnected ? '0 0 8px rgba(16,185,129,0.6)' : 'none',
-              }}
-            />
-            <span style={{ fontSize: '11px', color: sseConnected ? '#10b981' : '#ef4444' }}>
-              {sseConnected ? 'Live' : 'Offline'}
-            </span>
-          </div>
-
-          {/* Cluster status */}
-          {clusterStatus && (
-            <div
-              style={{
-                fontSize: '11px',
-                color: 'rgba(255,255,255,0.5)',
-                display: 'flex',
-                gap: '8px',
-              }}
+      {/* Main chat area */}
+      <main style={styles.main}>
+        {/* Top bar */}
+        <header style={styles.topBar}>
+          {!sidebarOpen && (
+            <button onClick={() => setSidebarOpen(true)} style={styles.iconBtn}>☰</button>
+          )}
+          <div style={styles.topBarCenter}>
+            <select
+              value={selectedModel}
+              onChange={(e) => setSelectedModel(e.target.value)}
+              style={styles.modelSelect}
             >
-              <span>🟢 {clusterStatus.running_pods} pods</span>
-              {clusterStatus.error_pods > 0 && (
-                <span style={{ color: '#ef4444' }}>🔴 {clusterStatus.error_pods} err</span>
-              )}
+              {models.map((m) => (
+                <option key={m} value={m}>{m}</option>
+              ))}
+            </select>
+            <label style={styles.thinkingToggle}>
+              <input
+                type="checkbox"
+                checked={thinkingEnabled}
+                onChange={(e) => setThinkingEnabled(e.target.checked)}
+                style={styles.checkbox}
+              />
+              <span style={styles.thinkingLabel}>💭 Размышления</span>
+            </label>
+          </div>
+          <div style={styles.topBarRight}>
+            <span style={styles.statusDot} />
+            <span style={styles.statusText}>Online</span>
+          </div>
+        </header>
+
+        {/* Messages */}
+        <div style={styles.messagesArea}>
+          {currentMessages.length === 0 && (
+            <div style={styles.emptyState}>
+              <div style={styles.emptyIcon}><img src="/favicon.svg" alt="Scorching" style={{width:64,height:64}} /></div>
+              <h2 style={styles.emptyTitle}>Scorching AIOps Agent</h2>
+              <p style={styles.emptySubtitle}>
+                Спросите о состоянии кластера, инцидентах, или попросите выполнить действие
+              </p>
+              <div style={styles.suggestions}>
+                {[
+                  "Покажи статус кластера",
+                  "Какие поды запущены?",
+                  "Масштабируй webui-frontend до 3 реплик",
+                  "Проанализируй инцидент inc-demo-001",
+                ].map((s) => (
+                  <button key={s} onClick={() => { setInput(s); }} style={styles.suggestionBtn}>
+                    {s}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
-        </div>
-      </section>
 
-      {/* Quick Actions */}
-      <div
-        style={{
-          display: 'flex',
-          gap: '8px',
-          marginBottom: '1rem',
-          flexWrap: 'wrap',
-        }}
-      >
-        {QUICK_ACTIONS.map((action) => (
-          <button
-            key={action.label}
-            onClick={() => sendMessage(action.prompt)}
-            disabled={isLoading}
-            style={{
-              background: 'rgba(255,255,255,0.04)',
-              border: '1px solid rgba(255,255,255,0.08)',
-              borderRadius: '12px',
-              padding: '8px 14px',
-              color: 'rgba(255,255,255,0.7)',
-              fontSize: '12px',
-              cursor: isLoading ? 'not-allowed' : 'pointer',
-              transition: 'all 150ms',
-              opacity: isLoading ? 0.5 : 1,
-            }}
-            onMouseEnter={(e) => {
-              if (!isLoading) {
-                e.currentTarget.style.background = 'rgba(99,102,241,0.15)'
-                e.currentTarget.style.borderColor = 'rgba(99,102,241,0.3)'
-              }
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.background = 'rgba(255,255,255,0.04)'
-              e.currentTarget.style.borderColor = 'rgba(255,255,255,0.08)'
-            }}
-          >
-            {action.label}
-          </button>
-        ))}
-      </div>
-
-      {/* Chat Messages */}
-      <div
-        style={{
-          flex: 1,
-          background: 'rgba(255,255,255,0.02)',
-          border: '1px solid rgba(255,255,255,0.06)',
-          borderRadius: '20px',
-          padding: '1.5rem',
-          minHeight: '400px',
-          maxHeight: '55vh',
-          overflowY: 'auto',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '1rem',
-        }}
-      >
-        {messages.map((msg) => (
-          <div
-            key={msg.id}
-            style={{
-              display: 'flex',
-              justifyContent: msg.role === 'user' ? 'flex-end' : 'flex-start',
-              gap: '10px',
-            }}
-          >
-            {msg.role !== 'user' && (
-              <div
-                style={{
-                  width: '32px',
-                  height: '32px',
-                  borderRadius: '10px',
-                  background:
-                    msg.role === 'system'
-                      ? 'linear-gradient(135deg, #6366f1, #06b6d4)'
-                      : msg.status === 'error'
-                        ? 'linear-gradient(135deg, #ef4444, #dc2626)'
-                        : 'linear-gradient(135deg, #10b981, #06b6d4)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  fontSize: '14px',
-                  flexShrink: 0,
-                }}
-              >
-                {msg.status === 'running' ? '⏳' : msg.role === 'system' ? '🤖' : '✨'}
-              </div>
-            )}
-
-            <div
-              style={{
-                maxWidth: '75%',
-                padding: '12px 16px',
-                borderRadius: msg.role === 'user' ? '16px 16px 4px 16px' : '16px 16px 16px 4px',
-                background:
-                  msg.role === 'user'
-                    ? 'linear-gradient(135deg, rgba(99,102,241,0.3), rgba(99,102,241,0.15))'
-                    : 'rgba(255,255,255,0.04)',
-                border: `1px solid ${
-                  msg.role === 'user' ? 'rgba(99,102,241,0.3)' : 'rgba(255,255,255,0.06)'
-                }`,
-              }}
-            >
-              {/* Step badge */}
-              {msg.step && STEP_BADGES[msg.step] && (
-                <div
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '4px',
-                    padding: '2px 8px',
-                    borderRadius: '6px',
-                    background: `${STEP_BADGES[msg.step].color}22`,
-                    border: `1px solid ${STEP_BADGES[msg.step].color}44`,
-                    fontSize: '10px',
-                    color: STEP_BADGES[msg.step].color,
-                    marginBottom: '6px',
-                  }}
-                >
-                  {STEP_BADGES[msg.step].emoji} {STEP_BADGES[msg.step].label}
+          {currentMessages.map((msg) => (
+            <div key={msg.id} style={msg.role === "user" ? styles.userRow : styles.assistantRow}>
+              <div style={msg.role === "user" ? styles.userBubble : styles.assistantBubble}>
+                {/* Thinking section */}
+                {msg.thinking && (
+                  <div style={styles.thinkingSection}>
+                    <button onClick={() => toggleThinking(msg.id)} style={styles.thinkingBtn}>
+                      <span style={styles.thinkingIcon}>💭</span>
+                      <span>Мои размышления</span>
+                      <span style={{ transform: showThinking[msg.id] ? "rotate(180deg)" : "rotate(0)", transition: "0.2s" }}>▼</span>
+                    </button>
+                    {showThinking[msg.id] && (
+                      <div style={styles.thinkingContent}>
+                        <pre style={styles.thinkingPre}>{msg.thinking}</pre>
+                      </div>
+                    )}
+                  </div>
+                )}
+                {/* Content */}
+                <div style={styles.msgContent}>
+                  {msg.content.split("\n").map((line, i) => {
+                    if (line.startsWith("### ")) return <h3 key={i} style={styles.mdH3}>{line.slice(4)}</h3>;
+                    if (line.startsWith("**") && line.endsWith("**")) return <strong key={i} style={styles.mdBold}>{line.slice(2, -2)}</strong>;
+                    if (line.startsWith("```")) return <code key={i} style={styles.mdCode}>{line.slice(3)}</code>;
+                    if (line.startsWith("- ")) return <div key={i} style={styles.mdLi}>• {line.slice(2)}</div>;
+                    return <p key={i} style={styles.mdP}>{line}</p>;
+                  })}
                 </div>
-              )}
-
-              {/* Loading animation */}
-              {msg.status === 'running' && !msg.content ? (
-                <div style={{ display: 'flex', gap: '4px', padding: '4px 0' }}>
-                  {[0, 1, 2].map((i) => (
-                    <div
-                      key={i}
-                      style={{
-                        width: '8px',
-                        height: '8px',
-                        borderRadius: '50%',
-                        background: '#6366f1',
-                        animation: `pulse 1.4s ${i * 0.2}s infinite ease-in-out`,
-                      }}
-                    />
-                  ))}
-                </div>
-              ) : (
-                <div
-                  style={{
-                    fontSize: '13px',
-                    lineHeight: 1.6,
-                    color: 'rgba(255,255,255,0.85)',
-                    whiteSpace: 'pre-wrap',
-                    wordBreak: 'break-word',
-                  }}
-                >
-                  {msg.content}
-                </div>
-              )}
-
-              <div style={{ fontSize: '10px', color: 'rgba(255,255,255,0.25)', marginTop: '6px' }}>
-                {new Date(msg.timestamp).toLocaleTimeString()}
+                {msg.model && msg.role === "assistant" && (
+                  <div style={styles.msgMeta}>{msg.model} · {msg.timestamp.toLocaleTimeString()}</div>
+                )}
               </div>
             </div>
+          ))}
+
+          {isGenerating && (
+            <div style={styles.assistantRow}>
+              <div style={styles.assistantBubble}>
+                <div style={styles.loadingDots}>
+                  <span style={{ ...styles.dot, animationDelay: "0s" }}>●</span>
+                  <span style={{ ...styles.dot, animationDelay: "0.2s" }}>●</span>
+                  <span style={{ ...styles.dot, animationDelay: "0.4s" }}>●</span>
+                </div>
+              </div>
+            </div>
+          )}
+          <div ref={messagesEndRef} />
+        </div>
+
+        {/* Input area */}
+        <div style={styles.inputArea}>
+          <div style={styles.inputGlass}>
+            <textarea
+              ref={inputRef}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={handleKeyDown}
+              placeholder="Спросите Scorching AI..."
+              rows={1}
+              style={styles.textarea}
+            />
+            {isGenerating ? (
+              <button onClick={stopGeneration} style={styles.stopBtn} title="Остановить">
+                ■
+              </button>
+            ) : (
+              <button
+                onClick={sendMessage}
+                disabled={!input.trim()}
+                style={{ ...styles.sendBtn, opacity: input.trim() ? 1 : 0.3 }}
+                title="Отправить"
+              >
+                ▶
+              </button>
+            )}
           </div>
-        ))}
-        <div ref={messagesEndRef} />
-      </div>
+          <p style={styles.disclaimer}>
+            Scorching AI может ошибаться — проверяйте ответы
+          </p>
+        </div>
+      </main>
 
-      {/* Input */}
-      <div
-        style={{
-          marginTop: '1rem',
-          display: 'flex',
-          gap: '10px',
-          alignItems: 'flex-end',
-        }}
-      >
-        <textarea
-          ref={inputRef}
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={handleKeyDown}
-          placeholder="Ask about your cluster... (e.g. 'What pods are failing?' or 'Scale webui to 3 replicas')"
-          rows={1}
-          style={{
-            flex: 1,
-            background: 'rgba(255,255,255,0.04)',
-            border: '1px solid rgba(255,255,255,0.1)',
-            borderRadius: '14px',
-            padding: '14px 18px',
-            color: 'white',
-            fontSize: '14px',
-            outline: 'none',
-            resize: 'none',
-            fontFamily: 'inherit',
-            transition: 'border-color 200ms',
-          }}
-          onFocus={(e) => (e.target.style.borderColor = 'rgba(99,102,241,0.5)')}
-          onBlur={(e) => (e.target.style.borderColor = 'rgba(255,255,255,0.1)')}
-        />
-        <button
-          onClick={() => sendMessage()}
-          disabled={isLoading || !input.trim()}
-          style={{
-            background: isLoading ? 'rgba(99,102,241,0.3)' : 'linear-gradient(135deg, #6366f1, #4f46e5)',
-            border: 'none',
-            borderRadius: '14px',
-            padding: '14px 24px',
-            color: 'white',
-            fontSize: '14px',
-            fontWeight: 600,
-            cursor: isLoading || !input.trim() ? 'not-allowed' : 'pointer',
-            opacity: isLoading || !input.trim() ? 0.5 : 1,
-            transition: 'all 200ms',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          {isLoading ? '⏳' : '▶ Send'}
-        </button>
-      </div>
-
-      <style jsx>{`
-        @keyframes pulse {
-          0%, 80%, 100% { transform: scale(0.6); opacity: 0.4; }
-          40% { transform: scale(1); opacity: 1; }
-        }
+      <style>{`
+        @keyframes pulse { 0%,100%{opacity:0.3} 50%{opacity:1} }
+        @keyframes float1 { 0%,100%{transform:translate(0,0) scale(1)} 50%{transform:translate(30px,-20px) scale(1.05)} }
+        @keyframes float2 { 0%,100%{transform:translate(0,0) scale(1)} 50%{transform:translate(-20px,30px) scale(0.95)} }
+        @keyframes float3 { 0%,100%{transform:translate(0,0)} 50%{transform:translate(15px,15px)} }
+        textarea { font-family: inherit; resize: none; }
+        textarea::placeholder { color: rgba(255,255,255,0.35); }
+        select option { background: #1a1a2e; color: #fff; }
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.15); border-radius: 3px; }
       `}</style>
-    </>
-  )
+    </div>
+  );
 }
+
+// ─── Styles ───
+const glass = {
+  background: "rgba(255,255,255,0.06)",
+  backdropFilter: "blur(20px)",
+  WebkitBackdropFilter: "blur(20px)",
+  border: "1px solid rgba(255,255,255,0.1)",
+} as const;
+
+const styles: Record<string, React.CSSProperties> = {
+  root: {
+    display: "flex", height: "100vh", width: "100%",
+    background: "linear-gradient(135deg, #0a0a1a 0%, #0d1117 40%, #0a0f1a 100%)",
+    color: "#e8eaed", fontFamily: "'SF Pro Display', -apple-system, system-ui, sans-serif",
+    position: "relative", overflow: "hidden",
+  },
+  bgOrb1: {
+    position: "absolute", width: 400, height: 400, borderRadius: "50%",
+    background: "radial-gradient(circle, rgba(56,189,248,0.12) 0%, transparent 70%)",
+    top: -100, right: -100, animation: "float1 12s ease-in-out infinite", pointerEvents: "none",
+  },
+  bgOrb2: {
+    position: "absolute", width: 350, height: 350, borderRadius: "50%",
+    background: "radial-gradient(circle, rgba(168,85,247,0.1) 0%, transparent 70%)",
+    bottom: -80, left: -80, animation: "float2 15s ease-in-out infinite", pointerEvents: "none",
+  },
+  bgOrb3: {
+    position: "absolute", width: 250, height: 250, borderRadius: "50%",
+    background: "radial-gradient(circle, rgba(249,115,22,0.08) 0%, transparent 70%)",
+    top: "40%", left: "50%", animation: "float3 10s ease-in-out infinite", pointerEvents: "none",
+  },
+
+  // Sidebar
+  sidebar: {
+    width: 280, ...glass, borderRight: "1px solid rgba(255,255,255,0.08)",
+    display: "flex", flexDirection: "column", zIndex: 10, transition: "0.3s",
+    flexShrink: 0,
+  },
+  sidebarClosed: { width: 0, overflow: "hidden", border: "none", padding: 0 },
+  sidebarHeader: {
+    display: "flex", justifyContent: "space-between", alignItems: "center",
+    padding: "16px 16px 8px",
+  },
+  logo: { fontSize: 16, fontWeight: 700, letterSpacing: "-0.02em" },
+  newChatBtn: {
+    margin: "8px 12px", padding: "10px 16px", borderRadius: 12,
+    background: "rgba(56,189,248,0.15)", border: "1px solid rgba(56,189,248,0.25)",
+    color: "#7dd3fc", cursor: "pointer", fontSize: 14, fontWeight: 500,
+    display: "flex", alignItems: "center", gap: 8, transition: "0.2s",
+  },
+  chatList: { flex: 1, overflowY: "auto", padding: "4px 8px" },
+  chatItem: {
+    padding: "10px 12px", borderRadius: 10, cursor: "pointer", marginBottom: 2,
+    display: "flex", justifyContent: "space-between", alignItems: "center",
+    transition: "0.15s", fontSize: 13,
+  },
+  chatItemActive: { background: "rgba(255,255,255,0.08)" },
+  chatItemTitle: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 },
+  deleteBtn: {
+    background: "none", border: "none", color: "rgba(255,255,255,0.3)",
+    cursor: "pointer", fontSize: 12, padding: "2px 4px", opacity: 0.5, transition: "0.2s",
+  },
+
+  // Main
+  main: { flex: 1, display: "flex", flexDirection: "column", minWidth: 0, zIndex: 5 },
+
+  // Top bar
+  topBar: {
+    display: "flex", alignItems: "center", padding: "12px 20px",
+    borderBottom: "1px solid rgba(255,255,255,0.06)", gap: 12,
+  },
+  iconBtn: {
+    background: "none", border: "none", color: "#e8eaed", cursor: "pointer",
+    fontSize: 18, padding: "4px 8px", borderRadius: 6, transition: "0.2s",
+  },
+  topBarCenter: { flex: 1, display: "flex", alignItems: "center", gap: 16 },
+  modelSelect: {
+    ...glass, borderRadius: 8, padding: "6px 12px", color: "#e8eaed",
+    fontSize: 13, cursor: "pointer", outline: "none",
+  },
+  thinkingToggle: { display: "flex", alignItems: "center", gap: 6, cursor: "pointer", fontSize: 13 },
+  checkbox: { accentColor: "#f97316" },
+  thinkingLabel: { color: "rgba(255,255,255,0.6)" },
+  topBarRight: { display: "flex", alignItems: "center", gap: 6 },
+  statusDot: {
+    width: 8, height: 8, borderRadius: "50%", background: "#22c55e",
+    boxShadow: "0 0 8px rgba(34,197,94,0.5)",
+  },
+  statusText: { fontSize: 12, color: "rgba(255,255,255,0.4)" },
+
+  // Messages
+  messagesArea: { flex: 1, overflowY: "auto", padding: "20px 24px" },
+  emptyState: {
+    display: "flex", flexDirection: "column", alignItems: "center",
+    justifyContent: "center", height: "100%", gap: 12, textAlign: "center",
+  },
+  emptyIcon: { fontSize: 48, marginBottom: 8 },
+  emptyTitle: { fontSize: 24, fontWeight: 700, letterSpacing: "-0.03em", margin: 0 },
+  emptySubtitle: { color: "rgba(255,255,255,0.4)", maxWidth: 400, fontSize: 14, margin: 0 },
+  suggestions: { display: "flex", flexWrap: "wrap", gap: 8, marginTop: 16, justifyContent: "center", maxWidth: 500 },
+  suggestionBtn: {
+    ...glass, borderRadius: 20, padding: "8px 16px", color: "rgba(255,255,255,0.7)",
+    cursor: "pointer", fontSize: 13, transition: "0.2s",
+  },
+
+  // Bubbles
+  userRow: { display: "flex", justifyContent: "flex-end", marginBottom: 16 },
+  assistantRow: { display: "flex", justifyContent: "flex-start", marginBottom: 16 },
+  userBubble: {
+    maxWidth: "70%", padding: "12px 16px", borderRadius: "18px 18px 4px 18px",
+    background: "linear-gradient(135deg, rgba(56,189,248,0.2), rgba(59,130,246,0.15))",
+    border: "1px solid rgba(56,189,248,0.2)",
+  },
+  assistantBubble: {
+    maxWidth: "80%", padding: "14px 18px", borderRadius: "18px 18px 18px 4px",
+    ...glass,
+  },
+
+  // Thinking
+  thinkingSection: { marginBottom: 10 },
+  thinkingBtn: {
+    background: "rgba(249,115,22,0.1)", border: "1px solid rgba(249,115,22,0.2)",
+    color: "#fb923c", borderRadius: 10, padding: "6px 12px", cursor: "pointer",
+    fontSize: 12, display: "flex", alignItems: "center", gap: 6, width: "100%",
+  },
+  thinkingIcon: { fontSize: 14 },
+  thinkingContent: {
+    marginTop: 8, padding: 12, borderRadius: 8,
+    background: "rgba(249,115,22,0.05)", border: "1px solid rgba(249,115,22,0.1)",
+    maxHeight: 200, overflowY: "auto",
+  },
+  thinkingPre: {
+    margin: 0, fontSize: 12, color: "rgba(255,255,255,0.5)",
+    whiteSpace: "pre-wrap", fontFamily: "monospace",
+  },
+
+  // Message content
+  msgContent: { fontSize: 14, lineHeight: 1.6 },
+  mdH3: { fontSize: 15, fontWeight: 600, margin: "8px 0 4px", color: "#7dd3fc" },
+  mdBold: { fontWeight: 600, color: "#e8eaed" },
+  mdCode: {
+    display: "block", background: "rgba(0,0,0,0.3)", padding: "8px 12px",
+    borderRadius: 8, fontSize: 12, fontFamily: "'JetBrains Mono', monospace",
+    color: "#a5f3fc", margin: "4px 0", overflowX: "auto",
+  },
+  mdLi: { paddingLeft: 8, margin: "2px 0" },
+  mdP: { margin: "4px 0" },
+  msgMeta: { fontSize: 11, color: "rgba(255,255,255,0.25)", marginTop: 8, textAlign: "right" as const },
+
+  // Loading
+  loadingDots: { display: "flex", gap: 4, padding: "4px 0" },
+  dot: { animation: "pulse 1.2s infinite", color: "rgba(255,255,255,0.4)", fontSize: 12 },
+
+  // Input
+  inputArea: { padding: "12px 24px 16px" },
+  inputGlass: {
+    ...glass, borderRadius: 16, display: "flex", alignItems: "flex-end",
+    padding: "10px 12px", gap: 8,
+  },
+  textarea: {
+    flex: 1, background: "none", border: "none", color: "#e8eaed", outline: "none",
+    fontSize: 14, lineHeight: 1.5, maxHeight: 120, overflowY: "auto",
+    padding: "4px 0",
+  },
+  sendBtn: {
+    width: 36, height: 36, borderRadius: "50%",
+    background: "linear-gradient(135deg, #3b82f6, #2563eb)", border: "none",
+    color: "#fff", cursor: "pointer", fontSize: 14, flexShrink: 0,
+    display: "flex", alignItems: "center", justifyContent: "center", transition: "0.2s",
+  },
+  stopBtn: {
+    width: 36, height: 36, borderRadius: "50%",
+    background: "rgba(239,68,68,0.2)", border: "1px solid rgba(239,68,68,0.4)",
+    color: "#ef4444", cursor: "pointer", fontSize: 14, flexShrink: 0,
+    display: "flex", alignItems: "center", justifyContent: "center",
+  },
+  disclaimer: {
+    textAlign: "center" as const, fontSize: 11, color: "rgba(255,255,255,0.2)",
+    marginTop: 8,
+  },
+};
