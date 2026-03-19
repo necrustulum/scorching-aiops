@@ -393,9 +393,9 @@ setup_nvidia_gpu() {
         return 0
     fi
 
-    # WSL2: GPU works via /dev/dxg — no nvidia runtime needed
+    # WSL2: GPU passthrough works via /dev/dxg, no nvidia runtime config needed
     if is_wsl; then
-        log_success "WSL2 + GPU: ${gpu_name} — GPU passthrough works via /dev/dxg (no nvidia runtime needed)"
+        log_success "WSL2 + GPU: ${gpu_name} (${gpu_mem}) — passthrough via /dev/dxg"
         GPU_AVAILABLE=true
         return 0
     fi
@@ -418,7 +418,7 @@ setup_nvidia_gpu() {
         log_success "NVIDIA GPU enabled — Ollama will use ${gpu_mem} VRAM"
         GPU_AVAILABLE=true
     else
-        log_warn "Docker runtime: '${current_runtime}' (expected nvidia) — GPU may not work in Kind"
+        log_warn "Docker runtime: '${current_runtime}' (expected nvidia) — GPU may not work"
     fi
 }
 
@@ -474,39 +474,92 @@ run_step() {
     mark_substep_done "$name"
 }
 
+# =============================================================================
+# HELM REPOSITORIES — idempotent, with curl fallback for WSL2
+# =============================================================================
+HELM_REPOS=(
+    "open-telemetry|https://open-telemetry.github.io/opentelemetry-helm-charts"
+    "prometheus-community|https://prometheus-community.github.io/helm-charts"
+    "grafana|https://grafana.github.io/helm-charts"
+    "grafana-community|https://grafana-community.github.io/helm-charts"
+    "cilium|https://helm.cilium.io"
+    "nvdp|https://nvidia.github.io/k8s-device-plugin"
+)
 
-# =============================================================================
-# HELM REPOSITORIES (idempotent — adds all repos needed by the platform)
-# =============================================================================
 ensure_helm_repos() {
-    local repos=(
-        "open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts"
-        "prometheus-community https://prometheus-community.github.io/helm-charts"
-        "grafana https://grafana.github.io/helm-charts"
-        "grafana-community https://grafana-community.github.io/helm-charts"
-        "cilium https://helm.cilium.io"
-        "nvdp https://nvidia.github.io/k8s-device-plugin"
-    )
-    local added=0
-    for entry in "${repos[@]}"; do
-        local name="${entry%% *}"
-        local url="${entry#* }"
-        if ! helm repo list 2>/dev/null | grep -q "^${name}\s"; then
-            local attempt
-            for attempt in 1 2 3; do
-                if helm repo add "$name" "$url" 2>/dev/null; then
-                    added=$((added + 1))
-                    break
-                fi
-                log_warn "Helm repo add ${name} failed (attempt ${attempt}/3), retrying in 5s..."
-                sleep 5
-            done
+    local helm_cfg="${HOME}/.config/helm/repositories.yaml"
+    local helm_cache="${HOME}/.cache/helm/repository"
+    mkdir -p "$(dirname "$helm_cfg")" "$helm_cache" 2>/dev/null || true
+
+    # Count missing repos
+    local missing=0
+    for entry in "${HELM_REPOS[@]}"; do
+        local name="${entry%%|*}"
+        helm repo list 2>/dev/null | grep -q "^${name}" || missing=$((missing + 1))
+    done
+
+    [[ $missing -eq 0 ]] && { log_success "Helm repos ready ($(helm repo list 2>/dev/null | tail -n+2 | wc -l))"; return 0; }
+
+    # Try native helm repo add first (works on normal networks)
+    local test_entry="${HELM_REPOS[0]}"
+    local test_name="${test_entry%%|*}"
+    local test_url="${test_entry##*|}"
+    if helm repo add "$test_name" "$test_url" 2>/dev/null; then
+        log_info "helm repo add works — adding remaining repos..."
+        for entry in "${HELM_REPOS[@]:1}"; do
+            local name="${entry%%|*}"
+            local url="${entry##*|}"
+            helm repo add "$name" "$url" 2>/dev/null || true
+        done
+        helm repo update --timeout 2m 2>/dev/null || true
+        log_success "Helm repos ready ($(helm repo list 2>/dev/null | tail -n+2 | wc -l))"
+        return 0
+    fi
+
+    # Fallback: curl downloads index, manual repositories.yaml (fixes WSL2 HTTP/2 bug)
+    log_warn "helm repo add failed — using curl fallback (WSL2/network workaround)"
+
+    # Write repositories.yaml directly
+    {
+        echo 'apiVersion: ""'
+        echo "generated: \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\""
+        echo "repositories:"
+        for entry in "${HELM_REPOS[@]}"; do
+            local name="${entry%%|*}"
+            local url="${entry##*|}"
+            cat <<REPOEOF
+  - name: ${name}
+    url: ${url}
+    caFile: ""
+    certFile: ""
+    keyFile: ""
+    password: ""
+    username: ""
+    insecure_skip_tls_verify: false
+    pass_credentials_all: false
+REPOEOF
+        done
+    } > "$helm_cfg"
+
+    # Download indexes via curl (HTTP/1.1 works on WSL2)
+    for entry in "${HELM_REPOS[@]}"; do
+        local name="${entry%%|*}"
+        local url="${entry##*|}"
+        local idx="${helm_cache}/${name}-index.yaml"
+        if [[ -f "$idx" ]] && [[ $(find "$idx" -mmin -60 2>/dev/null) ]]; then
+            log_info "  ✓ ${name} (cached)"
+        else
+            if curl --http1.1 -sL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 180 -o "$idx" "${url}/index.yaml"; then
+                log_info "  ✓ ${name} ($(wc -c < "$idx" | tr -d ' ') bytes)"
+            else
+                log_warn "  ✗ ${name} download failed"
+            fi
+            sleep 1
         fi
     done
-    if [[ $added -gt 0 ]] || ! helm repo list &>/dev/null; then
-        helm repo update --timeout 2m 2>/dev/null || log_warn "Helm repo update had issues (using cache)"
-    fi
-    log_success "Helm repositories ready ($(helm repo list 2>/dev/null | tail -n+2 | wc -l) repos)"
+
+    helm repo update --timeout 2m 2>/dev/null || true
+    log_success "Helm repos ready ($(helm repo list 2>/dev/null | tail -n+2 | wc -l))"
 }
 
 # =============================================================================
@@ -982,7 +1035,7 @@ install_opentelemetry() {
     # Default is 2m0s, we use 1m to fail faster on slow networks
     # Note: helm repo update returns 0 even on partial failures (see helm/helm#10016)
     log_info "Updating Helm repositories..."
-    if ! helm repo update --timeout 2m 2>&1 | tee /tmp/helm-repo-update.log; then
+    if ! helm repo update --timeout 1m 2>&1 | tee /tmp/helm-repo-update.log; then
         log_warn "Helm repo update had some issues - continuing with cached repositories"
         log_warn "Check /tmp/helm-repo-update.log for details"
     fi
