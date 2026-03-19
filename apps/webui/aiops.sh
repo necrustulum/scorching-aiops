@@ -435,6 +435,38 @@ install_nvidia_device_plugin() {
     fi
 }
 
+
+# =============================================================================
+# SUB-STEP CHECKPOINTING (idempotent resume)
+# =============================================================================
+INIT_STATE_FILE="${HOME}/.cache/aiops-platform/init-substeps"
+mkdir -p "$(dirname "${INIT_STATE_FILE}")" 2>/dev/null || true
+
+is_substep_done() {
+    [[ -f "${INIT_STATE_FILE}" ]] && grep -qxF "$1" "${INIT_STATE_FILE}" 2>/dev/null
+}
+
+mark_substep_done() {
+    echo "$1" >> "${INIT_STATE_FILE}"
+    log_info "  ✓ checkpoint: $1"
+}
+
+clear_substeps() {
+    rm -f "${INIT_STATE_FILE}"
+}
+
+# Run a named sub-step only if not already completed
+run_step() {
+    local name="$1"
+    shift
+    if is_substep_done "$name"; then
+        log_info "Skipping $name (already done)"
+        return 0
+    fi
+    "$@"
+    mark_substep_done "$name"
+}
+
 # =============================================================================
 # PREREQUISITES CHECK
 # =============================================================================
@@ -658,7 +690,17 @@ create_kind_cluster() {
     log_info "Provider: $provider"
     export KIND_EXPERIMENTAL_PROVIDER="$provider"
 
-    force_delete_kind_cluster "${CLUSTER_NAME}"
+    # Idempotent: skip if cluster already exists and is healthy
+    if kind get clusters 2>/dev/null | grep -qxF "${CLUSTER_NAME}"; then
+        if kubectl cluster-info --context "kind-${CLUSTER_NAME}" &>/dev/null; then
+            log_success "Cluster ${CLUSTER_NAME} already running — skipping creation"
+            kubectl config use-context "kind-${CLUSTER_NAME}" 2>/dev/null || true
+            return 0
+        else
+            log_warn "Cluster exists but unhealthy — recreating"
+            force_delete_kind_cluster "${CLUSTER_NAME}"
+        fi
+    fi
 
     local config_file
     config_file=$(generate_kind_config)
@@ -2065,7 +2107,14 @@ cmd_init() {
     fi
     echo $$ > "${LOCK_FILE}"
 
-    log_warn "Installation may take 30-60 minutes on slow networks"
+    # Show resume status if sub-steps exist
+    if [[ -f "${INIT_STATE_FILE}" ]]; then
+        local done_count
+        done_count=$(wc -l < "${INIT_STATE_FILE}")
+        log_info "Resuming init (${done_count} sub-steps already completed)"
+    else
+        log_warn "Installation may take 30-60 minutes on slow networks"
+    fi
 
     validate_config
     setup_container_runtime
@@ -2073,30 +2122,36 @@ cmd_init() {
     check_prerequisites
     setup_nvidia_gpu
 
-    create_kind_cluster
-    install_nvidia_device_plugin
-    install_ingress_nginx
-    install_metrics_server
-    install_kafka
-    install_argocd
-    install_argo_rollouts
-    install_cert_manager
-    install_opentelemetry
-    bootstrap_platform
+    # ── Core infrastructure (checkpointed) ──
+    run_step "kind-cluster"      create_kind_cluster
+    run_step "nvidia-plugin"     install_nvidia_device_plugin
+    run_step "ingress-nginx"     install_ingress_nginx
+    run_step "metrics-server"    install_metrics_server
+    run_step "kafka"             install_kafka
+    run_step "argocd"            install_argocd
+    run_step "argo-rollouts"     install_argo_rollouts
+    run_step "cert-manager"      install_cert_manager
+    run_step "opentelemetry"     install_opentelemetry
+    run_step "bootstrap"         bootstrap_platform
 
-    # ── Application Infrastructure ──────────────────────────────────────────
-    install_ollama
-    install_clickhouse
-    install_neo4j
-    install_observability
+    # ── Application infrastructure (checkpointed) ──
+    run_step "ollama"            install_ollama
+    run_step "clickhouse"        install_clickhouse
+    run_step "neo4j"             install_neo4j
+    run_step "observability"     install_observability
 
-    # Apply ArgoCD ApplicationSet AFTER infrastructure (prevents race with StatefulSets)
-    local project_root="${SCRIPT_DIR}/../.."
-    if [[ -f "${project_root}/platform/bootstrap/applicationset.yaml" ]]; then
-        kubectl apply -f "${project_root}/platform/bootstrap/applicationset.yaml"
-        log_info "Applied ArgoCD ApplicationSet (deferred)"
+    # Apply ArgoCD ApplicationSet AFTER infrastructure
+    if ! is_substep_done "applicationset"; then
+        local project_root="${SCRIPT_DIR}/../.."
+        if [[ -f "${project_root}/platform/bootstrap/applicationset.yaml" ]]; then
+            kubectl apply -f "${project_root}/platform/bootstrap/applicationset.yaml"
+            log_info "Applied ArgoCD ApplicationSet (deferred)"
+        fi
+        mark_substep_done "applicationset"
     fi
 
+    # All sub-steps done — clean up for next fresh run
+    clear_substeps
     print_success
 }
 
@@ -2288,7 +2343,11 @@ main() {
     cd "${SCRIPT_DIR}" || exit 1
 
     case "${1:-help}" in
-        init)        cmd_init ;;
+        init)
+            if [[ "${2:-}" == "--fresh" ]]; then
+                clear_substeps
+            fi
+            cmd_init ;;
         deploy)      cmd_deploy ;;
         status)      validate_config; setup_container_runtime; cmd_status ;;
         webui)       cmd_webui ;;
