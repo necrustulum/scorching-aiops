@@ -393,7 +393,14 @@ setup_nvidia_gpu() {
         return 0
     fi
 
-    # Configure Docker + containerd with NVIDIA runtime (nvkind method)
+    # WSL2: GPU works via /dev/dxg — no nvidia runtime needed
+    if is_wsl; then
+        log_success "WSL2 + GPU: ${gpu_name} — GPU passthrough works via /dev/dxg (no nvidia runtime needed)"
+        GPU_AVAILABLE=true
+        return 0
+    fi
+
+    # Native Linux: configure Docker + containerd with NVIDIA runtime (nvkind method)
     log_info "Configuring NVIDIA Container Toolkit for Kind GPU passthrough..."
     sudo nvidia-ctk runtime configure --runtime=docker --set-as-default --cdi.enabled 2>/dev/null || \
         sudo nvidia-ctk runtime configure --runtime=docker --set-as-default 2>/dev/null || true
@@ -411,7 +418,7 @@ setup_nvidia_gpu() {
         log_success "NVIDIA GPU enabled — Ollama will use ${gpu_mem} VRAM"
         GPU_AVAILABLE=true
     else
-        log_warn "Docker runtime: '${current_runtime}' (expected nvidia) — GPU may not work"
+        log_warn "Docker runtime: '${current_runtime}' (expected nvidia) — GPU may not work in Kind"
     fi
 }
 
@@ -465,6 +472,41 @@ run_step() {
     fi
     "$@"
     mark_substep_done "$name"
+}
+
+
+# =============================================================================
+# HELM REPOSITORIES (idempotent — adds all repos needed by the platform)
+# =============================================================================
+ensure_helm_repos() {
+    local repos=(
+        "open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts"
+        "prometheus-community https://prometheus-community.github.io/helm-charts"
+        "grafana https://grafana.github.io/helm-charts"
+        "grafana-community https://grafana-community.github.io/helm-charts"
+        "cilium https://helm.cilium.io"
+        "nvdp https://nvidia.github.io/k8s-device-plugin"
+    )
+    local added=0
+    for entry in "${repos[@]}"; do
+        local name="${entry%% *}"
+        local url="${entry#* }"
+        if ! helm repo list 2>/dev/null | grep -q "^${name}\s"; then
+            local attempt
+            for attempt in 1 2 3; do
+                if helm repo add "$name" "$url" 2>/dev/null; then
+                    added=$((added + 1))
+                    break
+                fi
+                log_warn "Helm repo add ${name} failed (attempt ${attempt}/3), retrying in 5s..."
+                sleep 5
+            done
+        fi
+    done
+    if [[ $added -gt 0 ]] || ! helm repo list &>/dev/null; then
+        helm repo update --timeout 2m 2>/dev/null || log_warn "Helm repo update had issues (using cache)"
+    fi
+    log_success "Helm repositories ready ($(helm repo list 2>/dev/null | tail -n+2 | wc -l) repos)"
 }
 
 # =============================================================================
@@ -940,7 +982,7 @@ install_opentelemetry() {
     # Default is 2m0s, we use 1m to fail faster on slow networks
     # Note: helm repo update returns 0 even on partial failures (see helm/helm#10016)
     log_info "Updating Helm repositories..."
-    if ! helm repo update --timeout 1m 2>&1 | tee /tmp/helm-repo-update.log; then
+    if ! helm repo update --timeout 2m 2>&1 | tee /tmp/helm-repo-update.log; then
         log_warn "Helm repo update had some issues - continuing with cached repositories"
         log_warn "Check /tmp/helm-repo-update.log for details"
     fi
@@ -1407,7 +1449,8 @@ install_observability() {
     helm repo add prometheus-community https://prometheus-community.github.io/helm-charts 2>/dev/null || true
     # grafana/helm-charts moved to community repo on 2026-01-30
     # --force-update rewrites any stale existing alias from the old URL
-    helm repo add --force-update grafana https://grafana-community.github.io/helm-charts 2>/dev/null || true
+    helm repo add --force-update grafana-community https://grafana-community.github.io/helm-charts 2>/dev/null || true
+    helm repo add grafana https://grafana.github.io/helm-charts 2>/dev/null || true
     helm repo update --timeout 2m 2>/dev/null || log_warn "Helm repo update had issues, using cache"
 
     # Prometheus (lightweight, no operator/alertmanager for dev)
@@ -2120,6 +2163,7 @@ cmd_init() {
     setup_container_runtime
     setup_alt_atomic
     check_prerequisites
+    ensure_helm_repos
     setup_nvidia_gpu
 
     # ── Core infrastructure (checkpointed) ──
