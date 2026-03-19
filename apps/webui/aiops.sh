@@ -358,6 +358,83 @@ setup_alt_atomic() {
     fi
 }
 
+
+# =============================================================================
+# NVIDIA GPU SETUP (optional — for Ollama VRAM acceleration)
+# Based on: https://github.com/NVIDIA/nvkind
+# =============================================================================
+GPU_AVAILABLE=false
+
+setup_nvidia_gpu() {
+    # Skip if no NVIDIA GPU or driver
+    if ! command -v nvidia-smi &>/dev/null || ! nvidia-smi &>/dev/null; then
+        log_info "No NVIDIA GPU detected — Ollama will use CPU"
+        return 0
+    fi
+
+    local gpu_name gpu_mem
+    gpu_name=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1)
+    gpu_mem=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader 2>/dev/null | head -1)
+    log_info "NVIDIA GPU: ${gpu_name} (${gpu_mem})"
+
+    # Check nvidia-container-toolkit
+    if ! command -v nvidia-ctk &>/dev/null; then
+        log_warn "nvidia-container-toolkit not installed — Ollama will use CPU"
+        log_info "Install: sudo apm system install nvidia-container-toolkit"
+        return 0
+    fi
+
+    # Check if already configured
+    local current_runtime
+    current_runtime=$(docker info --format '{{.DefaultRuntime}}' 2>/dev/null || echo "runc")
+    if [[ "$current_runtime" == "nvidia" ]]; then
+        log_success "Docker NVIDIA runtime already active — GPU passthrough enabled"
+        GPU_AVAILABLE=true
+        return 0
+    fi
+
+    # Configure Docker + containerd with NVIDIA runtime (nvkind method)
+    log_info "Configuring NVIDIA Container Toolkit for Kind GPU passthrough..."
+    sudo nvidia-ctk runtime configure --runtime=docker --set-as-default --cdi.enabled 2>/dev/null || \
+        sudo nvidia-ctk runtime configure --runtime=docker --set-as-default 2>/dev/null || true
+    sudo nvidia-ctk config --set accept-nvidia-visible-devices-as-volume-mounts=true --in-place 2>/dev/null || true
+    sudo nvidia-ctk runtime configure --runtime=containerd --set-as-default 2>/dev/null || true
+
+    log_info "Restarting Docker with NVIDIA runtime..."
+    sudo systemctl restart containerd 2>/dev/null || true
+    sudo systemctl restart docker 2>/dev/null || true
+    sleep 3
+
+    # Verify
+    current_runtime=$(docker info --format '{{.DefaultRuntime}}' 2>/dev/null || echo "runc")
+    if [[ "$current_runtime" == "nvidia" ]]; then
+        log_success "NVIDIA GPU enabled — Ollama will use ${gpu_mem} VRAM"
+        GPU_AVAILABLE=true
+    else
+        log_warn "Docker runtime: '${current_runtime}' (expected nvidia) — GPU may not work"
+    fi
+}
+
+# Install NVIDIA k8s device plugin (after Kind cluster creation)
+install_nvidia_device_plugin() {
+    if [[ "$GPU_AVAILABLE" != "true" ]]; then
+        return 0
+    fi
+
+    log_info "Installing NVIDIA k8s-device-plugin for GPU scheduling..."
+    helm repo add nvdp https://nvidia.github.io/k8s-device-plugin 2>/dev/null || true
+    if helm upgrade --install nvdp nvdp/nvidia-device-plugin \
+        --namespace nvidia-device-plugin \
+        --create-namespace \
+        --set runtimeClassName=nvidia \
+        --set deviceListStrategy=envvar \
+        --wait --timeout 3m 2>/dev/null; then
+        log_success "NVIDIA device plugin installed — GPU scheduling enabled"
+    else
+        log_warn "NVIDIA device plugin failed — continuing without GPU scheduling"
+    fi
+}
+
 # =============================================================================
 # PREREQUISITES CHECK
 # =============================================================================
@@ -921,6 +998,8 @@ spec:
             - {containerPort: 11434, name: http, protocol: TCP}
           env:
             - {name: OLLAMA_HOST, value: "0.0.0.0:11434"}
+            - {name: NVIDIA_VISIBLE_DEVICES, value: "all"}
+            - {name: NVIDIA_DRIVER_CAPABILITIES, value: "compute,utility"}
             - {name: OLLAMA_MAX_LOADED_MODELS, value: "2"}
             - {name: OLLAMA_NUM_PARALLEL, value: "2"}
           volumeMounts:
@@ -1513,17 +1592,23 @@ spec:
               valueFrom:
                 secretKeyRef: {name: neo4j-auth, key: password, optional: true}
             - {name: CLICKHOUSE_URL, value: "http://clickhouse.platform-clickhouse.svc:8123"}
-            - {name: CLICKHOUSE_ADDR, value: "clickhouse.platform-clickhouse.svc:9000"}
             - {name: CLICKHOUSE_DB, value: otel}
-            - {name: CLICKHOUSE_DATABASE, value: otel}
             - {name: CLICKHOUSE_USER, value: default}
-            - {name: CLICKHOUSE_PASSWORD, value: ""}
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: clickhouse-auth, key: password, optional: true}
             - {name: LLM_PROVIDER, value: "ollama-openai"}
             - {name: OLLAMA_OPENAI_BASE_URL, value: "http://ollama.platform-ml.svc:11434/v1"}
             - {name: OLLAMA_MODEL_NAME, value: "qwen3.5:2b"}
             - {name: LLM_MODEL_NAME, value: "qwen3.5:2b"}
             - {name: KAFKA_BOOTSTRAP, value: "kafka-kafka-bootstrap.kafka.svc:9092"}
             - {name: ENABLE_KAFKA, value: "true"}
+            - {name: CLICKHOUSE_ADDR, value: "clickhouse.platform-clickhouse.svc:9000"}
+            - {name: CLICKHOUSE_USER, value: default}
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: clickhouse-auth, key: password, optional: true}
+            - {name: CLICKHOUSE_DATABASE, value: otel}
           readinessProbe:
             httpGet: {path: /api/health, port: 8000}
             initialDelaySeconds: 15
@@ -1765,7 +1850,9 @@ spec:
             - {name: ENABLE_KAFKA, value: "true"}
             - {name: CLICKHOUSE_ADDR, value: "clickhouse.platform-clickhouse.svc:9000"}
             - {name: CLICKHOUSE_USER, value: default}
-            - {name: CLICKHOUSE_PASSWORD, value: ""}
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: clickhouse-auth, key: password, optional: true}
             - {name: CLICKHOUSE_DATABASE, value: otel}
           volumeMounts:
             - {name: playbooks, mountPath: /etc/aiops/playbooks, readOnly: true}
@@ -1825,7 +1912,9 @@ spec:
             - {name: ENABLE_KAFKA, value: "true"}
             - {name: CLICKHOUSE_ADDR, value: "clickhouse.platform-clickhouse.svc:9000"}
             - {name: CLICKHOUSE_USER, value: default}
-            - {name: CLICKHOUSE_PASSWORD, value: ""}
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: clickhouse-auth, key: password, optional: true}
             - {name: CLICKHOUSE_DATABASE, value: otel}
             - {name: HEADLESS_ENABLED, value: "true"}
             - {name: HEADLESS_POLL_INTERVAL, value: "60"}
@@ -1982,8 +2071,10 @@ cmd_init() {
     setup_container_runtime
     setup_alt_atomic
     check_prerequisites
+    setup_nvidia_gpu
 
     create_kind_cluster
+    install_nvidia_device_plugin
     install_ingress_nginx
     install_metrics_server
     install_kafka
