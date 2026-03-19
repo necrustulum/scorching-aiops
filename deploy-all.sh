@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Deploy All — Full Platform Deployment with Resume Support
-# Usage: ./deploy-all.sh           # resume from last checkpoint (or fresh start)
-#        ./deploy-all.sh --fresh   # destroy cluster and start from scratch
+# Deploy All — Full Platform Deployment with Resume + Health Checks
+# Usage: ./deploy-all.sh           # resume or start fresh
+#        ./deploy-all.sh --fresh   # destroy and start from scratch
 #        ./deploy-all.sh --status  # show deployment progress
 # =============================================================================
 set -euo pipefail
@@ -29,9 +29,7 @@ log_section() { printf "\n${BLUE}═══════════════�
 STEPS=("init" "build" "deploy")
 
 get_completed_step() { cat "${STATE_FILE}" 2>/dev/null || echo ""; }
-
 mark_step_done() { echo "$1" > "${STATE_FILE}"; }
-
 clear_state() { rm -f "${STATE_FILE}" "${STATE_DIR}/init-substeps"; }
 
 step_index() {
@@ -60,21 +58,57 @@ show_status() {
             echo -e "  ○ ${step}"
         fi
     done
-    # Show init sub-steps if init is in progress
     if [[ -f "${STATE_DIR}/init-substeps" ]] && ! is_step_done "init"; then
-        echo ""
-        echo -e "  ${CYAN}Init sub-steps completed:${NC}"
-        while IFS= read -r sub; do
-            echo -e "    ${GREEN}✔${NC} ${sub}"
-        done < "${STATE_DIR}/init-substeps"
+        echo -e "\n  ${CYAN}Init sub-steps completed:${NC}"
+        while IFS= read -r sub; do echo -e "    ${GREEN}✔${NC} ${sub}"; done < "${STATE_DIR}/init-substeps"
     fi
     echo ""
+}
+
+# ─── Health Checks ─────────────────────────────────────────────────────────
+
+cluster_is_alive() {
+    kind get clusters 2>/dev/null | grep -qxF "${CLUSTER_NAME:-aiops-platform}" && \
+    kubectl cluster-info --context "kind-${CLUSTER_NAME:-aiops-platform}" &>/dev/null
+}
+
+images_are_built() {
+    local required=(webui-backend webui-frontend aiops-orchestrator remediation-controller causal-ai-correlator)
+    local ghuser="${GITHUB_USER:-necrustulum}"
+    for img in "${required[@]}"; do
+        if ! docker image inspect "ghcr.io/${ghuser}/${img}:latest" &>/dev/null; then
+            return 1
+        fi
+    done
+    return 0
+}
+
+images_in_kind() {
+    docker exec "${CLUSTER_NAME:-aiops-platform}-control-plane" crictl images 2>/dev/null | grep -q "webui-backend"
+}
+
+load_images_to_kind() {
+    local ghuser="${GITHUB_USER:-necrustulum}"
+    local components=(
+        causal-ai-correlator business-impact-predictor neuro-symbolic-reasoner
+        governance-agent llm-router security-agent aiops-orchestrator
+        remediation-controller alert-suppression-service model-maintenance-service
+        webui-backend webui-frontend
+    )
+    log_info "Loading images into Kind cluster..."
+    for comp in "${components[@]}"; do
+        local img="ghcr.io/${ghuser}/${comp}:latest"
+        if docker image inspect "$img" &>/dev/null; then
+            kind load docker-image "$img" --name "${CLUSTER_NAME:-aiops-platform}" 2>/dev/null && \
+                echo -e "  ${GREEN}✓${NC} ${comp}" || \
+                echo -e "  ${YELLOW}⚠${NC} ${comp} (skip)"
+        fi
+    done
 }
 
 # ─── Arguments ─────────────────────────────────────────────────────────────
 
 MODE="auto"
-
 for arg in "$@"; do
     case "$arg" in
         --fresh|--clean|--restart) MODE="fresh" ;;
@@ -84,37 +118,36 @@ for arg in "$@"; do
 Usage: ./deploy-all.sh [OPTIONS]
 
 Options:
-    (no args)       Resume from last checkpoint, or start fresh
+    (no args)       Resume from last checkpoint
     --fresh         Destroy cluster and start from scratch
     --status        Show deployment progress
     --help          Show this help
 
 State: ${STATE_FILE}
 
-If the script crashes or times out, just re-run ./deploy-all.sh
-It resumes from the exact sub-step where it stopped.
+Re-run after crash/timeout to resume automatically.
+After wsl --shutdown, re-run — cluster will be recreated.
 HELPEOF
             exit 0 ;;
     esac
 done
 
-# ─── Graceful interrupt ───────────────────────────────────────────────────
-
 trap 'echo ""; log_warn "Interrupted! State saved. Re-run ./deploy-all.sh to resume."; exit 130' INT TERM
 
-# ─── Load .env ─────────────────────────────────────────────────────────────
+# ─── Load .env (optional) ─────────────────────────────────────────────────
 
 if [[ -f "${ENV_FILE}" ]]; then
     log_info "Loading .env..."
     set -o allexport; source "${ENV_FILE}"; set +o allexport
 fi
 
-# Validate required files
+# Source GITHUB_USER from .env or default
+export GITHUB_USER="${GITHUB_USER:-necrustulum}"
+export GITVERSE_USER="${GITVERSE_USER:-necrustulum}"
+export AUTO_PUSH="${AUTO_PUSH:-n}"
+
 for f in "${AIOPS_SH}" "${BUILD_SH}"; do
-    if [[ ! -f "$f" ]]; then
-        log_error "Required file not found: $f"
-        exit 1
-    fi
+    [[ ! -f "$f" ]] && { log_error "Not found: $f"; exit 1; }
 done
 chmod +x "${AIOPS_SH}" "${BUILD_SH}" 2>/dev/null || true
 
@@ -125,6 +158,25 @@ if [[ "$MODE" == "fresh" ]]; then
     "${AIOPS_SH}" destroy 2>/dev/null || true
     clear_state
     log_info "State cleared. Starting from scratch."
+fi
+
+# ─── HEALTH CHECK: Invalidate stale state ─────────────────────────────────
+
+if is_step_done "init" && ! cluster_is_alive; then
+    log_warn "Cluster not running (wsl --shutdown?). Resetting init state."
+    rm -f "${STATE_DIR}/init-substeps"
+    # Keep build state if images exist locally
+    if images_are_built; then
+        echo "" > "${STATE_FILE}"  # Clear only init, build will re-check
+        log_info "Docker images still cached — only init needs to re-run"
+    else
+        clear_state
+    fi
+fi
+
+if is_step_done "build" && ! images_are_built; then
+    log_warn "Some images missing. Re-running build."
+    echo "init" > "${STATE_FILE}"  # Reset to after init
 fi
 
 # ─── Resume info ──────────────────────────────────────────────────────────
@@ -150,11 +202,36 @@ fi
 if ! is_step_done "build"; then
     log_section "Step 2/3 ─ Build images & load into kind"
     [[ -z "${GITHUB_TOKEN:-}" ]] && log_warn "GITHUB_TOKEN not set — kind-load only"
-    export AUTO_PUSH="${AUTO_PUSH:-n}"
-    "${BUILD_SH}"
-    mark_step_done "build"
+
+    # Build with retries for flaky networks
+    local_build_ok=true
+    "${BUILD_SH}" || local_build_ok=false
+
+    # Verify critical images were built
+    if ! images_are_built; then
+        log_warn "Some images failed to build (network issue?). Retrying failed ones..."
+        sleep 5
+        "${BUILD_SH}" || true  # Second attempt
+    fi
+
+    if images_are_built; then
+        # Load into Kind if cluster exists and images not yet loaded
+        if cluster_is_alive && ! images_in_kind; then
+            load_images_to_kind
+        fi
+        mark_step_done "build"
+    else
+        log_error "Critical images missing. Fix network and re-run ./deploy-all.sh"
+        log_error "Failed images will be retried on next run."
+        exit 1
+    fi
 else
     log_info "Step 2/3 (build) already completed — skipping"
+    # Ensure images are loaded into Kind (may be missing after wsl restart)
+    if cluster_is_alive && ! images_in_kind; then
+        log_info "Loading cached images into Kind..."
+        load_images_to_kind
+    fi
 fi
 
 # ─── STEP 3: Application layer ───────────────────────────────────────────
@@ -174,7 +251,6 @@ log_section "✅ Platform fully deployed!"
 "${AIOPS_SH}" webui
 
 echo ""
-log_info "Start all port-forwards with a single command:"
-echo ""
+log_info "Start all port-forwards:"
 echo "  ./apps/webui/aiops.sh portforward"
 echo ""
