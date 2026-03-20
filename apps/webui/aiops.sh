@@ -276,6 +276,45 @@ setup_container_runtime() {
     export CONTAINER_RUNTIME
 }
 
+
+# =============================================================================
+# DOCKER HUB MIRROR (GitVerse — reliability + Russia-accessible)
+# =============================================================================
+configure_docker_mirror() {
+    local daemon_json="/etc/docker/daemon.json"
+    local mirror="https://dh-mirror.gitverse.ru"
+
+    # Skip if already configured
+    if [[ -f "$daemon_json" ]] && grep -q "dh-mirror.gitverse.ru" "$daemon_json" 2>/dev/null; then
+        return 0
+    fi
+
+    log_info "Configuring Docker Hub mirror (${mirror})..."
+
+    if [[ -f "$daemon_json" ]]; then
+        if command -v python3 &>/dev/null; then
+            sudo python3 << MIRROREOF
+import json
+with open("${daemon_json}") as f:
+    cfg = json.load(f)
+m = cfg.get("registry-mirrors", [])
+if "${mirror}" not in m:
+    m.insert(0, "${mirror}")
+    cfg["registry-mirrors"] = m
+    with open("${daemon_json}", "w") as f:
+        json.dump(cfg, f, indent=2)
+MIRROREOF
+        else
+            return 0
+        fi
+    else
+        echo "{\"registry-mirrors\":[\"${mirror}\"]}" | sudo tee "$daemon_json" > /dev/null
+    fi
+
+    sudo systemctl reload docker 2>/dev/null || sudo service docker reload 2>/dev/null || true
+    log_success "Docker Hub mirror configured: ${mirror}"
+}
+
 # =============================================================================
 # OS DETECTION
 # =============================================================================
@@ -2214,6 +2253,7 @@ cmd_init() {
 
     validate_config
     setup_container_runtime
+    configure_docker_mirror
     setup_alt_atomic
     check_prerequisites
     ensure_helm_repos

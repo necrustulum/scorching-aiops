@@ -79,6 +79,32 @@ free_disk_mb() {
     df --output=avail -BM / 2>/dev/null | tail -1 | tr -dc '0-9'
 }
 
+
+# Configure Docker Hub mirror (GitVerse — works in Russia)
+configure_mirror() {
+    local daemon_json="/etc/docker/daemon.json"
+    if [[ -f "$daemon_json" ]] && grep -q "dh-mirror.gitverse.ru" "$daemon_json" 2>/dev/null; then
+        return 0
+    fi
+    log_info "Adding Docker Hub mirror (dh-mirror.gitverse.ru)..."
+    if [[ -f "$daemon_json" ]] && command -v python3 &>/dev/null; then
+        sudo python3 -c "
+import json
+with open('$daemon_json') as f:
+    cfg = json.load(f)
+m = cfg.get('registry-mirrors', [])
+if 'https://dh-mirror.gitverse.ru' not in m:
+    m.insert(0, 'https://dh-mirror.gitverse.ru')
+    cfg['registry-mirrors'] = m
+    with open('$daemon_json', 'w') as f:
+        json.dump(cfg, f, indent=2)
+" 2>/dev/null || return 0
+    elif [[ ! -f "$daemon_json" ]]; then
+        echo '{"registry-mirrors":["https://dh-mirror.gitverse.ru"]}' | sudo tee "$daemon_json" > /dev/null
+    fi
+    sudo systemctl reload docker 2>/dev/null || sudo service docker reload 2>/dev/null || true
+}
+
 # ─── Build with retries ───────────────────────────────────────────────────
 
 build_image() {
@@ -147,6 +173,7 @@ main() {
     echo ""
 
     ensure_docker || exit 1
+    configure_mirror
     log_info "Docker: $(docker --version 2>&1 | head -1)"
 
     local free; free=$(free_disk_mb)
