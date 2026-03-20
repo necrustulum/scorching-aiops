@@ -601,6 +601,39 @@ REPOEOF
     log_success "Helm repos ready ($(helm repo list 2>/dev/null | tail -n+2 | wc -l))"
 }
 
+
+# =============================================================================
+# IMAGE PRELOADING — pull 3rd-party images on host, load into Kind
+# Fixes ImagePullBackOff in Kind (containerd can't always reach Docker Hub)
+# =============================================================================
+THIRDPARTY_IMAGES=(
+    "clickhouse/clickhouse-server:24.8"
+    "neo4j:5.22-community"
+    "ollama/ollama:latest"
+    "curlimages/curl:latest"
+)
+
+preload_images() {
+    local cluster="$1"
+    log_info "Pre-loading 3rd-party images into Kind cluster..."
+    for img in "${THIRDPARTY_IMAGES[@]}"; do
+        # Check if already in Kind
+        if docker exec "${cluster}-control-plane" crictl images 2>/dev/null | grep -q "${img%%:*}"; then
+            log_info "  ✓ ${img} (already in Kind)"
+            continue
+        fi
+        # Pull on host Docker (uses mirror from daemon.json)
+        if ! docker image inspect "$img" &>/dev/null; then
+            log_info "  ↓ Pulling ${img}..."
+            docker pull "$img" 2>/dev/null || { log_warn "  ✗ Failed to pull ${img}"; continue; }
+        fi
+        # Load into Kind
+        log_info "  → Loading ${img} into Kind..."
+        kind load docker-image "$img" --name "${cluster}" 2>/dev/null || log_warn "  ✗ kind load failed for ${img}"
+    done
+    log_success "3rd-party images preloaded"
+}
+
 # =============================================================================
 # PREREQUISITES CHECK
 # =============================================================================
@@ -724,7 +757,7 @@ networking:
 featureGates:
   KubeletInUserNamespace: true
 
-# ✅ Slow-network-friendly containerd config
+# ✅ Slow-network-friendly containerd config + Docker Hub mirror
 containerdConfigPatches:
 - |-
   [plugins."io.containerd.grpc.v1.cri"]
@@ -732,6 +765,8 @@ containerdConfigPatches:
     max_concurrent_downloads = 1
   [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc.options]
     SystemdCgroup = true
+  [plugins."io.containerd.grpc.v1.cri".registry.mirrors."docker.io"]
+    endpoint = ["https://dh-mirror.gitverse.ru", "https://registry-1.docker.io"]
 
 nodes:
 - role: control-plane
@@ -1231,6 +1266,7 @@ spec:
       containers:
         - name: puller
           image: curlimages/curl:latest
+          imagePullPolicy: IfNotPresent
           command: ["/bin/sh", "-c"]
           args:
             - |
@@ -2261,6 +2297,7 @@ cmd_init() {
 
     # ── Core infrastructure (checkpointed) ──
     run_step "kind-cluster"      create_kind_cluster
+    preload_images "${CLUSTER_NAME}"
     run_step "nvidia-plugin"     install_nvidia_device_plugin
     run_step "ingress-nginx"     install_ingress_nginx
     run_step "metrics-server"    install_metrics_server
