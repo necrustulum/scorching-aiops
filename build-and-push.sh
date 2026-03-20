@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Build & Load — Builds microservice images and loads into Kind
-# Optimized: skips unchanged images, cleans cache, no registry spam
+# Build & Load — Idempotent, with retries and disk protection
 # =============================================================================
 set -euo pipefail
 
@@ -15,15 +14,12 @@ log_step() { echo -e "${BLUE}[→]${NC} $1"; }
 
 SCRIPT_DIR="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)"
 
-# ─── Configuration ─────────────────────────────────────────────────────────
-
 GITHUB_USERNAME="${GITHUB_USERNAME:-necrustulum}"
 GITVERSE_USERNAME="${GITVERSE_USERNAME:-necrustulum}"
 VERSION="${VERSION:-latest}"
 CLUSTER_NAME="${CLUSTER_NAME:-aiops-platform}"
 AUTO_PUSH="${AUTO_PUSH:-n}"
 
-# Components: "path:name"
 COMPONENTS=(
     "services/causal-ai-correlator:causal-ai-correlator"
     "services/business-impact-predictor:business-impact-predictor"
@@ -39,9 +35,11 @@ COMPONENTS=(
     "apps/webui/frontend:webui-frontend"
 )
 
+HASH_DIR="${HOME}/.cache/aiops-platform/build-hashes"
+mkdir -p "$HASH_DIR"
+
 # ─── Helpers ───────────────────────────────────────────────────────────────
 
-# Compute hash of source directory (Dockerfile + source files)
 source_hash() {
     local path="$1"
     find "$path" -type f \( -name "*.py" -o -name "*.go" -o -name "*.ts" -o -name "*.tsx" \
@@ -52,64 +50,89 @@ source_hash() {
         2>/dev/null | sort | xargs md5sum 2>/dev/null | md5sum | cut -d' ' -f1
 }
 
-image_tag() {
-    local name="$1"
-    echo "ghcr.io/${GITHUB_USERNAME}/${name}:${VERSION}"
-}
+image_tag() { echo "ghcr.io/${GITHUB_USERNAME}/$1:${VERSION}"; }
 
-image_exists() {
-    docker image inspect "$1" &>/dev/null
-}
+image_exists() { docker image inspect "$1" &>/dev/null 2>&1; }
 
-kind_cluster_exists() {
+kind_alive() {
     command -v kind &>/dev/null && kind get clusters 2>/dev/null | grep -qxF "${CLUSTER_NAME}"
 }
 
-# ─── Build ─────────────────────────────────────────────────────────────────
+# Check Docker daemon health — restart if broken
+ensure_docker() {
+    if docker info &>/dev/null; then
+        return 0
+    fi
+    log_warn "Docker not responding — restarting..."
+    sudo service docker restart 2>/dev/null || sudo systemctl restart docker 2>/dev/null || true
+    sleep 5
+    if docker info &>/dev/null; then
+        log_info "Docker recovered"
+        return 0
+    fi
+    log_error "Docker daemon dead. Run: sudo service docker restart"
+    return 1
+}
+
+# Check free disk space (MB)
+free_disk_mb() {
+    df --output=avail -BM / 2>/dev/null | tail -1 | tr -dc '0-9'
+}
+
+# ─── Build with retries ───────────────────────────────────────────────────
 
 build_image() {
     local path="$1" name="$2"
-    local tag
-    tag=$(image_tag "$name")
+    local tag; tag=$(image_tag "$name")
 
-    if [[ ! -d "$path" ]]; then
-        log_warn "Directory $path not found — skipping ${name}"
-        return 0
-    fi
+    [[ ! -d "$path" ]] && { log_warn "Dir $path missing — skip $name"; return 0; }
 
-    # Check if image exists AND source hasn't changed
-    local hash_file="${HOME}/.cache/aiops-platform/build-hashes/${name}"
-    mkdir -p "$(dirname "$hash_file")"
-    local current_hash
-    current_hash=$(source_hash "$path")
-    local stored_hash=""
-    [[ -f "$hash_file" ]] && stored_hash=$(cat "$hash_file")
-
+    # Skip if unchanged
+    local current_hash; current_hash=$(source_hash "$path")
+    local stored_hash=""; [[ -f "${HASH_DIR}/${name}" ]] && stored_hash=$(cat "${HASH_DIR}/${name}")
     if image_exists "$tag" && [[ "$current_hash" == "$stored_hash" ]]; then
-        log_info "⏭ ${name} — unchanged, skipping build"
+        log_info "⏭ ${name} — unchanged"
         return 0
     fi
 
-    log_step "Building ${name}..."
-
-    # Build with single tag (no registry spam when not pushing)
-    if docker build -t "$tag" "$path" 2>&1; then
-        log_info "✓ Built ${name}"
-        echo "$current_hash" > "$hash_file"
-
-        # Also tag for gitverse if needed later
-        docker tag "$tag" "gitverse.ru/${GITVERSE_USERNAME}/${name}:${VERSION}" 2>/dev/null || true
-
-        # Load into Kind if cluster exists
-        if kind_cluster_exists; then
-            log_step "kind load ${name} → ${CLUSTER_NAME}"
-            kind load docker-image "$tag" --name "${CLUSTER_NAME}" 2>/dev/null || \
-                log_warn "kind load failed for ${name}"
-        fi
-    else
-        log_error "Build failed for ${name}"
-        return 1
+    # Check disk space (need at least 2GB free)
+    local free; free=$(free_disk_mb)
+    if [[ "${free:-0}" -lt 2000 ]]; then
+        log_warn "Low disk (${free}MB free) — cleaning before build..."
+        docker builder prune -f --keep-storage 2GB 2>/dev/null || true
+        docker image prune -f 2>/dev/null || true
     fi
+
+    # Build with retries (handles network flakes + Docker restarts)
+    local attempt max_attempts=3
+    for attempt in $(seq 1 $max_attempts); do
+        ensure_docker || return 1
+
+        log_step "Building ${name} (attempt ${attempt}/${max_attempts})..."
+        if docker build -t "$tag" "$path" 2>&1; then
+            log_info "✓ Built ${name}"
+            echo "$current_hash" > "${HASH_DIR}/${name}"
+            docker tag "$tag" "gitverse.ru/${GITVERSE_USERNAME}/${name}:${VERSION}" 2>/dev/null || true
+
+            # Load into Kind
+            if kind_alive; then
+                kind load docker-image "$tag" --name "${CLUSTER_NAME}" 2>/dev/null || \
+                    log_warn "kind load skipped for ${name}"
+            fi
+            return 0
+        fi
+
+        log_warn "Build failed for ${name} (attempt ${attempt}/${max_attempts})"
+        if [[ $attempt -lt $max_attempts ]]; then
+            log_info "Waiting 10s before retry (Docker may need to recover)..."
+            sleep 10
+            # Clean up partial build artifacts
+            docker builder prune -f --keep-storage 3GB 2>/dev/null || true
+        fi
+    done
+
+    log_error "Build failed for ${name} after ${max_attempts} attempts"
+    return 1
 }
 
 # ─── Main ──────────────────────────────────────────────────────────────────
@@ -122,23 +145,25 @@ main() {
     log_info "  AIOps Components Build"
     log_info "==================================="
     echo ""
-    log_info "Configuration:"
-    log_info "  Version:  ${VERSION}"
-    log_info "  Cluster:  ${CLUSTER_NAME}"
-    log_info "  Push:     ${AUTO_PUSH}"
-    echo ""
 
-    if ! command -v docker &>/dev/null; then
-        log_error "Docker not found!"
-        exit 1
-    fi
+    ensure_docker || exit 1
     log_info "Docker: $(docker --version 2>&1 | head -1)"
+
+    local free; free=$(free_disk_mb)
+    log_info "Disk free: ${free}MB"
+    if [[ "${free:-0}" -lt 5000 ]]; then
+        log_warn "Less than 5GB free — cleaning Docker first..."
+        docker system prune -f --volumes 2>/dev/null || true
+        docker builder prune -f --keep-storage 2GB 2>/dev/null || true
+        free=$(free_disk_mb)
+        log_info "Disk free after cleanup: ${free}MB"
+    fi
     echo ""
 
     log_info "=== BUILDING IMAGES ==="
     echo ""
 
-    local built=0 skipped=0 failed=0
+    local built=0 skipped=0 failed=0 failed_names=""
 
     for component in "${COMPONENTS[@]}"; do
         [[ "$component" == \#* ]] && continue
@@ -147,31 +172,32 @@ main() {
             built=$((built + 1))
         else
             failed=$((failed + 1))
-            log_warn "Failed to build ${name} — continuing with others"
+            failed_names="${failed_names} ${name}"
         fi
         echo ""
     done
 
-    log_info "=== BUILD COMPLETE ==="
-    log_info "  Built/Updated: ${built}, Failed: ${failed}"
-    echo ""
-
-    # Clean build cache to save disk space (keeps last used layers)
-    local cache_size
-    cache_size=$(docker system df --format '{{.Size}}' 2>/dev/null | tail -1 || echo "unknown")
-    log_info "Cleaning Docker build cache (current: ${cache_size})..."
-    docker builder prune -f --keep-storage 5GB 2>/dev/null || true
+    # Post-build cleanup — prevent disk bloat
+    log_info "Post-build cleanup..."
+    docker builder prune -f --keep-storage 3GB 2>/dev/null || true
     docker image prune -f 2>/dev/null || true
 
-    # Push only if explicitly requested
+    echo ""
+    log_info "=== BUILD COMPLETE ==="
+    log_info "  Success: ${built}, Failed: ${failed}"
+    if [[ $failed -gt 0 ]]; then
+        log_warn "  Failed:${failed_names}"
+    fi
+
+    # Push only if explicitly requested with token
     if [[ "${AUTO_PUSH}" =~ ^[Yy1]$ ]] && [[ -n "${GITHUB_TOKEN:-}" ]]; then
-        log_info "=== PUSHING IMAGES ==="
+        log_info "=== PUSHING ==="
         echo "${GITHUB_TOKEN}" | docker login ghcr.io -u "${GITHUB_USERNAME}" --password-stdin 2>/dev/null || true
         for component in "${COMPONENTS[@]}"; do
             [[ "$component" == \#* ]] && continue
-            IFS=':' read -r path name <<< "$component"
+            IFS=':' read -r _ name <<< "$component"
             local tag; tag=$(image_tag "$name")
-            image_exists "$tag" && docker push "$tag" 2>/dev/null && log_info "✓ Pushed ${name}" || true
+            image_exists "$tag" && docker push "$tag" 2>/dev/null && log_info "↑ ${name}" || true
         done
     else
         log_info "Local-only mode — no registry push"
@@ -180,6 +206,8 @@ main() {
     echo ""
     log_info "✓ All done!"
     echo ""
+
+    [[ $failed -gt 0 ]] && return 1 || return 0
 }
 
 main "$@"
