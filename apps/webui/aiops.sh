@@ -434,6 +434,24 @@ setup_nvidia_gpu() {
 
     # WSL2: GPU passthrough works via /dev/dxg, no nvidia runtime config needed
     if is_wsl; then
+        # ✅ FIX: Remove nvidia as default Docker runtime — it breaks Kind on WSL2
+        if [ -f /etc/docker/daemon.json ] && python3 -c "
+import json
+with open('/etc/docker/daemon.json') as f:
+    print('yes' if json.load(f).get('default-runtime') == 'nvidia' else 'no')
+" 2>/dev/null | grep -q "yes"; then
+            log_warn "Removing nvidia as default Docker runtime (breaks Kind on WSL2)"
+            sudo python3 -c "
+import json
+with open('/etc/docker/daemon.json') as f:
+    cfg = json.load(f)
+cfg.pop('default-runtime', None)
+with open('/etc/docker/daemon.json', 'w') as f:
+    json.dump(cfg, f, indent=2)
+" 2>/dev/null
+            sudo service docker restart 2>/dev/null || true
+            sleep 3
+        fi
         log_success "WSL2 + GPU: ${gpu_name} (${gpu_mem}) — passthrough via /dev/dxg"
         GPU_AVAILABLE=true
         return 0
@@ -601,39 +619,6 @@ REPOEOF
     log_success "Helm repos ready ($(helm repo list 2>/dev/null | tail -n+2 | wc -l))"
 }
 
-
-# =============================================================================
-# IMAGE PRELOADING — pull 3rd-party images on host, load into Kind
-# Fixes ImagePullBackOff in Kind (containerd can't always reach Docker Hub)
-# =============================================================================
-THIRDPARTY_IMAGES=(
-    "clickhouse/clickhouse-server:24.8"
-    "neo4j:5.22-community"
-    "ollama/ollama:latest"
-    "curlimages/curl:latest"
-)
-
-preload_images() {
-    local cluster="$1"
-    log_info "Pre-loading 3rd-party images into Kind cluster..."
-    for img in "${THIRDPARTY_IMAGES[@]}"; do
-        # Check if already in Kind
-        if docker exec "${cluster}-control-plane" crictl images 2>/dev/null | grep -q "${img%%:*}"; then
-            log_info "  ✓ ${img} (already in Kind)"
-            continue
-        fi
-        # Pull on host Docker (uses mirror from daemon.json)
-        if ! docker image inspect "$img" &>/dev/null; then
-            log_info "  ↓ Pulling ${img}..."
-            docker pull "$img" 2>/dev/null || { log_warn "  ✗ Failed to pull ${img}"; continue; }
-        fi
-        # Load into Kind
-        log_info "  → Loading ${img} into Kind..."
-        kind load docker-image "$img" --name "${cluster}" 2>/dev/null || log_warn "  ✗ kind load failed for ${img}"
-    done
-    log_success "3rd-party images preloaded"
-}
-
 # =============================================================================
 # PREREQUISITES CHECK
 # =============================================================================
@@ -742,8 +727,36 @@ generate_kind_config() {
     # ✅ Ensure directory exists
     mkdir -p "${TMP_DIR}"
     
-    # ✅ Generate config without eval, use direct substitution
-    cat > "$config_file" <<EOF
+    # ✅ Detect WSL2 — use minimal config (no cgroup overrides, no port mappings)
+    # Port mappings break Kind on WSL2 when ports are transiently busy
+    # Access services via: kubectl port-forward svc/ingress-nginx-controller -n ingress-nginx 80:80
+    if is_wsl; then
+        log_info "WSL2 detected — using minimal Kind config (no cgroup overrides)"
+        cat > "$config_file" <<EOF
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: ${CLUSTER_NAME}
+
+# Docker Hub mirror for Russia/slow networks
+containerdConfigPatches:
+- |-
+  [plugins."io.containerd.grpc.v1.cri".registry.mirrors."docker.io"]
+    endpoint = ["https://dh-mirror.gitverse.ru", "https://registry-1.docker.io"]
+
+nodes:
+- role: control-plane
+  extraPortMappings:
+  - containerPort: 30000
+    hostPort: 30000
+    protocol: TCP
+  - containerPort: 31000
+    hostPort: 31000
+    protocol: TCP
+EOF
+    else
+        # ALT Atomic / native Linux — full config with cgroup tuning
+        log_info "Generated full Kind config (ALT Atomic compatible)"
+        cat > "$config_file" <<EOF
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: ${CLUSTER_NAME}
@@ -753,11 +766,9 @@ networking:
   serviceSubnet: "10.96.0.0/12"
   kubeProxyMode: "ipvs"
 
-# ✅ Critical for Chrome OS/ALT Atomic/WSL2
 featureGates:
   KubeletInUserNamespace: true
 
-# ✅ Slow-network-friendly containerd config + Docker Hub mirror
 containerdConfigPatches:
 - |-
   [plugins."io.containerd.grpc.v1.cri"]
@@ -810,7 +821,7 @@ nodes:
     hostPort: 31000
     protocol: TCP
 EOF
-
+    fi
     
     # ✅ Verify file was created
     if [[ ! -f "$config_file" ]]; then
@@ -837,7 +848,7 @@ fix_kind_with_podman() {
     systemd-run --scope --user \
         kind create cluster \
         --config "$config_file" \
-        --image kindest/node:v1.35.0 \
+        --image kindest/node:v1.32.11 \
         --wait "${KUBECTL_TIMEOUT}"
     
     local exit_code=$?
@@ -883,7 +894,7 @@ create_kind_cluster() {
         fix_kind_with_podman "$config_file"
     else
         # Docker: ALWAYS show output for progress visibility
-        kind create cluster --config "$config_file" --image kindest/node:v1.35.0 --wait "${KUBECTL_TIMEOUT}"
+        kind create cluster --config "$config_file" --image kindest/node:v1.32.11 --wait "${KUBECTL_TIMEOUT}"
     fi
 
     log_info "Waiting for nodes to be ready..."
@@ -2264,6 +2275,36 @@ cmd_deploy() {
 # =============================================================================
 # MAIN COMMANDS
 # =============================================================================
+
+# =============================================================================
+# IMAGE PRELOADING — pull 3rd-party images on host Docker, load into Kind
+# Fixes ImagePullBackOff inside Kind (containerd can't always reach Docker Hub)
+# =============================================================================
+THIRDPARTY_IMAGES=(
+    "clickhouse/clickhouse-server:24.8"
+    "neo4j:5.22-community"
+    "ollama/ollama:latest"
+    "curlimages/curl:latest"
+)
+
+preload_images() {
+    local cluster="$1"
+    log_info "Pre-loading 3rd-party images into Kind..."
+    for img in "${THIRDPARTY_IMAGES[@]}"; do
+        if docker exec "${cluster}-control-plane" crictl images 2>/dev/null | grep -q "${img%%:*}"; then
+            log_info "  ✓ ${img} (already in Kind)"
+            continue
+        fi
+        if ! docker image inspect "$img" &>/dev/null; then
+            log_info "  ↓ Pulling ${img}..."
+            docker pull "$img" 2>/dev/null || { log_warn "  ✗ Failed to pull ${img}"; continue; }
+        fi
+        log_info "  → Loading ${img} into Kind..."
+        kind load docker-image "$img" --name "${cluster}" 2>/dev/null || log_warn "  ✗ kind load failed for ${img}"
+    done
+    log_success "3rd-party images preloaded"
+}
+
 cmd_init() {
     print_header "🚀 AIOps Platform v${SCRIPT_VERSION} Initialization"
 
@@ -2487,6 +2528,10 @@ print_access_info() {
 # =============================================================================
 
 cmd_portforward() {
+    # On WSL2 without Kind port mappings, we MUST use port-forward
+    if is_wsl; then
+        log_info "WSL2 mode — using kubectl port-forward (Kind has no port mappings)"
+    fi
     print_header "🔌 Starting Port Forwards (background)"
     local pf_log="${TMP_DIR}/portforwards.log"
     # Kill previous port-forwards from this script
