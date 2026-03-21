@@ -293,38 +293,6 @@ is_wsl && IS_WSL="true"
 # On WSL2, Kind is created without config file. We patch containerd AFTER
 # creation to add Docker Hub mirror. This fixes ALL ImagePullBackOff issues.
 # =============================================================================
-configure_kind_mirrors() {
-    local node="${1}-control-plane"
-    local mirror="https://dh-mirror.gitverse.ru"
-
-    log_info "Configuring containerd mirrors inside Kind node..."
-
-    # Patch containerd config inside the Kind node to add Docker Hub mirror
-    docker exec "${node}" sh -c '
-        CFG=/etc/containerd/config.toml
-        if ! grep -q "dh-mirror.gitverse.ru" "$CFG" 2>/dev/null; then
-            cat >> "$CFG" <<MCFG
-
-[plugins."io.containerd.grpc.v1.cri".registry.mirrors."docker.io"]
-  endpoint = ["https://dh-mirror.gitverse.ru", "https://registry-1.docker.io"]
-MCFG
-            # Signal containerd to reload (PID 1 in Kind node is systemd)
-            systemctl restart containerd 2>/dev/null || kill -HUP $(pidof containerd) || true
-        fi
-    ' 2>/dev/null || true
-
-    # Wait for containerd + kubelet to stabilize
-    sleep 8
-    local retries=0
-    while ! kubectl get nodes 2>/dev/null | grep -q "Ready"; do
-        retries=$((retries + 1))
-        [[ $retries -gt 20 ]] && break
-        sleep 3
-    done
-
-    log_success "Containerd mirror configured inside Kind node"
-}
-
 # All images needed by the platform — pulled on host, loaded into Kind
 PRELOAD_IMAGES=(
     # === Direct deployments from aiops.sh ===
@@ -333,7 +301,7 @@ PRELOAD_IMAGES=(
     "ollama/ollama:latest"
     "curlimages/curl:latest"
     "otel/opentelemetry-collector-contrib:0.147.0"
-    # === Ingress-NGINX (kubectl apply from GitHub) ===
+    # === Ingress-NGINX ===
     "registry.k8s.io/ingress-nginx/controller:v1.12.1"
     "registry.k8s.io/ingress-nginx/kube-webhook-certgen:v1.5.2"
     # === Metrics Server ===
@@ -350,15 +318,19 @@ PRELOAD_IMAGES=(
     "quay.io/argoproj/argocd:v2.13.2"
     # === Argo Rollouts ===
     "quay.io/argoproj/argo-rollouts:latest"
+    # === Helm chart images (Prometheus, Grafana, OTel Operator, Tetragon) ===
+    "quay.io/prometheus/prometheus:v3.2.1"
+    "registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.15.0"
+    "grafana/grafana:11.6.0"
+    "quay.io/cilium/tetragon:v1.3.0"
+    "quay.io/cilium/tetragon-operator:v1.3.0"
 )
 
 preload_images() {
     local cluster="$1"
 
-    # Step 1: Configure mirrors inside Kind node (fixes ALL future pulls)
-    configure_kind_mirrors "${cluster}"
-
-    # Step 2: Preload images via host Docker → kind load
+    # Preload ALL images via host Docker → kind load
+    # (No containerd restart — that kills the cluster)
     log_info "Pre-loading ${#PRELOAD_IMAGES[@]} images into Kind..."
     local loaded=0 failed=0
     for img in "${PRELOAD_IMAGES[@]}"; do
@@ -370,7 +342,7 @@ preload_images() {
         fi
         if ! docker image inspect "$img" &>/dev/null; then
             log_info "  ↓ ${img}..."
-            docker pull "$img" 2>/dev/null || { failed=$((failed + 1)); continue; }
+            timeout 120 docker pull "$img" 2>/dev/null || { log_warn "  ✗ ${img} (timeout/unavailable)"; failed=$((failed + 1)); continue; }
         fi
         log_info "  → ${img}"
         kind load docker-image "$img" --name "${cluster}" 2>/dev/null &&             loaded=$((loaded + 1)) || failed=$((failed + 1))
@@ -989,30 +961,8 @@ create_kind_cluster() {
         # Post-creation: label node for ingress
         kubectl label node "${CLUSTER_NAME}-control-plane" ingress-ready=true --overwrite 2>/dev/null || true
 
-        # Post-creation: configure containerd mirror inside Kind node
-        # (can't use config file, so patch containerd directly)
-        log_info "WSL2: Configuring containerd registry mirror inside Kind node..."
-        docker exec "${CLUSTER_NAME}-control-plane" bash -c '
-            mkdir -p /etc/containerd/certs.d/docker.io
-            cat > /etc/containerd/certs.d/docker.io/hosts.toml << MIRROREOF
-server = "https://registry-1.docker.io"
-
-[host."https://dh-mirror.gitverse.ru"]
-  capabilities = ["pull", "resolve"]
-  skip_verify = false
-MIRROREOF
-            # Also patch legacy mirror config
-            CONF=/etc/containerd/config.toml
-            if [ -f "$CONF" ] && ! grep -q "dh-mirror.gitverse.ru" "$CONF"; then
-                sed -i "/\[plugins\."io\.containerd\.grpc\.v1\.cri"\.registry\.mirrors\]/a\        [plugins."io.containerd.grpc.v1.cri".registry.mirrors."docker.io"]
-          endpoint = ["https://dh-mirror.gitverse.ru", "https://registry-1.docker.io"]" "$CONF" 2>/dev/null || true
-            fi
-            # Restart containerd to apply
-            kill -s SIGHUP $(pgrep containerd | head -1) 2>/dev/null || true
-        ' 2>/dev/null || log_warn "Mirror config failed (non-critical)"
-        sleep 3
-
-        log_success "WSL2 cluster created (v1.32.11, mirror configured)"
+        # All images preloaded via kind load — no containerd restart needed
+        log_success "WSL2 cluster created (v1.32.11, no config patches)"
 
     elif [[ "$provider" == "podman" ]]; then
         log_warn "Podman detected - using systemd-run workaround"
