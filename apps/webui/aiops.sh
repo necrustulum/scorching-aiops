@@ -280,39 +280,96 @@ setup_container_runtime() {
 # =============================================================================
 # DOCKER HUB MIRROR (GitVerse — reliability + Russia-accessible)
 # =============================================================================
+
+# =============================================================================
+# WSL2 flag (set early for use in configure_docker_mirror)
+# =============================================================================
+IS_WSL="false"
+is_wsl && IS_WSL="true"
+
+# =============================================================================
+# IMAGE PRELOADING — pull 3rd-party images on host, load into Kind
+# Fixes ImagePullBackOff inside Kind (containerd may not reach Docker Hub)
+# =============================================================================
+THIRDPARTY_IMAGES=(
+    "clickhouse/clickhouse-server:24.8"
+    "neo4j:5.22-community"
+    "ollama/ollama:latest"
+    "curlimages/curl:latest"
+    "otel/opentelemetry-collector-contrib:0.147.0"
+)
+
+preload_images() {
+    local cluster="$1"
+    log_info "Pre-loading 3rd-party images into Kind cluster..."
+    for img in "${THIRDPARTY_IMAGES[@]}"; do
+        # Check if already in Kind node
+        if docker exec "${cluster}-control-plane" crictl images 2>/dev/null | grep -q "${img%%:*}"; then
+            log_info "  ✓ ${img} (already in Kind)"
+            continue
+        fi
+        # Pull on host Docker (uses mirror from daemon.json)
+        if ! docker image inspect "$img" &>/dev/null; then
+            log_info "  ↓ Pulling ${img}..."
+            docker pull "$img" 2>/dev/null || { log_warn "  ✗ Failed to pull ${img} — will retry inside Kind"; continue; }
+        fi
+        # Load into Kind
+        log_info "  → Loading ${img} into Kind..."
+        kind load docker-image "$img" --name "${cluster}" 2>/dev/null || log_warn "  ✗ kind load failed for ${img}"
+    done
+    log_success "3rd-party images preloaded"
+}
+
 configure_docker_mirror() {
     local daemon_json="/etc/docker/daemon.json"
     local mirror="https://dh-mirror.gitverse.ru"
+    local needs_restart=false
 
-    # Skip if already configured
-    if [[ -f "$daemon_json" ]] && grep -q "dh-mirror.gitverse.ru" "$daemon_json" 2>/dev/null; then
-        return 0
-    fi
+    log_info "Configuring Docker daemon (mirror + runtime safety)..."
 
-    log_info "Configuring Docker Hub mirror (${mirror})..."
-
-    if [[ -f "$daemon_json" ]]; then
-        if command -v python3 &>/dev/null; then
-            sudo python3 << MIRROREOF
-import json
+    if [[ -f "$daemon_json" ]] && command -v python3 &>/dev/null; then
+        sudo python3 << MIRROREOF
+import json, sys
 with open("${daemon_json}") as f:
     cfg = json.load(f)
+changed = False
+
+# Add mirror if missing
 m = cfg.get("registry-mirrors", [])
 if "${mirror}" not in m:
     m.insert(0, "${mirror}")
     cfg["registry-mirrors"] = m
+    changed = True
+
+# WSL2 FIX: Remove nvidia default-runtime (breaks Kind kubelet)
+# GPU on WSL2 works via /dev/dxg — nvidia runtime is not needed
+if "${IS_WSL}" == "true":
+    if cfg.get("default-runtime") == "nvidia":
+        del cfg["default-runtime"]
+        changed = True
+        print("Removed nvidia default-runtime (WSL2 Kind fix)")
+    if "runtimes" in cfg and "nvidia" in cfg["runtimes"]:
+        del cfg["runtimes"]["nvidia"]
+        if not cfg["runtimes"]:
+            del cfg["runtimes"]
+        changed = True
+
+if changed:
     with open("${daemon_json}", "w") as f:
         json.dump(cfg, f, indent=2)
+    sys.exit(42)  # signal restart needed
 MIRROREOF
-        else
-            return 0
-        fi
-    else
+        [[ $? -eq 42 ]] && needs_restart=true
+    elif [[ ! -f "$daemon_json" ]]; then
         echo "{\"registry-mirrors\":[\"${mirror}\"]}" | sudo tee "$daemon_json" > /dev/null
+        needs_restart=true
     fi
 
-    sudo systemctl reload docker 2>/dev/null || sudo service docker reload 2>/dev/null || true
-    log_success "Docker Hub mirror configured: ${mirror}"
+    if $needs_restart; then
+        sudo systemctl restart docker 2>/dev/null || sudo service docker restart 2>/dev/null || true
+        sleep 3
+        log_success "Docker daemon reconfigured (mirror + runtime)"
+    fi
 }
 
 # =============================================================================
@@ -423,36 +480,19 @@ setup_nvidia_gpu() {
         return 0
     fi
 
-    # Check if already configured
-    local current_runtime
-    current_runtime=$(docker info --format '{{.DefaultRuntime}}' 2>/dev/null || echo "runc")
-    if [[ "$current_runtime" == "nvidia" ]]; then
-        log_success "Docker NVIDIA runtime already active — GPU passthrough enabled"
+    # WSL2: GPU passthrough works via /dev/dxg — NEVER set nvidia as default runtime
+    # (nvidia default-runtime breaks Kind kubelet on WSL2)
+    if is_wsl; then
+        log_success "WSL2 + GPU: ${gpu_name} (${gpu_mem}) — passthrough via /dev/dxg"
         GPU_AVAILABLE=true
         return 0
     fi
 
-    # WSL2: GPU passthrough works via /dev/dxg, no nvidia runtime config needed
-    if is_wsl; then
-        # ✅ FIX: Remove nvidia as default Docker runtime — it breaks Kind on WSL2
-        if [ -f /etc/docker/daemon.json ] && python3 -c "
-import json
-with open('/etc/docker/daemon.json') as f:
-    print('yes' if json.load(f).get('default-runtime') == 'nvidia' else 'no')
-" 2>/dev/null | grep -q "yes"; then
-            log_warn "Removing nvidia as default Docker runtime (breaks Kind on WSL2)"
-            sudo python3 -c "
-import json
-with open('/etc/docker/daemon.json') as f:
-    cfg = json.load(f)
-cfg.pop('default-runtime', None)
-with open('/etc/docker/daemon.json', 'w') as f:
-    json.dump(cfg, f, indent=2)
-" 2>/dev/null
-            sudo service docker restart 2>/dev/null || true
-            sleep 3
-        fi
-        log_success "WSL2 + GPU: ${gpu_name} (${gpu_mem}) — passthrough via /dev/dxg"
+    # Native Linux: Check if already configured
+    local current_runtime
+    current_runtime=$(docker info --format '{{.DefaultRuntime}}' 2>/dev/null || echo "runc")
+    if [[ "$current_runtime" == "nvidia" ]]; then
+        log_success "Docker NVIDIA runtime already active — GPU passthrough enabled"
         GPU_AVAILABLE=true
         return 0
     fi
@@ -723,29 +763,40 @@ force_delete_kind_cluster() {
 # =============================================================================
 generate_kind_config() {
     local config_file="${TMP_DIR}/kind-config-${CLUSTER_NAME}.yaml"
-    
-    # ✅ Ensure directory exists
     mkdir -p "${TMP_DIR}"
-    
-    # ✅ Detect WSL2 — use minimal config (no cgroup overrides, no port mappings)
-    # Port mappings break Kind on WSL2 when ports are transiently busy
-    # Access services via: kubectl port-forward svc/ingress-nginx-controller -n ingress-nginx 80:80
+
     if is_wsl; then
-        log_info "WSL2 detected — using minimal Kind config (no cgroup overrides)"
+        # ═══════════════════════════════════════════════════════════════
+        # WSL2: Minimal config — NO cgroup overrides, NO kubeadmPatches
+        # Root cause: WSL2 kernel cgroup layout differs from native Linux
+        # cgroupRoot:/kubelet and cgroup-driver overrides crash kubelet
+        # ═══════════════════════════════════════════════════════════════
         cat > "$config_file" <<EOF
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: ${CLUSTER_NAME}
-
-# Docker Hub mirror for Russia/slow networks
 containerdConfigPatches:
 - |-
   [plugins."io.containerd.grpc.v1.cri".registry.mirrors."docker.io"]
     endpoint = ["https://dh-mirror.gitverse.ru", "https://registry-1.docker.io"]
-
 nodes:
 - role: control-plane
+  kubeadmConfigPatches:
+  - |
+    kind: InitConfiguration
+    nodeRegistration:
+      kubeletExtraArgs:
+        node-labels: "ingress-ready=true"
   extraPortMappings:
+  - containerPort: 80
+    hostPort: ${HTTP_PORT}
+    protocol: TCP
+  - containerPort: 443
+    hostPort: ${HTTPS_PORT}
+    protocol: TCP
+  - containerPort: 8080
+    hostPort: ${APP_PORT}
+    protocol: TCP
   - containerPort: 30000
     hostPort: 30000
     protocol: TCP
@@ -753,9 +804,11 @@ nodes:
     hostPort: 31000
     protocol: TCP
 EOF
+        log_info "Generated WSL2 Kind config (minimal, no cgroup overrides)"
     else
-        # ALT Atomic / native Linux — full config with cgroup tuning
-        log_info "Generated full Kind config (ALT Atomic compatible)"
+        # ═══════════════════════════════════════════════════════════════
+        # Native Linux / ALT Atomic: Full config with cgroup settings
+        # ═══════════════════════════════════════════════════════════════
         cat > "$config_file" <<EOF
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
@@ -765,10 +818,8 @@ networking:
   podSubnet: "10.244.0.0/16"
   serviceSubnet: "10.96.0.0/12"
   kubeProxyMode: "ipvs"
-
 featureGates:
   KubeletInUserNamespace: true
-
 containerdConfigPatches:
 - |-
   [plugins."io.containerd.grpc.v1.cri"]
@@ -778,7 +829,6 @@ containerdConfigPatches:
     SystemdCgroup = true
   [plugins."io.containerd.grpc.v1.cri".registry.mirrors."docker.io"]
     endpoint = ["https://dh-mirror.gitverse.ru", "https://registry-1.docker.io"]
-
 nodes:
 - role: control-plane
   kubeadmConfigPatches:
@@ -821,15 +871,10 @@ nodes:
     hostPort: 31000
     protocol: TCP
 EOF
+        log_info "Generated Kind config (ALT Atomic / native Linux)"
     fi
-    
-    # ✅ Verify file was created
-    if [[ ! -f "$config_file" ]]; then
-        log_error "Failed to create Kind config file: $config_file"
-        exit 1
-    fi
-    
-    log_info "Generated minimal Kind config (ALT Atomic/WSL2 compatible)"
+
+    [[ ! -f "$config_file" ]] && { log_error "Failed to create Kind config"; exit 1; }
     echo "$config_file"
 }
 
@@ -848,7 +893,7 @@ fix_kind_with_podman() {
     systemd-run --scope --user \
         kind create cluster \
         --config "$config_file" \
-        --image kindest/node:v1.32.11 \
+        --image kindest/node:v1.35.0 \
         --wait "${KUBECTL_TIMEOUT}"
     
     local exit_code=$?
@@ -894,7 +939,9 @@ create_kind_cluster() {
         fix_kind_with_podman "$config_file"
     else
         # Docker: ALWAYS show output for progress visibility
-        kind create cluster --config "$config_file" --image kindest/node:v1.32.11 --wait "${KUBECTL_TIMEOUT}"
+        local node_image="kindest/node:v1.35.0"
+        is_wsl && node_image="kindest/node:v1.32.11"
+        kind create cluster --config "$config_file" --image "$node_image" --wait "${KUBECTL_TIMEOUT}"
     fi
 
     log_info "Waiting for nodes to be ready..."
@@ -2275,36 +2322,6 @@ cmd_deploy() {
 # =============================================================================
 # MAIN COMMANDS
 # =============================================================================
-
-# =============================================================================
-# IMAGE PRELOADING — pull 3rd-party images on host Docker, load into Kind
-# Fixes ImagePullBackOff inside Kind (containerd can't always reach Docker Hub)
-# =============================================================================
-THIRDPARTY_IMAGES=(
-    "clickhouse/clickhouse-server:24.8"
-    "neo4j:5.22-community"
-    "ollama/ollama:latest"
-    "curlimages/curl:latest"
-)
-
-preload_images() {
-    local cluster="$1"
-    log_info "Pre-loading 3rd-party images into Kind..."
-    for img in "${THIRDPARTY_IMAGES[@]}"; do
-        if docker exec "${cluster}-control-plane" crictl images 2>/dev/null | grep -q "${img%%:*}"; then
-            log_info "  ✓ ${img} (already in Kind)"
-            continue
-        fi
-        if ! docker image inspect "$img" &>/dev/null; then
-            log_info "  ↓ Pulling ${img}..."
-            docker pull "$img" 2>/dev/null || { log_warn "  ✗ Failed to pull ${img}"; continue; }
-        fi
-        log_info "  → Loading ${img} into Kind..."
-        kind load docker-image "$img" --name "${cluster}" 2>/dev/null || log_warn "  ✗ kind load failed for ${img}"
-    done
-    log_success "3rd-party images preloaded"
-}
-
 cmd_init() {
     print_header "🚀 AIOps Platform v${SCRIPT_VERSION} Initialization"
 
@@ -2528,10 +2545,6 @@ print_access_info() {
 # =============================================================================
 
 cmd_portforward() {
-    # On WSL2 without Kind port mappings, we MUST use port-forward
-    if is_wsl; then
-        log_info "WSL2 mode — using kubectl port-forward (Kind has no port mappings)"
-    fi
     print_header "🔌 Starting Port Forwards (background)"
     local pf_log="${TMP_DIR}/portforwards.log"
     # Kill previous port-forwards from this script
