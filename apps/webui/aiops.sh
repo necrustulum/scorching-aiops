@@ -787,24 +787,9 @@ nodes:
     nodeRegistration:
       kubeletExtraArgs:
         node-labels: "ingress-ready=true"
-  extraPortMappings:
-  - containerPort: 80
-    hostPort: ${HTTP_PORT}
-    protocol: TCP
-  - containerPort: 443
-    hostPort: ${HTTPS_PORT}
-    protocol: TCP
-  - containerPort: 8080
-    hostPort: ${APP_PORT}
-    protocol: TCP
-  - containerPort: 30000
-    hostPort: 30000
-    protocol: TCP
-  - containerPort: 31000
-    hostPort: 31000
-    protocol: TCP
 EOF
-        log_info "Generated WSL2 Kind config (minimal, no cgroup overrides)"
+        # WSL2: Port mappings crash kubelet — use kubectl port-forward instead
+        log_info "Generated WSL2 Kind config (minimal, no cgroup/port overrides)"
     else
         # ═══════════════════════════════════════════════════════════════
         # Native Linux / ALT Atomic: Full config with cgroup settings
@@ -927,21 +912,40 @@ create_kind_cluster() {
         fi
     fi
 
-    local config_file
-    config_file=$(generate_kind_config)
-
     log_info "Creating cluster (may take 10-20 minutes on slow networks)..."
     log_warn "First run: Downloading node image (~1GB) - this may take 5-15 minutes!"
-    
-    # ✅ FIX: Use systemd-run for podman to workaround Delegate=yes issue
-    if [[ "$provider" == "podman" ]]; then
+
+    if is_wsl; then
+        # ═══════════════════════════════════════════════════════════════
+        # WSL2: Create cluster WITHOUT config file
+        # PROVEN: `kind create cluster --image v1.32.11` works on WSL2
+        # ANY kubeadmConfigPatches (even node-labels) crash kubelet
+        # Port access via kubectl port-forward after deployment
+        # ═══════════════════════════════════════════════════════════════
+        log_info "WSL2: Creating cluster without config (kubelet-safe mode)"
+        kind create cluster \
+            --name "${CLUSTER_NAME}" \
+            --image "kindest/node:v1.32.11" \
+            --wait "${KUBECTL_TIMEOUT}"
+
+        # Post-creation: label node for ingress
+        kubectl label node "${CLUSTER_NAME}-control-plane" ingress-ready=true --overwrite 2>/dev/null || true
+        log_success "WSL2 cluster created (v1.32.11, no config patches)"
+
+    elif [[ "$provider" == "podman" ]]; then
         log_warn "Podman detected - using systemd-run workaround"
+        local config_file
+        config_file=$(generate_kind_config)
         fix_kind_with_podman "$config_file"
+
     else
-        # Docker: ALWAYS show output for progress visibility
-        local node_image="kindest/node:v1.35.0"
-        is_wsl && node_image="kindest/node:v1.32.11"
-        kind create cluster --config "$config_file" --image "$node_image" --wait "${KUBECTL_TIMEOUT}"
+        # Native Linux / ALT Atomic: use full config
+        local config_file
+        config_file=$(generate_kind_config)
+        kind create cluster \
+            --config "$config_file" \
+            --image "kindest/node:v1.35.0" \
+            --wait "${KUBECTL_TIMEOUT}"
     fi
 
     log_info "Waiting for nodes to be ready..."
