@@ -334,9 +334,9 @@ preload_images() {
     log_info "Pre-loading ${#PRELOAD_IMAGES[@]} images into Kind..."
     local loaded=0 failed=0
     for img in "${PRELOAD_IMAGES[@]}"; do
-        local short="${img##*/}"
-        short="${short%%:*}"
-        if docker exec "${cluster}-control-plane" crictl images 2>/dev/null | grep -q "${short}"; then
+        # Check if image already loaded (use full repo path to avoid false matches)
+        local check_name="${img%%:*}"  # e.g. registry.k8s.io/ingress-nginx/controller
+        if docker exec "${cluster}-control-plane" crictl images 2>/dev/null | grep -qF "${check_name}"; then
             loaded=$((loaded + 1))
             continue
         fi
