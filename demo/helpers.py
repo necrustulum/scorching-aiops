@@ -12,7 +12,11 @@ def cmd_format_llm():
     """Format direct Ollama response"""
     d = json.load(sys.stdin)
     t = d.get('message', {}).get('content', '...')
+    original = t
     t = strip_think(t)
+    # If stripping removed everything, show truncated original (without XML tags)
+    if not t and original:
+        t = re.sub(r'</?think>', '', original).strip()[:500]
     print(t if t else '(модель генерирует ответ...)')
 
 def cmd_format_chat():
