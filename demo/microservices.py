@@ -188,14 +188,17 @@ def run_orchestrator():
     # LLM call
     try:
         r = httpx.post(f"{OLL}/api/chat", json={
-            "model": MDL, "stream": False,
+            "model": MDL, "stream": False, "think": False,
             "options": {"num_predict": 256},
             "messages": [
-                {"role":"system","content":"You are an SRE AI agent. Given incident context from Neo4j graph, output a JSON remediation plan. /no_think"},
+                {"role":"system","content":"Ты SRE-агент. Верни только JSON: {\"strategy\":\"..\",\"target_service\":\"..\",\"reason\":\"..\"}"},
                 {"role":"user","content":f"Incident {target}. Context: {context_str}. Output JSON: {{\"strategy\": \"...\", \"target_service\": \"...\", \"reason\": \"...\"}}"}
             ]
         }, timeout=120)
         llm_response = r.json()["message"]["content"]
+        # Parse thinking mode: answer is after </think>
+        if "</think>" in llm_response:
+            llm_response = llm_response.split("</think>", 1)[1].strip()
         log.info(f"  LLM plan: {llm_response[:300]}")
     except Exception as e:
         llm_response = '{"strategy":"restart_pod","target_service":"payment-service","reason":"OOMKilled - memory leak"}'
@@ -361,3 +364,5 @@ if __name__ == "__main__":
     else:
         print(f"Usage: python microservices.py <{'|'.join(services.keys())}>")
         sys.exit(1)
+
+
