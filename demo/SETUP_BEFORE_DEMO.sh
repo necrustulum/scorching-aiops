@@ -77,24 +77,21 @@ else
     warn "Ollama не ответил — запусти вручную: OLLAMA_HOST=0.0.0.0:11434 ollama serve &"
 fi
 
-step "Загрузка модели qwen3.5:2b..."
-ollama pull qwen3.5:2b 2>&1 | tail -1
+step "Загрузка модели gemma4:e2b..."
+ollama pull gemma4:e2b 2>&1 | tail -1
 
 # Прогрев модели — важно для быстрых ответов в demo
 step "Прогрев модели (загрузка в VRAM, ~45s)..."
 WARM=$(curl -s --max-time 120 http://localhost:11434/api/chat \
   -H "Content-Type: application/json" \
-  -d '{"model":"qwen3.5:2b","stream":false,"think":false,
+  -d '{"model":"gemma4:e2b","stream":false,"think":false,
        "options":{"num_predict":20},
        "messages":[{"role":"user","content":"Скажи: готов"}]}' 2>/dev/null)
 WARM_TEXT=$(echo "$WARM" | python3 -c "
 import json,sys
 d=json.load(sys.stdin)
-# Check both content and thinking fields
 t=d.get('message',{}).get('content','')
-if not t: t=d.get('message',{}).get('thinking','')
-if '</think>' in t: t=t.split('</think>')[-1]
-print(t.strip()[:60] or 'модель загружена (пустой ответ при think:false — норма)')
+print(t.strip()[:60] or 'модель загружена')
 " 2>/dev/null || echo "(ошибка парсинга)")
 ok "Модель прогрета: '$WARM_TEXT'"
 
