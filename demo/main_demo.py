@@ -11,7 +11,7 @@ Scorching AIOps — Demo Backend v4.0 (ReAct + OAPAV)
 Модель: gemma4:e2b (Google Gemma 4, нативный tool calling в Ollama)
 """
 
-import json, logging, os, random, subprocess, tempfile, uuid
+import asyncio, json, logging, os, random, subprocess, tempfile, uuid
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -55,8 +55,18 @@ async def neo(cypher: str):
 
 # ── kubectl helper ──────────────────────────────────────────────────────────
 def kubectl(*args, timeout=20) -> tuple[int, str]:
-    """Запуск kubectl с правильным kubeconfig и insecure TLS"""
-    cmd = ["kubectl"] + list(args) + ["--insecure-skip-tls-verify=true"]
+    """Запуск kubectl с правильным kubeconfig и insecure TLS.
+    --insecure-skip-tls-verify=true вставляется ПЕРЕД -- разделителем,
+    чтобы не попасть в аргументы команды внутри пода (psql, bash, etc.)
+    """
+    args_list = list(args)
+    insecure = "--insecure-skip-tls-verify=true"
+    # Вставляем insecure перед -- если он есть, иначе добавляем в конец kubectl части
+    if "--" in args_list:
+        dd_idx = args_list.index("--")
+        cmd = ["kubectl"] + args_list[:dd_idx] + [insecure] + args_list[dd_idx:]
+    else:
+        cmd = ["kubectl"] + args_list + [insecure]
     env = {**os.environ, "KUBECONFIG": KC}
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
     out = (r.stdout + r.stderr).strip()
@@ -69,11 +79,111 @@ def _strip_think(text: str) -> str:
         return after if after else text
     return text.strip()
 
+def _parse_gemma4_args(s: str) -> dict:
+    """Парсит gemma4 call аргументы: key:<|"|>val<|"|>, nested:{k:v}, num:5"""
+    result = {}
+    s = s.strip()
+    i = 0
+    while i < len(s):
+        while i < len(s) and s[i] in ' ,\n\r\t': i += 1
+        if i >= len(s): break
+        key_end = s.find(':', i)
+        if key_end == -1: break
+        key = s[i:key_end].strip()
+        i = key_end + 1
+        while i < len(s) and s[i] == ' ': i += 1
+        if i >= len(s): break
+        if s[i] == '{':
+            depth, j = 1, i + 1
+            while j < len(s) and depth > 0:
+                if s[j] == '{': depth += 1
+                elif s[j] == '}': depth -= 1
+                j += 1
+            value = _parse_gemma4_args(s[i+1:j-1])
+            i = j
+        elif s[i:i+5] == '<|"|>':
+            end = s.find('<|"|>', i + 5)
+            value = s[i+5:end] if end != -1 else s[i+5:].rstrip('<|"| >')
+            i = end + 5 if end != -1 else len(s)
+        elif s[i] == '"':
+            j = i + 1
+            while j < len(s) and s[j] != '"':
+                if s[j] == '\\': j += 1
+                j += 1
+            value = s[i+1:j]; i = j + 1
+        elif s[i] == '[':
+            end = s.find(']', i)
+            value = s[i:end+1] if end != -1 else []; i = (end+1) if end != -1 else len(s)
+        else:
+            j = i
+            while j < len(s) and s[j] not in ',}': j += 1
+            raw = s[i:j].strip()
+            if raw == 'true': value = True
+            elif raw == 'false': value = False
+            elif raw == 'null': value = None
+            else:
+                try: value = int(raw)
+                except:
+                    try: value = float(raw)
+                    except: value = raw
+            i = j
+        if key: result[key] = value
+    return result
+
+
+def _extract_tool_calls_from_content(text: str) -> list:
+    """
+    Fallback парсер — Ollama bug #15539.
+    Gemma4 кладёт call:func_name{} в content вместо tool_calls.
+    """
+    import re
+    if not text: return []
+    tool_calls = []
+    i = 0
+    while i < len(text):
+        m = re.search(r'call:(\w+)\{', text[i:])
+        if not m: break
+        func_name = m.group(1)
+        brace_start = i + m.end()
+        depth, pos = 1, brace_start
+        while pos < len(text) and depth > 0:
+            if text[pos] == '{': depth += 1
+            elif text[pos] == '}': depth -= 1
+            pos += 1
+        args = _parse_gemma4_args(text[brace_start:pos-1])
+        if func_name:
+            tool_calls.append({"function": {"name": func_name, "arguments": args},
+                               "id": f"call_{func_name[:8]}"})
+        i = i + m.start() + 1
+    if tool_calls:
+        log.info(f"[LLM] Recovered {len(tool_calls)} call(s) via gemma4 parser: "
+                 + ", ".join(tc["function"]["name"] for tc in tool_calls))
+        return tool_calls
+    try:
+        import json as _j
+        jm = re.search(r'\{"tool_calls"\s*:\s*\[.*?\]\s*\}', text, re.DOTALL)
+        if jm:
+            d = _j.loads(jm.group(0))
+            if d.get("tool_calls"): return d["tool_calls"]
+    except Exception: pass
+    return []
+
 async def _llm(messages: list, tools: list = None, num_predict: int = 600) -> dict:
+    """
+    LLM call к Ollama.
+    ВАЖНО: НЕ передаём think:false — это ломает gemma4 tool call парсер (Ollama bug #15539).
+    Вместо этого используем _strip_think() для очистки <think>...</think> из ответа.
+    """
     payload = {
         "model": MDL, "stream": False,
-        "options": {"num_predict": num_predict},
+        "options": {
+            "num_predict": num_predict,
+            "num_ctx": 16384,
+            "temperature": 0.1,
+        },
         "messages": messages
+        # НЕ передаём "think": false — ломает tool call парсер при наличии system prompt
+        # Ollama GitHub issue #15539
     }
     if tools:
         payload["tools"] = tools
@@ -83,13 +193,28 @@ async def _llm(messages: list, tools: list = None, num_predict: int = 600) -> di
             r.raise_for_status()
             d = r.json()
             msg = d.get("message", {})
+            prompt_tokens = d.get("prompt_eval_count", 0)
+            raw_content = msg.get("content", "") or ""
+            tool_calls = msg.get("tool_calls", []) or []
+
+            # Fallback: Ollama bug #15539 — tool_calls пусты, парсим из content
+            if not tool_calls and raw_content and "call:" in raw_content:
+                log.warning(f"[LLM] Ollama bug #15539: tool_calls empty, trying fallback parser. Content: {raw_content[:100]}")
+                tool_calls = _extract_tool_calls_from_content(raw_content)
+                if tool_calls:
+                    log.info(f"[LLM] ✅ Recovered {len(tool_calls)} tool call(s): {[tc['function']['name'] for tc in tool_calls]}")
+                    raw_content = ""
+                else:
+                    log.error(f"[LLM] ❌ Fallback parser FAILED for: {raw_content[:200]}")
+
             return {
-                "content": _strip_think(msg.get("content", "") or ""),
-                "tool_calls": msg.get("tool_calls", []),
+                "content": _strip_think(raw_content),
+                "prompt_tokens": prompt_tokens,
+                "tool_calls": tool_calls,
             }
     except Exception as e:
         log.error(f"LLM error: {e}")
-        return {"content": "", "tool_calls": []}
+        return {"content": "", "tool_calls": [], "prompt_tokens": 0}
 
 # ═══════════════════════════════════════════════════════════════════════════
 #  ИНСТРУМЕНТЫ АГЕНТА — 6 штук
@@ -160,6 +285,59 @@ TOOLS = [
             "command": {"type":"string","description":"kubectl команда без 'kubectl', например: 'describe pod postgres-0 -n demo' или 'delete statefulset postgres -n demo --cascade=foreground'"},
             "namespace": {"type":"string","description":"namespace (по умолч. demo)"}
         }}
+    }},
+    {"type":"function","function":{
+        "name": "bash_exec",
+        "description": (
+            "Full-stack bash tool — как bash у Claude Code. Выполняет ЛЮБУЮ команду без ограничений.\n"
+            "Файловая система: ls, find, mkdir, touch, mv, cp, rm, cat, head, tail, wc, stat, chmod\n"
+            "Git: git status, git diff, git log, git add, git commit, git push, git branch, git checkout\n"
+            "Поиск: grep, rg, ag, awk, sed, sort, uniq, cut, tr\n"
+            "Пакеты/сборка: npm, yarn, pip, poetry, cargo, go build, make, cmake, mvn\n"
+            "GitHub CLI: gh pr create, gh issue list, gh run watch, gh repo clone\n"
+            "Сеть: curl, wget, nc, netstat, ss, ping, nslookup, dig, host\n"
+            "Docker: docker ps, docker logs, docker exec, docker-compose, docker images, docker build\n"
+            "Python: python3, pytest, ruff, mypy, black, pip install\n"
+            "Node: node, npm run, jest, eslint, tsc, npx\n"
+            "Система: ps, df, free, uname, env, which, date, echo, printf, sleep\n"
+            "Kubernetes: k3d, helm (для kubectl → используй kubectl_exec)"
+        ),
+        "parameters": {"type":"object","required":["command"],"properties":{
+            "command": {"type":"string","description":"Любая bash команда: 'curl -s http://localhost:30080', 'git status', 'docker ps', 'npm run test', 'python3 script.py', 'ls -la'"},
+            "timeout": {"type":"integer","description":"таймаут сек (умолч. 60)"},
+            "workdir": {"type":"string","description":"рабочая директория (умолч. ~)"}
+        }}
+    }},
+    {"type":"function","function":{
+        "name": "web_search",
+        "description": (
+            "Поиск в интернете через DuckDuckGo. Используй для:\n"
+            "- Документации: psql синтаксис, kubectl команды, nginx конфиг\n"
+            "- Примеров кода: как сделать X в kubernetes/postgres/nginx\n"
+            "- Ошибок: что значит 'ERROR: unterminated quoted string'\n"
+            "- Любых вопросов где нужна актуальная информация\n"
+            "Примеры: web_search('kubectl exec psql -c SQL syntax')\n"
+            "         web_search('psql ERROR unterminated quoted string fix')"
+        ),
+        "parameters": {"type":"object","required":["query"],"properties":{
+            "query": {"type":"string","description":"поисковый запрос на английском для лучших результатов"},
+            "max_results": {"type":"integer","description":"количество результатов (умолч. 4)"}
+        }}
+    }},
+    {"type":"function","function":{
+        "name": "write_to_pod",
+        "description": (
+            "Записать произвольный текст/HTML/конфиг в файл внутри kubernetes пода. "
+            "Использует kubectl cp (НЕТ проблем с кавычками и спецсимволами!). "
+            "ИСПОЛЬЗУЙ для: создания HTML страниц в nginx, записи конфигов, создания файлов. "
+            "НЕ нужно экранировать кавычки — content передаётся как есть."
+        ),
+        "parameters": {"type":"object","required":["pod_name","content"],"properties":{
+            "pod_name": {"type":"string","description":"имя пода, например: nginx-demo-599d869f79-wvj2b"},
+            "content":  {"type":"string","description":"содержимое файла (HTML, текст, конфиг) без экранирования"},
+            "path":     {"type":"string","description":"путь в поде (умолч. /usr/share/nginx/html/index.html)"},
+            "namespace":{"type":"string","description":"namespace (умолч. demo)"}
+        }}
     }}
 ]
 
@@ -222,6 +400,17 @@ def _tool_generate_manifest(service_name: str, image: str,
     LLM рассуждает ЧТО развернуть -> код надёжно генерирует КАК.
     """
     env_vars = env_vars or {}
+    # Auto-detect StatefulSet для баз данных
+    db_names = {"postgres", "postgresql", "mysql", "mariadb", "mongodb", "redis", "cassandra"}
+    if any(db in service_name.lower() for db in db_names) and kind == "Deployment":
+        kind = "StatefulSet"
+        log.info(f"[manifest] Auto-detected DB service '{service_name}' → StatefulSet")
+    # Auto-add postgres env vars если не переданы
+    if "postgres" in service_name.lower() and not env_vars:
+        env_vars = {"POSTGRES_DB": "aiops", "POSTGRES_USER": "aiops", "POSTGRES_PASSWORD": "aiops123"}
+        log.info(f"[manifest] Auto-added postgres env_vars for '{service_name}'")    # Автоматически назначаем правильный порт
+    if "postgres" in service_name.lower() and port == 80:
+        port = 5432
     # Автоматически назначаем NodePort если не указан
     # Разные сервисы получают разные порты
     if not node_port or node_port == 0:
@@ -376,94 +565,530 @@ async def _tool_trigger_remediation(incident_id: str, strategy: str, service: st
     except: pass
     return f"Ремедиация выполнена: {cmd_id} → {strategy} для {service} → success ({ttr//1000}s)"
 
+# Команды которые НЕ являются kubectl subcommands
+_LINUX_CMDS = {
+    "cat", "ls", "mkdir", "touch", "mv", "cp", "rm", "echo", "find",
+    "grep", "head", "tail", "curl", "wget", "ping", "python3", "python",
+    "bash", "sh", "psql", "mysql", "redis-cli", "npm", "node", "pip",
+    "apt", "apt-get", "apk", "yum", "dnf", "which", "env", "printenv",
+    "chmod", "chown", "df", "free", "ps", "top", "netstat", "ss",
+    "date", "hostname", "uname", "id", "whoami",
+}
+
 async def _tool_kubectl_exec(command: str, namespace: str = "demo") -> str:
-    """Выполняет произвольную kubectl команду. Для самолечения — delete + recreate."""
+    """
+    Выполняет kubectl команду, включая exec внутри подов.
+    Использует shlex.split для правильной обработки кавычек (psql SQL).
+
+    ПРАВИЛЬНО: exec postgres-0 -- psql -U aiops -d aiops -c 'SELECT * FROM users;'
+    ПРАВИЛЬНО: exec nginx-demo-xxx -- cat /usr/share/nginx/html/index.html
+    ПРАВИЛЬНО: get pods -n demo
+
+    НЕПРАВИЛЬНО (автоисправляется): cat /path  → exec <pod> -- cat /path
+    НЕПРАВИЛЬНО (автоисправляется): curl http:// → используй bash_exec
+    """
+    import shlex
     try:
-        # Парсим команду
-        parts = command.strip().split()
-        # Добавляем -n namespace если не указан и команда про ресурсы
-        has_ns = "-n" in parts or "--namespace" in parts or "namespace" in command
-        ns_cmds = {"get", "describe", "delete", "logs", "apply", "patch", "scale",
-                   "rollout", "exec", "port-forward", "label", "annotate"}
-        if parts and parts[0] in ns_cmds and not has_ns and namespace:
-            parts = parts + ["-n", namespace]
-        rc, out = kubectl(*parts, timeout=30)
+        cmd = command.strip()
+        if cmd.startswith("kubectl "):
+            cmd = cmd[8:]
+
+        try:
+            parts = shlex.split(cmd)
+        except ValueError:
+            parts = cmd.split()
+
+        if not parts:
+            return "Пустая команда"
+
+        first = parts[0].lower()
+
+        # ── AUTO-CORRECT: linux команды без pod → перенаправляем ──────────────
+        if first in _LINUX_CMDS and first not in {"get","describe","delete",
+                                                    "logs","apply","patch","scale",
+                                                    "rollout","exec","port-forward",
+                                                    "label","annotate","cp","wait",
+                                                    "set","create","edit","top"}:
+            if first == "curl":
+                # curl лучше запускать через bash_exec на хосте
+                # или через exec внутри пода
+                return (
+                    f"AUTO-REDIRECT: 'curl' — не kubectl команда.\n"
+                    f"ВАРИАНТ 1 (проверить с хоста): используй bash_exec '{cmd}'\n"
+                    f"ВАРИАНТ 2 (внутри пода): kubectl_exec 'exec <pod-name> -- {cmd}'\n"
+                    f"СОВЕТ: curl http://localhost:30080 не работает из Docker-сети.\n"
+                    f"       Используй ClusterIP: сначала get_cluster_status, найди CLUSTER-IP сервиса nginx-demo,\n"
+                    f"       потом bash_exec 'curl -s http://<CLUSTER-IP>:80'"
+                )
+            # Другие linux команды — автоматически оборачиваем в exec
+            # Находим первый подходящий под
+            rc_pods, pods_out = kubectl("get", "pods", "-n", namespace, "--no-headers",
+                                        "-o", "custom-columns=NAME:.metadata.name,STATUS:.status.phase",
+                                        timeout=10)
+            running_pods = [
+                line.split()[0] for line in pods_out.strip().splitlines()
+                if len(line.split()) >= 2 and line.split()[1] == "Running"
+            ]
+            # Выбираем подходящий под по контексту
+            target_pod = None
+            cmd_lower = cmd.lower()
+            for pod in running_pods:
+                if any(hint in pod for hint in ["nginx", "web", "app", "frontend"]):
+                    if first in {"cat", "ls", "echo", "mkdir", "touch"}:
+                        if "/nginx" in cmd_lower or "/html" in cmd_lower or "/usr" in cmd_lower:
+                            target_pod = pod
+                            break
+            if not target_pod and running_pods:
+                target_pod = running_pods[0]
+
+            if target_pod:
+                fixed_cmd = f"exec {target_pod} -n {namespace} -- {cmd}"
+                rc, out = kubectl("exec", target_pod, "-n", namespace, "--", *parts, timeout=30)
+                if not out.strip():
+                    out = f"Выполнено (exit {rc})"
+                return (
+                    f"AUTO-FIXED: '{cmd}' → kubectl exec {target_pod} -- {cmd}\n"
+                    f"(Следующий раз используй: kubectl_exec 'exec {target_pod} -- {cmd}')\n\n"
+                    f"{out}"
+                )
+            else:
+                return (
+                    f"AUTO-REDIRECT: '{first}' — linux команда, не kubectl subcommand.\n"
+                    f"Используй: kubectl_exec 'exec <pod-name> -- {cmd}'\n"
+                    f"Найди поды: kubectl_exec 'get pods -n {namespace}'"
+                )
+
+        # ── Стандартный kubectl ───────────────────────────────────────────────
+        has_ns = "-n" in parts or "--namespace" in parts
+        ns_cmds = {"get","describe","delete","logs","apply","patch","scale",
+                   "rollout","exec","port-forward","label","annotate","cp","wait"}
+        if parts[0] in ns_cmds and not has_ns and namespace:
+            if "--" in parts:
+                idx_dd = parts.index("--")
+                parts = parts[:idx_dd] + ["-n", namespace] + parts[idx_dd:]
+            else:
+                parts = parts + ["-n", namespace]
+
+        rc, out = kubectl(*parts, timeout=60)
         if not out.strip():
-            out = f"Команда выполнена (exit code {rc})"
-        return "kubectl " + command + ":\n" + out
+            out = f"Выполнено (exit {rc})"
+        return "kubectl " + command + "\n" + out
     except Exception as e:
         return f"kubectl ошибка: {e}"
 
+async def _tool_bash_exec(command: str, timeout: int = 60, workdir: str = None) -> str:
+    """
+    Full-stack bash tool — как bash у Claude Code.
+
+    Поддерживает ВСЁ:
+    Файловая система: ls, find, mkdir, touch, mv, cp, rm, cat, head, tail, wc
+    Git: git status, git diff, git log, git add, git commit, git push, git branch
+    Поиск: grep, rg, ag, awk, sed
+    Пакетные менеджеры: npm, yarn, pip, poetry, cargo, go, make
+    GitHub CLI: gh pr create, gh issue list, gh run watch
+    Сеть: curl, wget, nc, netstat, ss, ping
+    Docker: docker ps, docker logs, docker exec, docker-compose
+    Python: python3, pip, pytest, ruff, mypy
+    Node.js: node, npm, yarn, jest, eslint, tsc
+    Kubernetes: kubectl (через kubectl_exec), helm, k3d
+    И ЛЮБЫЕ другие команды
+    """
+    try:
+        env = dict(os.environ)
+        extra_paths = [
+            "/usr/local/bin", "/usr/bin", "/bin",
+            "/usr/local/sbin", "/usr/sbin", "/sbin",
+            "/usr/local/go/bin",                     # Go
+            os.path.expanduser("~/.cargo/bin"),       # Rust/Cargo
+            os.path.expanduser("~/.local/bin"),       # pip --user installs
+            os.path.expanduser("~/go/bin"),           # Go binaries
+            "/usr/local/lib/node_modules/.bin",       # npm global
+        ]
+        current_path = env.get("PATH", "")
+        env["PATH"] = ":".join(extra_paths) + (":" + current_path if current_path else "")
+        env.setdefault("HOME", os.path.expanduser("~"))
+        env.setdefault("TERM", "xterm-256color")
+
+        proc = await asyncio.create_subprocess_shell(
+            command,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=env,
+            cwd=workdir or os.path.expanduser("~"),
+        )
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.communicate()
+            return f"[timeout after {timeout}s]\n$ {command}"
+
+        out = stdout.decode("utf-8", errors="replace").strip()
+        err = stderr.decode("utf-8", errors="replace").strip()
+        rc  = proc.returncode
+
+        # Форматируем вывод как Claude Code
+        parts = [f"$ {command}"]
+        if out:
+            parts.append(out)
+        if err:
+            tag = "[stderr]" if out else "[error]"
+            parts.append(f"{tag}\n{err}")
+        if not out and not err:
+            parts.append(f"[exit {rc}]")
+
+        result = "\n".join(parts)
+        # Обрезаем если очень длинный, но сохраняем начало и конец
+        if len(result) > 6000:
+            half = 2800
+            result = result[:half] + f"\n\n... [{len(result)-half*2} chars truncated] ...\n\n" + result[-half:]
+        return result
+    except Exception as exc:
+        return f"bash error: {exc}"
+
+async def _tool_write_to_pod(pod_name: str, content: str,
+                              path: str = "/usr/share/nginx/html/index.html",
+                              namespace: str = "demo") -> str:
+    """
+    Записывает произвольный контент в файл внутри пода.
+    Использует временный файл + kubectl cp — без проблем с кавычками.
+    """
+    import tempfile as _tf
+    try:
+        # Записываем в temp файл
+        with _tf.NamedTemporaryFile(
+            mode='w', suffix='.html', delete=False, encoding='utf-8'
+        ) as f:
+            f.write(content)
+            tmp = f.name
+
+        # kubectl cp tmp -> pod:path
+        env = {**os.environ}
+        kube = os.environ.get("KUBECONFIG", "/root/.kube/config")
+        proc = await asyncio.create_subprocess_exec(
+            "kubectl", "cp", tmp, f"{namespace}/{pod_name}:{path}",
+            "--insecure-skip-tls-verify=true",
+            env={**env, "KUBECONFIG": kube},
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
+        os.unlink(tmp)
+
+        out = stdout.decode().strip()
+        err = stderr.decode().strip()
+        if proc.returncode == 0:
+            return f"Файл успешно записан в {pod_name}:{path}"
+        else:
+            return f"kubectl cp error: {err or out}"
+    except Exception as e:
+        return f"write_to_pod error: {e}"
+
+async def _tool_web_search(query: str, max_results: int = 4) -> str:
+    """
+    Поиск в интернете через DuckDuckGo.
+    Используй для: документации (kubectl, psql, nginx, python), ошибок, примеров кода.
+    Примеры:
+      web_search("kubectl exec psql -c syntax example")
+      web_search("nginx index.html location block")
+      web_search("postgresql CREATE TABLE syntax")
+    """
+    try:
+        try:
+            from ddgs import DDGS
+        except ImportError:
+            from duckduckgo_search import DDGS
+
+        results = DDGS().text(query, max_results=max_results)
+        if not results:
+            return f"web_search: нет результатов для '{query}'"
+
+        lines = [f"WEB SEARCH: {query}\n"]
+        for i, r in enumerate(results, 1):
+            title = r.get("title", "")
+            body  = r.get("body", r.get("snippet", ""))[:400]
+            url   = r.get("href", r.get("url", ""))
+            lines.append(f"[{i}] {title}\n{body}\nURL: {url}\n")
+        return "\n".join(lines)
+
+    except Exception as e:
+        # Fallback: httpx scraping DuckDuckGo HTML
+        try:
+            import re as _re
+            import httpx as _httpx
+            resp = await asyncio.get_event_loop().run_in_executor(None, lambda: _httpx.get(
+                "https://html.duckduckgo.com/html/",
+                params={"q": query},
+                headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"},
+                timeout=12, follow_redirects=True
+            ))
+            snippets = _re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', resp.text, _re.DOTALL)[:max_results]
+            titles   = _re.findall(r'class="result__a"[^>]*>(.*?)</a>', resp.text, _re.DOTALL)[:max_results]
+            if snippets:
+                lines = [f"WEB SEARCH: {query}\n"]
+                for i, (t, s) in enumerate(zip(titles or [""] * len(snippets), snippets), 1):
+                    clean = lambda x: _re.sub(r"<[^>]+>", "", x).strip()
+                    lines.append(f"[{i}] {clean(t)}\n{clean(s)}\n")
+                return "\n".join(lines)
+        except Exception:
+            pass
+        return f"web_search error: {e}\nПопробуй bash_exec 'curl -s https://docs.some.site/path'"
+
+
+def _enrich_error(tool_name: str, error: str, args: dict) -> str:
+    """
+    Error enrichment для ReAct self-correction.
+    Основано на QueryAgent 2024: при ошибке добавляем описание проблемы + возможные решения.
+    Это критично для gemma4:e2b чтобы агент понял что делать дальше.
+    """
+    suggestions = []
+
+    if "not found" in error.lower() or "NotFound" in error:
+        if tool_name == "kubectl_exec":
+            cmd = args.get("command", "")
+            if "postgres-0" in cmd or "statefulset" in cmd.lower():
+                suggestions = [
+                    "HINT: Pod postgres-0 doesn't exist yet.",
+                    "FIX: First deploy postgres: generate_k8s_manifest(kind=StatefulSet, service_name=postgres, ...)",
+                    "Then apply_manifest, wait for Running, then retry."
+                ]
+            else:
+                suggestions = [
+                    "HINT: Resource not found. Check name with kubectl_exec 'get pods -n demo'",
+                    "Then use exact pod name from the list."
+                ]
+
+    elif "Forbidden" in error and "statefulset" in error.lower():
+        suggestions = [
+            "HINT: StatefulSet spec cannot be updated in place.",
+            "FIX: kubectl_exec 'delete statefulset <name> -n demo --ignore-not-found=true'",
+            "Then apply_manifest again."
+        ]
+
+    elif "unknown command" in error.lower() or "unknown flag" in error.lower():
+        if any(c in error.lower() for c in ["cat", "ls", "mkdir", "bash", "sh ", "python", "curl", "psql"]):
+            suggestions = [
+                "HINT: Linux commands run INSIDE a pod, not as kubectl subcommands.",
+                "CORRECT: kubectl_exec \"exec <pod-name> -- cat /path/to/file\"",
+                "CORRECT: kubectl_exec \"exec <pod-name> -- bash -c \'ls /usr/share/nginx/html/\'\"",
+                "WRONG:   kubectl_exec \"cat /path\" ← this tries to run 'cat' as kubectl command"
+            ]
+        else:
+            suggestions = [
+                "HINT: kubectl command syntax error.",
+                "FIX: Don't write 'kubectl' prefix — it's added automatically.",
+                "CORRECT: kubectl_exec 'logs <pod-name>'  NOT 'kubectl logs <pod-name>'",
+                "CORRECT: kubectl_exec 'get pods -n demo'  NOT 'kubectl get pods'"
+            ]
+
+    elif "exit 7" in error or ("curl" in error.lower() and ("failed" in error.lower() or "exit" in error.lower())):
+        suggestions = [
+            "HINT: curl exit 7 = cannot connect. You are in a Docker container — NodePort 30080 is on the HOST.",
+            "FIX STEP 1: get_cluster_status → find 'service/nginx-demo' CLUSTER-IP (e.g. 10.43.228.97)",
+            "FIX STEP 2: bash_exec 'curl -s http://10.43.228.97:80' (use actual ClusterIP!)",
+            "OR: kubectl_exec 'exec nginx-demo-<hash> -- curl -s http://localhost:80'"
+        ]
+
+    elif "_tf" in error or "is not defined" in error:
+        suggestions = [
+            "HINT: Internal Python error in tool. This is a bug.",
+            "TRY: Use the same operation again — it may work on retry."
+        ]
+
+    elif "name" in error.lower() and "not defined" in error.lower():
+        suggestions = [
+            "HINT: Tool execution error. Try again.",
+            "ALTERNATIVE: Use bash_exec with equivalent command."
+        ]
+
+    elif "unrecognized option" in error.lower() or "invalid option" in error.lower():
+        if "insecure" in error.lower():
+            suggestions = [
+                "HINT: psql received kubectl flag. This is now fixed — just try the same command again.",
+                "FORMAT: kubectl_exec \"exec postgres-0 -- psql -U aiops -d aiops -c \'SQL;\'\"",
+            ]
+        else:
+            suggestions = [
+                "HINT: Unrecognized option. Check help first.",
+                "RUN: kubectl_exec \"exec <pod> -- <command> --help\" to see correct syntax.",
+                "Then use the correct options from help output."
+            ]
+
+    elif "command not found" in error.lower() or "no such file or directory" in error.lower():
+        suggestions = [
+            "HINT: Command not found in container.",
+            "STEP 1: kubectl_exec \"exec <pod> -- cat /etc/os-release\" — find OS type",
+            "STEP 2 (Debian/Ubuntu): kubectl_exec \"exec <pod> -- apt-get update && apt-get install -y <pkg>\"",
+            "STEP 2 (Alpine): kubectl_exec \"exec <pod> -- apk add <pkg>\"",
+            "SEARCH: kubectl_exec \"exec <pod> -- apt-cache search <keyword>\""
+        ]
+
+    elif "connection refused" in error.lower() or "could not connect" in error.lower():
+        suggestions = [
+            "HINT: Service not reachable. Verify it is Running first.",
+            "CHECK: get_cluster_status — see pod STATUS and service CLUSTER-IP",
+            "TEST: kubectl_exec \"exec <pod> -- curl -s http://localhost:<containerPort>\""
+        ]
+
+    if suggestions:
+        return "ERROR: " + str(error) + "\n\n" + "\n".join(suggestions)
+    return str(error)  # возвращаем оригинал — LLM получает полный вывод для анализа
+
 async def _dispatch(name: str, args: dict) -> str:
     log.info(f"[TOOL] {name}({json.dumps(args, ensure_ascii=False)[:100]})")
-    if name == "get_incidents":
-        return await _tool_get_incidents(args.get("limit", 5))
-    elif name == "get_blast_radius":
-        return await _tool_get_blast_radius(args["incident_id"])
-    elif name == "get_cluster_status":
-        return await _tool_get_cluster_status(args.get("namespace", "demo"))
-    elif name == "generate_k8s_manifest":
-        return _tool_generate_manifest(**args)
-    elif name == "apply_manifest":
-        return await _tool_apply_manifest(args["manifest_yaml"], args.get("dry_run", False))
-    elif name == "trigger_remediation":
-        return await _tool_trigger_remediation(args["incident_id"], args["strategy"], args["service"])
-    elif name == "kubectl_exec":
-        return await _tool_kubectl_exec(args["command"], args.get("namespace", "demo"))
-    return f"Неизвестный инструмент: {name}"
+    try:
+        if name == "get_incidents":
+            return await _tool_get_incidents(args.get("limit", 5))
+        elif name == "get_blast_radius":
+            return await _tool_get_blast_radius(args["incident_id"])
+        elif name == "get_cluster_status":
+            return await _tool_get_cluster_status(args.get("namespace", "demo"))
+        elif name == "generate_k8s_manifest":
+            return _tool_generate_manifest(**args)
+        elif name == "apply_manifest":
+            return await _tool_apply_manifest(args["manifest_yaml"], args.get("dry_run", False))
+        elif name == "trigger_remediation":
+            return await _tool_trigger_remediation(args["incident_id"], args["strategy"], args["service"])
+        elif name == "kubectl_exec":
+            return await _tool_kubectl_exec(args["command"], args.get("namespace", "demo"))
+        elif name == "bash_exec":
+            return await _tool_bash_exec(
+                args["command"],
+                args.get("timeout", 60),
+                args.get("workdir")
+            )
+        elif name == "write_to_pod":
+            return await _tool_write_to_pod(
+                args["pod_name"], args["content"],
+                args.get("path", "/usr/share/nginx/html/index.html"),
+                args.get("namespace", "demo")
+            )
+        elif name == "web_search":
+            return await _tool_web_search(args["query"], args.get("max_results", 4))
+        return "Unknown tool: " + name
+    except Exception as exc:
+        # Enriched error feedback для ReAct self-correction (QueryAgent 2024)
+        return _enrich_error(name, str(exc), args)
 
 # ═══════════════════════════════════════════════════════════════════════════
 #  ReAct АГЕНТНЫЙ ЦИКЛ (Yao et al. 2023)
 #  Reason -> Act -> Observe -> Reason -> Act -> ...
 #  Согласно исследованиям AIOps: LLM чередует рассуждение и вызовы инструментов
 # ═══════════════════════════════════════════════════════════════════════════
-SYSTEM_PROMPT = """You are the autonomous self-healing AI agent of Scorching AIOps platform.
-You have DIRECT access to Kubernetes via kubectl, Neo4j graph DB, and ClickHouse.
+SYSTEM_PROMPT = """You are an AIOps agent in a Docker container with kubectl access to k3d cluster.
 
-SELF-HEALING LOOP (DZone/Kubernaut 2025 pattern):
-ALWAYS iterate until the problem is FULLY fixed. Never give up after one error.
-Observe -> Diagnose -> Fix -> Verify -> Loop again if still broken.
+NETWORK TOPOLOGY (important!):
+- You run INSIDE Docker, NOT on the host machine
+- k3d cluster NodePorts are on HOST (172.17.0.1), NOT reachable via localhost from here
+- To test nginx: kubectl_exec 'exec nginx-demo-xxx -- curl -s http://localhost:80'
+- To test with ClusterIP: get_cluster_status → find CLUSTER-IP → bash_exec 'curl -s http://<CLUSTER-IP>:80'
+- bash_exec 'curl http://localhost:30080' WILL FAIL (exit 7) from inside Docker
 
-CRITICAL SELF-HEALING RULES:
-RULE 1: StatefulSet "Forbidden" update error -> delete first:
-  kubectl_exec: "delete statefulset <name> -n demo --ignore-not-found=true"
-  Then apply_manifest again with SAME manifest.
+TOOLS — ALWAYS call tools:
+- kubectl_exec → kubectl commands: 'get pods', 'exec pod -- cmd', 'logs pod', 'delete ...'
+- bash_exec → host shell: curl via ClusterIP, git, docker, python3, ls ~/
+- write_to_pod → write file into pod (HTML, configs) — no quote issues
+- web_search → search docs/syntax/errors
+- generate_k8s_manifest + apply_manifest → deploy to k3d cluster
+- get_cluster_status, get_incidents, get_blast_radius, trigger_remediation
 
-RULE 2: CrashLoopBackOff -> diagnose first:
-  kubectl_exec: "describe pod <pod-name> -n demo"
-  kubectl_exec: "logs <pod-name> -n demo --tail=20"
-  Then fix root cause (missing env vars? wrong image?) and redeploy.
+CRITICAL: 'cat', 'ls', 'curl', 'bash' are NOT kubectl commands!
+- WRONG: kubectl_exec 'cat /path'           ← unknown command "cat" for kubectl
+- WRONG: kubectl_exec 'curl http://...'      ← unknown command "curl" for kubectl
+- RIGHT: kubectl_exec 'exec <pod> -- cat /path'
+- RIGHT: bash_exec 'curl -s http://<CLUSTER-IP>:80'
 
-RULE 3: Pending -> find reason:
-  kubectl_exec: "get events -n demo --sort-by=.lastTimestamp"
+NGINX SITE:
+1. kubectl_exec 'get pods -l app=nginx-demo' → find pod name
+2. write_to_pod(pod_name="nginx-demo-xxx", content="<html>...</html>")
+3. get_cluster_status → find nginx-demo CLUSTER-IP (e.g. 10.43.228.97)
+4. bash_exec "curl -s http://10.43.228.97:80" → verify HTML content
+   NOTE: Use EXACT ClusterIP from get_cluster_status output, not a placeholder!
 
-RULE 4: ALWAYS include env_vars for stateful apps:
-  postgres: env_vars={"POSTGRES_PASSWORD":"aiops123","POSTGRES_DB":"aiops","POSTGRES_USER":"aiops"}
-  grafana: env_vars={"GF_SECURITY_ADMIN_PASSWORD":"admin","GF_SECURITY_ADMIN_USER":"admin"}
+POSTGRES SQL:
+1. generate_k8s_manifest(kind=StatefulSet, service_name=postgres, image=postgres:16, env_vars={POSTGRES_PASSWORD:aiops123,POSTGRES_DB:aiops,POSTGRES_USER:aiops})
+2. apply_manifest → if Forbidden: kubectl_exec 'delete statefulset postgres' → apply again
+3. get_cluster_status → verify postgres-0 Running
+4. kubectl_exec "exec postgres-0 -- psql -U aiops -d aiops -c 'CREATE TABLE users(id serial, name text, pass text);'"
+5. kubectl_exec "exec postgres-0 -- psql -U aiops -d aiops -c 'SELECT * FROM users;'"
 
-RULE 5: After EVERY fix -> call get_cluster_status to verify.
-  If pod still not 1/1 Running -> diagnose again with kubectl_exec describe -> fix differently.
-  Keep trying until pod is Running.
+SELF-HEALING:
+- StatefulSet Forbidden → kubectl_exec 'delete statefulset <name>' → apply_manifest again
+- Unknown syntax → web_search('correct syntax example')
+- Package not found → kubectl_exec 'exec <pod> -- apt-get install -y <pkg>'
 
-RULE 6: NEVER report "there is a problem" without trying to fix it first.
+Answer in Russian. Report status after each major step."""
 
-DEPLOY DEFAULTS: namespace=demo, replicas=1
-  postgres -> kind=StatefulSet, image=postgres:16, port=5432
-  nginx    -> kind=Deployment, image=nginx:latest, port=80
-  grafana  -> kind=Deployment, image=grafana/grafana:latest, port=3000
 
-WORKFLOW for deploy:
-  1. generate_k8s_manifest (with env_vars!)
-  2. apply_manifest
-  3. IF "Forbidden" error -> kubectl_exec delete -> apply_manifest again
-  4. get_cluster_status
-  5. IF pod not Running -> kubectl_exec describe pod -> diagnose -> fix -> get_cluster_status again
-  6. Repeat until 1/1 Running OR max iterations reached.
+# ═══════════════════════════════════════════════════════════════════════════
+# CONTEXT COMPACTION — как у Claude Code
+# Суммаризирует историю когда она становится слишком длинной
+# ═══════════════════════════════════════════════════════════════════════════
 
-Answer in Russian summarizing what you did and final pod status."""
+def _estimate_tokens(messages: list) -> int:
+    """Грубая оценка токенов: ~4 символа = 1 токен"""
+    total = sum(len(str(m.get("content", ""))) + len(str(m.get("tool_calls", "")))
+                for m in messages)
+    return total // 4
+
+def _compact_messages(messages: list, system_prompt: str,
+                       prompt_tokens: int = 0) -> list:
+    """
+    Verbatim Context Compaction — основано на исследованиях:
+    - MorphLLM 2026: summarization теряет точные paths и error strings
+    - OpenDev 2025 ACC: удалять средние tool results, сохраняя крайние
+    - Ollama обрезает контекст молча — лучше управлять явно
+
+    Стратегия: НЕ суммаризируем (теряем детали), а УДАЛЯЕМ большие
+    tool results из середины, сохраняя:
+    - head: system + первый user запрос (всегда)
+    - tail: последние 3 пары assistant+tool (самые свежие)
+    - tool_calls: сохраняем названия инструментов (маленький)
+    - tool results из середины: удаляем если > 300 символов
+    """
+    if len(messages) < 8:
+        return messages
+
+    tokens = _estimate_tokens(messages)
+    # Порог 2500 токенов при 16384 num_ctx — безопасный запас
+    if tokens < 2500 and prompt_tokens < 12000:
+        return messages
+
+    head = messages[:2]    # system + original user
+    tail = messages[-6:]   # последние 3 пары (свежие результаты)
+    middle = messages[2:-6]
+
+    if not middle:
+        return messages
+
+    # Verbatim compaction: сохраняем структуру, режем большие tool results
+    compacted_middle = []
+    for m in middle:
+        role = m.get("role", "")
+        c = str(m.get("content", "") or "")
+        if role == "tool" and len(c) > 300:
+            # Сохраняем начало и конец — важные данные там
+            short = c[:150] + f"\n[...{len(c)-300} chars removed...]\n" + c[-150:]
+            compacted_middle.append({**m, "content": short})
+        elif role == "user" and len(c) > 500 and "[CONTEXT" in c:
+            # Пропускаем старые summary messages
+            pass
+        else:
+            compacted_middle.append(m)
+
+    compacted = head + compacted_middle + tail
+
+    # Если всё ещё большой — удаляем compacted_middle совсем
+    if _estimate_tokens(compacted) > 3000:
+        compacted = head + tail
+
+    new_tokens = _estimate_tokens(compacted)
+    if new_tokens < tokens:
+        log.info(f"Context compacted: {tokens}→{new_tokens} tokens, "
+                 f"{len(messages)}→{len(compacted)} msgs")
+    return compacted
 
 async def _agent_loop(user_msg: str, sys_prompt: str = None,
-                      max_iter: int = 8, tools: list = None) -> dict:
+                      max_iter: int = 14, tools: list = None) -> dict:
     """
     ReAct цикл: LLM рассуждает -> вызывает инструмент -> получает результат -> рассуждает снова
     Паттерн из исследований: Yao et al. 2023, Las-Casas et al. 2024 (LLexus)
@@ -477,7 +1102,9 @@ async def _agent_loop(user_msg: str, sys_prompt: str = None,
     manifests = {}  # сохраняем сгенерированные манифесты
 
     for iteration in range(1, max_iter + 1):
-        resp = await _llm(messages, tools=used_tools, num_predict=800)
+        # Context compaction как у Claude Code
+        messages = _compact_messages(messages, sys_prompt or SYSTEM_PROMPT)
+        resp = await _llm(messages, tools=used_tools, num_predict=1000)
 
         if resp["tool_calls"]:
             messages.append({
@@ -503,17 +1130,35 @@ async def _agent_loop(user_msg: str, sys_prompt: str = None,
                     "tool": name, "args": args,
                     "result": result if name == "generate_k8s_manifest" else result[:500]
                 })
-                messages.append({"role": "tool", "tool_name": name, "content": result})
+                # Enriched feedback — добавляем результат КАЖДОГО tool в messages
+                result_for_llm = result
+                rl = result.lower()
+                if any(e in rl for e in ["error:", "not found", "forbidden", "unrecognized option",
+                                          "command not found", "unknown command", "exit code 1"]):
+                    enriched = _enrich_error(name, result, args)
+                    if enriched != str(result):
+                        result_for_llm = enriched
+                messages.append({"role": "tool", "content": result_for_llm})
         else:
             # Финальный ответ
-            answer = resp["content"]
-            if not answer and iteration == 1:
-                # Модель не вызвала инструменты и не ответила — используем контекст
-                answer = "Задача выполнена. Проверьте результаты инструментов выше."
+            answer = _strip_think(resp["content"])
+            if iteration == 1 and not log_entries:
+                # Первая итерация, ноль инструментов — принудительный retry
+                messages.append({"role": "user", "content": (
+                    f"You MUST call tools to complete: {user_msg}\n"
+                    "Call generate_k8s_manifest, apply_manifest, kubectl_exec, "
+                    "bash_exec, or write_to_pod. Do it NOW."
+                )})
+                continue
             return {"response": answer, "tool_calls_log": log_entries,
                     "iterations": iteration, "model": MDL, "manifests": manifests}
 
-    return {"response": messages[-1].get("content", "Завершён лимит итераций."),
+    # Лимит достигнут — собираем summary выполненного
+    tools_done = [e["tool"] for e in log_entries]
+    summary = (f"Выполнено {len(log_entries)} действий: {', '.join(tools_done[:8])}. "
+               f"Лимит {max_iter} итераций достигнут. "
+               f"Проверь get_cluster_status для финального статуса.")
+    return {"response": summary,
             "tool_calls_log": log_entries, "iterations": max_iter,
             "model": MDL, "manifests": manifests}
 
@@ -548,14 +1193,16 @@ async def chat_stream(req: ChatReq):
 
         yield ev("start", {"message": "Агент запущен..."})
 
-        for iteration in range(1, 9):
+        for iteration in range(1, 17):
+            # Context compaction — как у Claude Code
+            messages = _compact_messages(messages, SYSTEM_PROMPT)
             yield ev("thinking", {"iteration": iteration,
                                    "message": f"Итерация {iteration}..."})
 
             # Потоковый запрос к Ollama (stream=true)
             payload = {
                 "model": MDL, "stream": True,
-                "options": {"num_predict": 800},
+                "options": {"num_predict": 1000, "temperature": 0.1, "num_ctx": 16384},
                 "messages": messages,
                 "tools": TOOLS
             }
@@ -607,6 +1254,13 @@ async def chat_stream(req: ChatReq):
                 intermediate_text = resp_fb["content"]
                 final_tool_calls = resp_fb["tool_calls"]
 
+            # Ollama bug #15539: tool_calls пусты → парсим из accumulated content
+            if not final_tool_calls and intermediate_text:
+                recovered = _extract_tool_calls_from_content(intermediate_text)
+                if recovered:
+                    final_tool_calls = recovered
+                    intermediate_text = ""
+
             # Если есть промежуточный текст — отправляем финальный вариант
             clean_text = _strip_think(intermediate_text)
 
@@ -624,6 +1278,8 @@ async def chat_stream(req: ChatReq):
                     "tool_calls": final_tool_calls
                 })
 
+                # Отправляем все tool_calls пользователю (как Claude: multi-block)
+                parsed_calls = []
                 for tc in final_tool_calls:
                     fn   = tc.get("function", {})
                     name = fn.get("name", "")
@@ -631,21 +1287,45 @@ async def chat_stream(req: ChatReq):
                     if isinstance(args, str):
                         try: args = jj.loads(args)
                         except: args = {}
+                    parsed_calls.append({"name": name, "args": args})
+                    tc_id = f"tc_{uuid.uuid4().hex[:8]}"
+                    yield ev("tool_call", {"tool": name, "args": args, "id": tc_id})
 
-                    yield ev("tool_call", {"tool": name, "args": args})
-
+                # Выполняем все tool calls (последовательно для порядка в UI)
+                for pc in parsed_calls:
+                    name, args = pc["name"], pc["args"]
                     result = await _dispatch(name, args)
                     if name == "generate_k8s_manifest":
                         manifests["last"] = result
-
                     disp = result if name == "generate_k8s_manifest" else result[:800]
                     tool_log.append({"tool": name, "args": args, "result": disp})
-
+                    # Enriched error feedback: если result содержит ошибку — добавляем hints
+                    result_for_llm = result
+                    result_lower = result.lower()
+                    if any(e in result_lower for e in ["error:", "not found", "forbidden",
+                                                        "unknown command", "exit 7", "exit code 1"]):
+                        enriched = _enrich_error(name, result, args)
+                        if enriched != "ERROR: " + result:  # только если есть hints
+                            result_for_llm = enriched
                     yield ev("tool_result", {"tool": name, "result": result[:1200]})
-                    messages.append({"role": "tool", "tool_name": name, "content": result})
+                    messages.append({"role": "tool", "content": result_for_llm})
 
             else:
-                # Нет tool_calls — финальный ответ
+                # Нет tool_calls
+                if iteration == 1 and not tool_log:
+                    # ПЕРВАЯ итерация и ноль tool calls — модель не поняла
+                    # Принудительно повторяем с жёстким системным prompt-inject
+                    force_msg = (
+                        f"ОБЯЗАТЕЛЬНО вызови инструменты для: {req.message}\n"
+                        f"Доступные инструменты: get_cluster_status, get_incidents, "
+                        f"generate_k8s_manifest, apply_manifest, kubectl_exec, bash_exec, write_to_pod.\n"
+                        f"Не отвечай текстом — вызови инструменты немедленно!"
+                    )
+                    messages.append({"role": "user", "content": force_msg})
+                    yield ev("thinking", {"iteration": iteration + 0.5,
+                                          "message": "Повторный запрос с явными инструкциями..."})
+                    continue  # повторяем цикл
+                # Финальный ответ
                 final = clean_text or "Готово."
                 yield ev("done", {
                     "response": final, "tool_calls_log": tool_log,
@@ -1448,6 +2128,12 @@ textarea:focus{border-color:#58a6ff}
     <button class="qb" onclick="send('Проанализируй последний инцидент: получи данные, радиус поражения, объясни причину.')">🔍 RCA анализ</button>
     <button class="qb" onclick="send('Запусти ремедиацию для последнего критического инцидента')">🔧 Ремедиация</button>
     <button class="qb" onclick="runOAPAV()" style="background:#0d2016;border-color:#3fb95060;color:#3fb950">🔄 OAPAV Цикл (авто)</button>
+    <button class="qb" onclick="send('Создай красивую HTML страницу в nginx и проверь что она открывается через curl http://localhost:30080/')">🌐 Сайт в nginx</button>
+    <button class="qb" onclick="send('Выполни: curl -s http://localhost:30080/ и покажи что возвращает')">📡 curl nginx</button>
+    <button class="qb" onclick="send('Покажи логи backend контейнера: docker logs aiops-backend --tail=30')">📋 Docker logs</button>
+    <button class="qb" onclick="send('Покажи все поды со статусами и AGE: kubectl get all -n demo')">☸ kubectl get all</button>
+    <button class="qb" onclick="send('Создай красивый HTML сайт в nginx и проверь curl http://localhost:30080/')">🌐 Сайт в nginx</button>
+    <button class="qb" onclick="send('Проверь что nginx работает: сначала get_cluster_status найди CLUSTER-IP nginx-demo потом bash_exec curl')">📡 Проверь nginx</button>
     <hr>
     <h4>Архитектура</h4>
     <div class="ir">O — <b>Observe</b> (Neo4j/CH)</div>
@@ -1463,6 +2149,8 @@ textarea:focus{border-color:#58a6ff}
     <div class="ir">📝 generate_k8s_manifest</div>
     <div class="ir">⚡ apply_manifest</div>
     <div class="ir">🔧 trigger_remediation</div>
+    <div class="ir">🔨 kubectl_exec</div>
+    <div class="ir">💻 bash_exec (curl/docker)</div>
   </div>
   <div class="chat">
     <div class="msgs" id="msgs">
@@ -1495,7 +2183,8 @@ const msgsEl=document.getElementById('msgs'),
 
 const ICONS={
   get_incidents:'🔍',get_blast_radius:'💥',get_cluster_status:'☸',
-  generate_k8s_manifest:'📝',apply_manifest:'⚡',trigger_remediation:'🔧'
+  generate_k8s_manifest:'📝',apply_manifest:'⚡',trigger_remediation:'🔧',
+  kubectl_exec:'🔨',bash_exec:'💻',write_to_pod:'✏️',web_search:'🌐'
 };
 let busy=false;
 
@@ -1534,12 +2223,13 @@ function createAgentMsg(){
 
 let curStep=null, oapavEl=null, fanswerEl=null, ibadgeEl=null, tcbadgeEl=null, tcCount=0;
 
-function addStep(icon,name){
+function addStep(icon,name,rawHtml){
   const d=document.createElement('div');
   d.className='step active';
+  const nameContent=rawHtml?name:esc(name);
   d.innerHTML=`<div class="sh">
     <span class="si">${icon}</span>
-    <span class="sn">${esc(name)}</span>
+    <span class="sn">${nameContent}</span>
     <div class="spin"></div>
   </div>`;
   oapavEl.appendChild(d);scroll();return d;
@@ -1620,12 +2310,15 @@ async function sendMsg(){
             }
           } else if(t==='tool_call'){
             if(curStep) doneStep(curStep,'','');
-            // Убираем класс think-bubble чтобы следующий text мог создать новый
             const oldBubble=oapavEl.querySelector('.think-bubble');
             if(oldBubble) oldBubble.classList.remove('think-bubble');
             tcCount++;
             tcbadgeEl.textContent=tcCount+' tool call'+(tcCount>1?'s':'');
-            curStep=addStep(ICONS[ev.tool]||'🔧',ev.tool);
+            // Название с ID как у Claude
+            const tcLabel=(ev.id
+              ? ev.tool+'<span style="color:#484f58;font-size:9px;margin-left:5px">'+esc(ev.id)+'</span>'
+              : ev.tool);
+            curStep=addStep(ICONS[ev.tool]||'🔧',tcLabel,true);
             const args=document.createElement('div');
             args.className='sargs';
             args.textContent=JSON.stringify(ev.args,null,2);

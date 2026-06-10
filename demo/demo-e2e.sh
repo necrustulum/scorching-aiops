@@ -70,6 +70,7 @@ dc(){ $DC "$@"; }
 BRIDGE_IP=$(ip addr show docker0 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1)
 [[ -z "$BRIDGE_IP" ]] && BRIDGE_IP="172.17.0.1"
 export OLLAMA_URL="http://${BRIDGE_IP}:11434"
+MDL="gemma4:e2b"
 
 # ── LLM вызов с think:false — КЛЮЧЕВОЙ ФИX ───────────────────────
 # "think":false как top-level поле → Ollama 0.20+ не включает thinking mode
@@ -161,6 +162,11 @@ fi
 
 # Прогрев LLM (think:false — быстро и надёжно)
 step "Прогрев gemma4:e2b (загрузка в VRAM, ~30-60s)..."
+# Прогрев с большим контекстом (критично для agent loop!)
+curl -s -X POST "$OLLAMA_URL/api/chat" \
+    -H 'Content-Type: application/json' \
+    -d '{"model":"gemma4:e2b","stream":false,"options":{"num_ctx":16384,"num_predict":5},"messages":[{"role":"user","content":"ready?"}]}' \
+    > /dev/null 2>&1
 WARM=$(call_llm "Скажи: готов к работе" "Ты SRE AI." "15")
 if [[ -n "$WARM" ]]; then
     ok "LLM прогрет: '${WARM:0:60}'"
