@@ -354,6 +354,14 @@ phase "9/10" "WebUI Operator — оператор управляет агент�
 info "ВКР раздел 2.1: уровень взаимодействия — веб-интерфейс для операторов"
 echo ""
 
+# Очистка старых зависших ресурсов перед деплоем
+step "Очистка старых ресурсов в namespace demo..."
+kubectl delete deployment --field-selector='metadata.name!=nginx-demo' -n demo --ignore-not-found=true 2>/dev/null || true
+kubectl delete statefulset --field-selector='metadata.name!=postgres' -n demo --ignore-not-found=true 2>/dev/null || true
+# Удаляем pods в CrashLoopBackOff
+kubectl get pods -n demo --no-headers 2>/dev/null | awk '/CrashLoopBackOff|Error/{print $1}' | xargs -r kubectl delete pod -n demo --ignore-not-found=true 2>/dev/null || true
+ok "Очистка завершена"
+
 step "Оператор → агент чат (LLM think:false, ~10-20s):"
 # Используем /api/operator/chat — он передаёт реальный контекст из ClickHouse + Neo4j
 CHAT_RAW=$(api_post http://localhost:8000/api/operator/chat '{"message":"Покажи активные инциденты и рекомендуй стратегию устранения"}')
