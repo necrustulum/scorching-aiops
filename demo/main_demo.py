@@ -447,23 +447,6 @@ TOOLS = [
             "query":   {"type":"string","description":"текстовый поиск по типу/описанию инцидента"},
             "limit":   {"type":"integer","description":"максимум результатов (умолч. 10)"}
         }}
-    }},
-    {"type":"function","function":{
-        "name": "deploy_auth_app",
-        "description": (
-            "Разворачивает полноценное Flask приложение с аутентификацией через PostgreSQL.\n"
-            "Создаёт Python/Flask бэкенд прямо внутри существующего пода nginx.\n"
-            "После деплоя работает:\n"
-            "  curl -s http://localhost:30080/login -d 'user=admin&pass=secret' → {ok:true}\n"
-            "  curl -s http://localhost:30080/api/users → [{id:1,name:admin},...]\n"
-            "  curl -s http://localhost:30080/ → HTML форма входа\n"
-            "Использует: nginx как reverse proxy → Flask(8080) → PostgreSQL"
-        ),
-        "parameters": {"type":"object","properties":{
-            "pg_host":     {"type":"string","description":"postgres ClusterIP или service name (умолч. postgres)"},
-            "nginx_pod":   {"type":"string","description":"имя nginx пода (умолч. автоопределение)"},
-            "namespace":   {"type":"string","description":"namespace (умолч. demo)"}
-        }}
     }}
 ]
 # ── Реализация инструментов ─────────────────────────────────────────────────
@@ -1073,452 +1056,6 @@ async def _tool_search_incidents(service: str = None, query: str = None,
         return f"search_incidents error: {e}"
 
 
-async def _tool_deploy_auth_app(pg_host: str = "postgres",
-                                  nginx_pod: str = None,
-                                  namespace: str = "demo") -> str:
-    """
-    Best-practice деплой auth app в Kubernetes:
-    - Отдельный Deployment для Flask (не nohup в чужом поде — антипаттерн!)
-    - nginx Deployment проксирует на flask-auth Service
-    - ConfigMap с nginx.conf (не перезапись файла в поде)
-    - livenessProbe / readinessProbe на /health
-    - Resource limits (requests/limits)
-    - Kubernetes-managed restart, не nohup
-    """
-    import asyncio as _aio
-
-    steps = []
-
-    # ─── Flask приложение (auth) ──────────────────────────────────────
-    flask_py = (
-        "import os, json\n"
-        "from http.server import HTTPServer, BaseHTTPRequestHandler\n"
-        "from urllib.parse import parse_qs, urlparse\n"
-        "try:\n"
-        "    import psycopg2\n"
-        "except ImportError:\n"
-        "    raise SystemExit('psycopg2 missing — rebuild image with psycopg2-binary')\n"
-        "\n"
-        "PG = dict(\n"
-        "    host=os.getenv('POSTGRES_HOST', 'postgres'),\n"
-        "    dbname=os.getenv('POSTGRES_DB', 'aiops'),\n"
-        "    user=os.getenv('POSTGRES_USER', 'aiops'),\n"
-        "    password=os.getenv('POSTGRES_PASSWORD', 'aiops123'),\n"
-        "    connect_timeout=5\n"
-        ")\n"
-        "\n"
-        "def db():\n"
-        "    return psycopg2.connect(**PG)\n"
-        "\n"
-        "class H(BaseHTTPRequestHandler):\n"
-        "    def log_message(self, *a): pass\n"
-        "\n"
-        "    def respond(self, code, body, ct='application/json'):\n"
-        "        data = body if isinstance(body, bytes) else json.dumps(body).encode()\n"
-        "        self.send_response(code)\n"
-        "        self.send_header('Content-Type', ct)\n"
-        "        self.send_header('Content-Length', len(data))\n"
-        "        self.end_headers()\n"
-        "        self.wfile.write(data)\n"
-        "\n"
-        "    def do_GET(self):\n"
-        "        path = urlparse(self.path).path\n"
-        "        if path == '/health':\n"
-        "            self.respond(200, {'ok': True, 'service': 'flask-auth'})\n"
-        "        elif path == '/api/users':\n"
-        "            try:\n"
-        "                c = db(); cur = c.cursor()\n"
-        "                cur.execute('SELECT id, name FROM users ORDER BY id')\n"
-        "                rows = [{'id': r[0], 'name': r[1]} for r in cur.fetchall()]\n"
-        "                c.close()\n"
-        "                self.respond(200, {'users': rows, 'count': len(rows)})\n"
-        "            except Exception as e:\n"
-        "                self.respond(500, {'error': str(e)})\n"
-        "        else:\n"
-        "            html = ('<html><body><h2>AIOps Login</h2>'\n"
-        "                    '<form method=POST action=/login>'\n"
-        "                    '<input name=user placeholder=Username required> '\n"
-        "                    '<input name=pass type=password placeholder=Password required> '\n"
-        "                    '<button>Login</button></form></body></html>')\n"
-        "            self.respond(200, html.encode(), 'text/html')\n"
-        "\n"
-        "    def do_POST(self):\n"
-        "        path = urlparse(self.path).path\n"
-        "        n = int(self.headers.get('Content-Length', 0))\n"
-        "        body = self.rfile.read(n).decode()\n"
-        "        ct = self.headers.get('Content-Type', '')\n"
-        "        if 'json' in ct:\n"
-        "            try:\n"
-        "                d = json.loads(body)\n"
-        "                user, pw = d.get('user', ''), d.get('pass', d.get('password', ''))\n"
-        "            except Exception:\n"
-        "                user = pw = ''\n"
-        "        else:\n"
-        "            q = parse_qs(body)\n"
-        "            user = q.get('user', [''])[0]\n"
-        "            pw   = q.get('pass', [''])[0]\n"
-        "\n"
-        "        if path == '/login':\n"
-        "            try:\n"
-        "                c = db(); cur = c.cursor()\n"
-        "                cur.execute(\n"
-        "                    'SELECT id, name FROM users WHERE name=%s AND pass=%s',\n"
-        "                    (user, pw)\n"
-        "                )\n"
-        "                row = cur.fetchone(); c.close()\n"
-        "                if row:\n"
-        "                    self.respond(200, {'ok': True,  'user': row[1], 'message': 'Welcome ' + row[1] + '!'})\n"
-        "                else:\n"
-        "                    self.respond(401, {'ok': False, 'message': 'Invalid credentials'})\n"
-        "            except Exception as e:\n"
-        "                self.respond(500, {'error': str(e)})\n"
-        "        else:\n"
-        "            self.respond(404, {'error': 'not found'})\n"
-        "\n"
-        "print('flask-auth listening on :8080')\n"
-        "HTTPServer(('0.0.0.0', 8080), H).serve_forever()\n"
-    )
-
-    # ─── nginx.conf для reverse proxy ────────────────────────────────
-    nginx_conf = (
-        "worker_processes 1;\n"
-        "events { worker_connections 64; }\n"
-        "http {\n"
-        "    server {\n"
-        "        listen 80;\n"
-        "        location / {\n"
-        "            proxy_pass         http://flask-auth:8080;\n"
-        "            proxy_set_header   Host              $host;\n"
-        "            proxy_set_header   X-Real-IP         $remote_addr;\n"
-        "            proxy_read_timeout 30;\n"
-        "        }\n"
-        "    }\n"
-        "}\n"
-    )
-
-    # ─── Kubernetes YAML ─────────────────────────────────────────────
-    # ConfigMap с nginx.conf — best practice: не писать в под напрямую
-    # Flask Deployment с livenessProbe + readinessProbe + resource limits
-    # Service для flask-auth (ClusterIP)
-    # nginx Deployment обновляется через ConfigMap + env
-    k8s_yaml = (
-        "---\n"
-        "apiVersion: v1\n"
-        "kind: ConfigMap\n"
-        "metadata:\n"
-        "  name: nginx-auth-proxy-conf\n"
-        "  namespace: " + namespace + "\n"
-        "  labels:\n"
-        "    managed-by: scorching-aiops\n"
-        "data:\n"
-        "  nginx.conf: |\n"
-        "    worker_processes 1;\n"
-        "    events { worker_connections 64; }\n"
-        "    http {\n"
-        "      server {\n"
-        "        listen 80;\n"
-        "        location / {\n"
-        "          proxy_pass       http://flask-auth:8080;\n"
-        "          proxy_set_header Host $host;\n"
-        "          proxy_read_timeout 30;\n"
-        "        }\n"
-        "      }\n"
-        "    }\n"
-        "---\n"
-        "apiVersion: v1\n"
-        "kind: ConfigMap\n"
-        "metadata:\n"
-        "  name: flask-auth-app\n"
-        "  namespace: " + namespace + "\n"
-        "  labels:\n"
-        "    managed-by: scorching-aiops\n"
-        "data:\n"
-        "  app.py: |\n"
-        "    import os, json\n"
-        "    from http.server import HTTPServer, BaseHTTPRequestHandler\n"
-        "    from urllib.parse import parse_qs, urlparse\n"
-        "    import psycopg2\n"
-        "    PG = dict(host=os.getenv('POSTGRES_HOST','postgres'),dbname=os.getenv('POSTGRES_DB','aiops'),\n"
-        "              user=os.getenv('POSTGRES_USER','aiops'),password=os.getenv('POSTGRES_PASSWORD','aiops123'),connect_timeout=5)\n"
-        "    def db(): return psycopg2.connect(**PG)\n"
-        "    class H(BaseHTTPRequestHandler):\n"
-        "        def log_message(self,*a): pass\n"
-        "        def J(self,c,d):\n"
-        "            b=json.dumps(d).encode();self.send_response(c)\n"
-        "            self.send_header('Content-Type','application/json');self.send_header('Content-Length',len(b));self.end_headers();self.wfile.write(b)\n"
-        "        def do_GET(self):\n"
-        "            p=urlparse(self.path).path\n"
-        "            if p=='/health':self.J(200,{'ok':True})\n"
-        "            elif p=='/api/users':\n"
-        "                try:\n"
-        "                    c=db();cur=c.cursor();cur.execute('SELECT id,name FROM users ORDER BY id')\n"
-        "                    self.J(200,{'users':[{'id':r[0],'name':r[1]}for r in cur.fetchall()]});c.close()\n"
-        "                except Exception as e:self.J(500,{'error':str(e)})\n"
-        "            else:self.J(200,{'service':'flask-auth','status':'ok'})\n"
-        "        def do_POST(self):\n"
-        "            p=urlparse(self.path).path;n=int(self.headers.get('Content-Length',0));body=self.rfile.read(n).decode()\n"
-        "            ct=self.headers.get('Content-Type','')\n"
-        "            if 'json' in ct:\n"
-        "                try:d=json.loads(body);user=d.get('user','');pw=d.get('pass',d.get('password',''))\n"
-        "                except:user=pw=''\n"
-        "            else:q=parse_qs(body);user=q.get('user',[''])[0];pw=q.get('pass',[''])[0]\n"
-        "            if p=='/login':\n"
-        "                try:\n"
-        "                    c=db();cur=c.cursor()\n"
-        "                    cur.execute('SELECT id,name FROM users WHERE name=%s AND pass=%s',(user,pw))\n"
-        "                    row=cur.fetchone();c.close()\n"
-        "                    if row:self.J(200,{'ok':True,'user':row[1],'message':'Welcome '+row[1]+'!'})\n"
-        "                    else:self.J(401,{'ok':False,'message':'Invalid credentials'})\n"
-        "                except Exception as e:self.J(500,{'error':str(e)})\n"
-        "            else:self.J(404,{'error':'not found'})\n"
-        "    HTTPServer(('0.0.0.0',8080),H).serve_forever()\n"
-        "---\n"
-        "apiVersion: apps/v1\n"
-        "kind: Deployment\n"
-        "metadata:\n"
-        "  name: flask-auth\n"
-        "  namespace: " + namespace + "\n"
-        "  labels:\n"
-        "    app: flask-auth\n"
-        "    managed-by: scorching-aiops\n"
-        "spec:\n"
-        "  replicas: 1\n"
-        "  selector:\n"
-        "    matchLabels:\n"
-        "      app: flask-auth\n"
-        "  template:\n"
-        "    metadata:\n"
-        "      labels:\n"
-        "        app: flask-auth\n"
-        "    spec:\n"
-        "      containers:\n"
-        "      - name: flask-auth\n"
-        "        image: python:3.11-slim\n"
-        "        command: [\"sh\", \"-c\", \"pip install psycopg2-binary -q && python /app/app.py\"]\n"
-        "        ports:\n"
-        "        - containerPort: 8080\n"
-        "        env:\n"
-        "        - name: POSTGRES_HOST\n"
-        "          value: \"" + pg_host + "\"\n"
-        "        - name: POSTGRES_DB\n"
-        "          value: aiops\n"
-        "        - name: POSTGRES_USER\n"
-        "          value: aiops\n"
-        "        - name: POSTGRES_PASSWORD\n"
-        "          value: aiops123\n"
-        "        volumeMounts:\n"
-        "        - name: app-code\n"
-        "          mountPath: /app\n"
-        "        resources:\n"
-        "          requests:\n"
-        "            memory: '128Mi'\n"
-        "            cpu: '100m'\n"
-        "          limits:\n"
-        "            memory: '256Mi'\n"
-        "            cpu: '200m'\n"
-        "        startupProbe:\n"
-        "          httpGet:\n"
-        "            path: /health\n"
-        "            port: 8080\n"
-        "          failureThreshold: 24\n"
-        "          periodSeconds: 5\n"
-        "        livenessProbe:\n"
-        "          httpGet:\n"
-        "            path: /health\n"
-        "            port: 8080\n"
-        "          initialDelaySeconds: 0\n"
-        "          periodSeconds: 10\n"
-        "          failureThreshold: 3\n"
-        "        readinessProbe:\n"
-        "          httpGet:\n"
-        "            path: /health\n"
-        "            port: 8080\n"
-        "          initialDelaySeconds: 0\n"
-        "          periodSeconds: 5\n"
-        "          failureThreshold: 6\n"
-        "      volumes:\n"
-        "      - name: app-code\n"
-        "        configMap:\n"
-        "          name: flask-auth-app\n"
-        "---\n"
-        "apiVersion: v1\n"
-        "kind: Service\n"
-        "metadata:\n"
-        "  name: flask-auth\n"
-        "  namespace: " + namespace + "\n"
-        "  labels:\n"
-        "    managed-by: scorching-aiops\n"
-        "spec:\n"
-        "  selector:\n"
-        "    app: flask-auth\n"
-        "  ports:\n"
-        "  - port: 8080\n"
-        "    targetPort: 8080\n"
-        "---\n"
-        "apiVersion: apps/v1\n"
-        "kind: Deployment\n"
-        "metadata:\n"
-        "  name: nginx-auth-proxy\n"
-        "  namespace: " + namespace + "\n"
-        "  labels:\n"
-        "    app: nginx-auth-proxy\n"
-        "    managed-by: scorching-aiops\n"
-        "spec:\n"
-        "  replicas: 1\n"
-        "  selector:\n"
-        "    matchLabels:\n"
-        "      app: nginx-auth-proxy\n"
-        "  template:\n"
-        "    metadata:\n"
-        "      labels:\n"
-        "        app: nginx-auth-proxy\n"
-        "    spec:\n"
-        "      containers:\n"
-        "      - name: nginx\n"
-        "        image: nginx:latest\n"
-        "        ports:\n"
-        "        - containerPort: 80\n"
-        "        volumeMounts:\n"
-        "        - name: nginx-conf\n"
-        "          mountPath: /etc/nginx/nginx.conf\n"
-        "          subPath: nginx.conf\n"
-        "        resources:\n"
-        "          requests:\n"
-        "            memory: '64Mi'\n"
-        "            cpu: '50m'\n"
-        "          limits:\n"
-        "            memory: '128Mi'\n"
-        "            cpu: '100m'\n"
-        "        livenessProbe:\n"
-        "          tcpSocket:\n"
-        "            port: 80\n"
-        "          initialDelaySeconds: 5\n"
-        "          periodSeconds: 10\n"
-        "      volumes:\n"
-        "      - name: nginx-conf\n"
-        "        configMap:\n"
-        "          name: nginx-auth-proxy-conf\n"
-        "---\n"
-        "apiVersion: v1\n"
-        "kind: Service\n"
-        "metadata:\n"
-        "  name: nginx-auth-proxy\n"
-        "  namespace: " + namespace + "\n"
-        "  labels:\n"
-        "    managed-by: scorching-aiops\n"
-        "spec:\n"
-        "  type: NodePort\n"
-        "  selector:\n"
-        "    app: nginx-auth-proxy\n"
-        "  ports:\n"
-        "  - port: 80\n"
-        "    targetPort: 80\n"
-        "    nodePort: 30081\n"
-    )
-
-    # ─── Применяем манифест ───────────────────────────────────────────
-    steps.append("1. Applying ConfigMaps + Deployments + Services...")
-    apply_result = await _tool_apply_manifest(k8s_yaml)
-    steps.append("   " + apply_result.replace("\n", "\n   "))
-
-    # ─── Ждём Ready ──────────────────────────────────────────────────
-    steps.append("2. Waiting for flask-auth pod (pip install takes ~30s)...")
-    import asyncio as _aio
-    for attempt in range(30):   # max 150 секунд (pip install ~45-90s)
-        await _aio.sleep(5)
-        rc, pod_out = kubectl("get", "pods", "-n", namespace,
-                              "-l", "app=flask-auth",
-                              "--no-headers", timeout=10)
-        running = "Running" in pod_out and "1/1" in pod_out
-        steps.append(f"   [{attempt+1}/18] {pod_out.strip()[:80]}")
-        if running:
-            break
-
-    # ─── Health check + тест ──────────────────────────────────────────
-    steps.append("3. Checking flask-auth status...")
-    rc2, pods_raw = kubectl("get", "pods", "-n", namespace,
-                            "-l", "app=flask-auth", "--no-headers",
-                            "-o", "custom-columns=NAME:.metadata.name,STATUS:.status.phase",
-                            timeout=10)
-    flask_pods = [l.split()[0] for l in pods_raw.splitlines()
-                  if len(l.split()) >= 2 and l.split()[1] == "Running"]
-
-    if flask_pods:
-        fp = flask_pods[0]
-        # python:3.11-slim НЕ имеет curl — используем python3 urllib
-        health_code = (
-            "import urllib.request; "
-            "r=urllib.request.urlopen('http://localhost:8080/health',timeout=5); "
-            "print(r.read().decode())"
-        )
-        rc_h, health = kubectl("exec", fp, "-n", namespace, "--",
-                               "python3", "-c", health_code, timeout=12)
-        steps.append(f"   health → {health.strip()}")
-
-        # Тест логина через python3 urllib
-        steps.append("4. Test login admin/secret...")
-        login_code = (
-            "import urllib.request, json; "
-            "req=urllib.request.Request("
-            "'http://localhost:8080/login',"
-            "data=b'{\"user\":\"admin\",\"pass\":\"secret\"}',"
-            "headers={'Content-Type':'application/json'});"
-            "import urllib.error;"
-            "try: r=urllib.request.urlopen(req,timeout=5); print(r.read().decode())\n"
-            "except urllib.error.HTTPError as e: print(e.read().decode())"
-        )
-        rc_l, login_resp = kubectl("exec", fp, "-n", namespace, "--",
-                                   "python3", "-c", login_code, timeout=12)
-        steps.append(f"   login → {login_resp.strip()}")
-
-        # Тест nginx → flask → postgres (nginx имеет curl)
-        steps.append("5. Test nginx-auth-proxy → flask-auth → postgres...")
-        rc3, np_pods = kubectl("get", "pods", "-n", namespace,
-                               "-l", "app=nginx-auth-proxy", "--no-headers",
-                               "-o", "custom-columns=NAME:.metadata.name,STATUS:.status.phase",
-                               timeout=10)
-        npp = [l.split()[0] for l in np_pods.splitlines()
-               if len(l.split()) >= 2 and l.split()[1] == "Running"]
-        if npp:
-            chain_cmd = ("curl -s -X POST http://localhost:80/login"
-                         " -H 'Content-Type: application/json'"
-                         " -d '{\"user\":\"admin\",\"pass\":\"secret\"}'")
-            rc_c, chain = kubectl("exec", npp[0], "-n", namespace, "--",
-                                  "sh", "-c", chain_cmd, timeout=10)
-            steps.append(f"   nginx→flask→pg: {chain.strip()}")
-        else:
-            steps.append("   nginx-auth-proxy pod not Ready yet")
-    else:
-        # Pod не Running — показываем логи для диагностики
-        steps.append("   flask-auth not Running yet — startup logs:")
-        rc_l2, log_out = kubectl("logs", "-n", namespace,
-                                 "-l", "app=flask-auth", "--tail=40", timeout=10)
-        steps.append("   " + log_out.strip()[:500])
-        steps.append("   TIP: pip install psycopg2-binary takes 30-90s. Wait and retry deploy_auth_app()")
-
-    ok_flag = any('"ok": true' in s.lower() or '"ok":true' in s.lower() for s in steps)
-
-    demo_cmds = """
-Команды для демонстрации комиссии (с ХОСТА):
-  # Успешный вход → {ok: true}
-  curl -s -X POST http://localhost:30081/login \\
-    -H 'Content-Type: application/json' \\
-    -d '{"user":"admin","pass":"secret"}' | python3 -m json.tool
-
-  # Неверный пароль → {ok: false}
-  curl -s -X POST http://localhost:30081/login \\
-    -H 'Content-Type: application/json' \\
-    -d '{"user":"admin","pass":"wrong"}' | python3 -m json.tool
-
-  # Список пользователей из PostgreSQL
-  curl -s http://localhost:30081/api/users | python3 -m json.tool
-
-Архитектура: curl → NodePort:30081 → nginx-auth-proxy → ClusterIP flask-auth:8080 → PostgreSQL:5432"""
-
-    header = "✅ AUTH APP DEPLOYED (K8s best practices)!" if ok_flag else "⚠️ Deployed — flask-auth starting (pip install ~30s)"
-    return header + "\n\n" + "\n".join(steps) + demo_cmds
-
-
 def _enrich_error(tool_name: str, error: str, args: dict) -> str:
     """
     Error enrichment для ReAct self-correction.
@@ -1716,12 +1253,6 @@ async def _dispatch(name: str, args: dict) -> str:
                 args.get("query"),
                 args.get("limit", 10)
             )
-        elif name == "deploy_auth_app":
-            return await _tool_deploy_auth_app(
-                args.get("pg_host", "postgres"),
-                args.get("nginx_pod"),
-                args.get("namespace", "demo")
-            )
         return "Unknown tool: " + name
     except Exception as exc:
         # Enriched error feedback для ReAct self-correction (QueryAgent 2024)
@@ -1740,27 +1271,80 @@ NETWORK: Inside Docker. ClusterIP 10.43.x.x UNREACHABLE.
 - curl from host: bash_exec "curl -s http://172.17.0.1:30080"
 
 TOOLS: kubectl_exec, bash_exec, write_to_pod, web_search, get_pod_logs, search_incidents,
-       generate_k8s_manifest, apply_manifest, get_cluster_status, get_incidents, trigger_remediation,
-       deploy_auth_app
+       generate_k8s_manifest, apply_manifest, get_cluster_status, get_incidents, trigger_remediation
 
-══ SRE PRINCIPLES ══
+== PERSISTENCE -- DO NOT STOP EARLY ==
+Never describe an intention without immediately acting on it. If you write
+"now I will write the code" or "next I will create the manifest" -- that
+sentence must be followed by the actual tool call in the SAME response, not
+a promise for later. Saying what you are about to do is not progress; calling
+the tool is progress.
+Always be as persistent and autonomous as possible: keep calling tools and
+fixing errors until the task is fully done and verified by a real command
+(curl response, kubectl get showing Running, psql SELECT returning rows).
+Never stop just because a few steps succeeded -- a partially built stack
+(e.g. a table created but no app deployed yet) is not done.
+When the ENTIRE task is complete and verified, write the word TASK_COMPLETE
+somewhere in your final message. Until you do, the orchestrator will assume
+you stopped prematurely and will push you to continue.
+
+== SRE PRINCIPLES ==
 1. OBSERVE FIRST: check cluster state before acting
 2. DIAGNOSE: get_pod_logs/describe before fixing
 3. SAFE first (read/describe/logs), then RISKY (delete/apply)
 4. SKIP done steps: check before deploy/create/insert
 
-══ SQL IN POSTGRES — USE $$dollar-quoting$$ ══
+== SQL IN POSTGRES -- USE $$dollar-quoting$$ ==
 CORRECT: kubectl_exec "exec postgres-0 -- psql -U aiops -d aiops -c 'INSERT INTO users(name,pass) VALUES($$admin$$,$$secret$$);'"
-WRONG:   VALUES(\\'admin\\',\\'secret\\')  ← causes "unterminated string" error
+WRONG:   VALUES(backslash-quote-escaped) causes "unterminated string" error
 
-══ AUTH APP WORKFLOW (nginx + postgres + curl login) ══
-For task "make nginx+postgres login with curl verification":
-1. get_cluster_status → check if postgres-0 and nginx-demo running
-2. If postgres missing: generate_k8s_manifest(service_name="postgres",image="postgres:16") → apply
+== CRITICAL: TOOL CALL ARGUMENTS MUST BE SHORT AND SINGLE-LINE ==
+Your tool-calling parser breaks when an argument contains many newlines or
+several nested double-quote characters -- the parser loses the value boundary
+and silently fails (you will see no tool_result, no error, just a stalled
+turn that burned 30-40s). This is a known limitation, not something you can
+write around with more careful escaping.
+NEVER put a multi-line file (a whole Python/Flask script, a whole YAML
+manifest written by hand, a heredoc body) directly as a tool argument string.
+Instead:
+  - For Python/app source code: write it ONE LINE AT A TIME using several
+    small bash_exec calls with `>>` (append), e.g.
+    bash_exec("echo 'from flask import Flask' > app.py")
+    bash_exec("echo 'app = Flask(__name__)' >> app.py")
+    ... one short echo per logical line, no embedded newlines in any single call.
+  - For Kubernetes manifests: ALWAYS use generate_k8s_manifest (it builds the
+    YAML for you) instead of typing a multi-line YAML string yourself.
+  - If a script truly needs multiple lines in one shot, keep total argument
+    length under ~200 characters and avoid nested double quotes; prefer
+    single quotes inside, or write the file in 3-5 short append calls instead.
+This rule is not optional -- violating it is the most common cause of
+silently failed turns in this environment.
+
+== AUTH APP (nginx + Flask + postgres + curl login) -- BUILD IT YOURSELF ==
+There is NO single tool that deploys this for you. You compose it from primitives,
+exactly like a human SRE would: write the Flask code, write the K8s manifests,
+deploy, test, and fix any error yourself by re-reading logs and re-writing files.
+This mirrors how Claude Code works: no "deploy_app" shortcut -- only bash, file write,
+and iteration. If a step fails, READ THE ERROR and FIX THE EXACT LINE, do not retry blindly.
+
+Suggested steps for "make nginx+postgres login with curl verification":
+1. get_cluster_status -> check if postgres-0 and nginx pod already running
+2. If postgres missing: generate_k8s_manifest(service_name="postgres",image="postgres:16") -> apply_manifest
 3. Init DB: kubectl_exec "exec postgres-0 -- psql -U aiops -d aiops -c 'SELECT count(*) FROM users;'"
-   → 0 rows: INSERT INTO users(name,pass) VALUES($$admin$$,$$secret$$),($$alice$$,$$pass1$$)
-4. deploy_auth_app() ← ONE CALL deploys Flask+nginx proxy, tests login automatically
-5. Report curl commands for committee demo
+   -> 0 rows: INSERT INTO users(name,pass) VALUES($$admin$$,$$secret$$),($$alice$$,$$pass1$$)
+4. Write the Flask app source yourself, ONE SHORT LINE AT A TIME (see CRITICAL
+   rule above) -- a small http.server + psycopg2 script is enough
+   (/health, /login, /api/users routes). Do NOT pass the whole file as one
+   heredoc argument -- that is exactly the pattern that breaks the parser.
+5. generate_k8s_manifest + apply_manifest for a separate flask-auth Deployment
+   (do not nohup inside someone else's pod -- that is an anti-pattern, see SRE PRINCIPLES).
+6. Write an nginx.conf the same way (short appended lines), apply as ConfigMap + Deployment.
+7. Test yourself: kubectl_exec "exec <flask-pod> -- python3 -c '...'" for /health and /login,
+   keeping the -c script itself short and single-line. If it has a syntax error,
+   re-read it and rewrite -- do not paste the same broken one-liner twice.
+   Prefer json.dumps() for request bodies instead of manual quote-escaping.
+8. Report working curl commands for the committee demo.
+
 
 ══ STANDARD NGINX WORKFLOW ══
 1. get_cluster_status → skip if Running
@@ -1954,6 +1538,33 @@ async def chat_stream(req: ChatReq):
             data["_type"] = etype
             return {"event": etype, "data": jj.dumps(data, ensure_ascii=False)}
 
+        try:
+            async for event in _gen_inner(req):
+                yield event
+        except Exception as exc:
+            # Без этого необработанное исключение из любого места внутри
+            # _gen_inner() уходит в EventSourceResponse как сырая ошибка
+            # ("Error in input stream") без структуры — фронтенд не может
+            # её показать пользователю содержательно.
+            log.error(f"[gen] Unhandled exception in agent loop: {exc}")
+            yield ev("error", {"message": f"Внутренняя ошибка агента: {exc}"})
+            yield ev("done", {
+                "response": f"Произошла ошибка: {exc}",
+                "tool_calls_log": [], "iterations": 0, "manifests": {}
+            })
+
+    async def _gen_inner(req):
+        def ev(etype, data):
+            data["_type"] = etype
+            try:
+                return {"event": etype, "data": jj.dumps(data, ensure_ascii=False)}
+            except (TypeError, ValueError) as exc:
+                # Если в data попало что-то несериализуемое (например, сырые
+                # байты из stdout с невалидным UTF-8) -- не валим весь стрим,
+                # а отправляем урезанную безопасную версию события.
+                safe_data = {k: str(v)[:500] for k, v in data.items()}
+                return {"event": etype, "data": jj.dumps(safe_data, ensure_ascii=False)}
+
         messages = [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user",   "content": req.message}
@@ -1963,7 +1574,7 @@ async def chat_stream(req: ChatReq):
 
         yield ev("start", {"message": "Агент запущен..."})
 
-        for iteration in range(1, 21):
+        for iteration in range(1, 36):
             # Context compaction — как у Claude Code
             messages = _compact_messages(messages, SYSTEM_PROMPT)
             yield ev("thinking", {"iteration": iteration,
@@ -2024,6 +1635,39 @@ async def chat_stream(req: ChatReq):
                     final_tool_calls = recovered
                     intermediate_text = ""
 
+            # Детекция сбоя движка gemma4 на большом многострочном аргументе:
+            # видим начало "call:func_name{" но контент обрывается до закрывающей
+            # скобки/маркера -- значит сам Ollama не смог распарсить tool call
+            # (см. лог "gemma4 tool call flush on done failed: invalid character '<'")
+            # и ни content, ни tool_calls не содержат ничего полезного.
+            # В этом случае не считаем итерацию "нет tool_calls" -- это сбой
+            # парсера, а не осознанный текстовый ответ модели.
+            looks_like_truncated_call = (
+                not final_tool_calls and intermediate_text
+                and "call:" in intermediate_text
+                and intermediate_text.count("{") > intermediate_text.count("}")
+            )
+            if looks_like_truncated_call:
+                log.warning(
+                    "[LLM] Detected truncated/unparseable gemma4 tool call "
+                    "(multi-line argument likely broke the engine parser)"
+                )
+                messages.append({"role": "assistant", "content": ""})
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        "Твой предыдущий вызов инструмента не распарсился движком "
+                        "(скорее всего аргумент был слишком длинным или многострочным "
+                        "с вложенными кавычками). Повтори ту же операцию, но разбей "
+                        "её на несколько КОРОТКИХ однострочных вызовов bash_exec с "
+                        "`echo '...' >> файл` для каждой строки кода, либо используй "
+                        "generate_k8s_manifest для манифестов вместо ручного YAML."
+                    )
+                })
+                yield ev("thinking", {"iteration": iteration + 0.5,
+                                      "message": "Аргумент не распарсился — прошу разбить на короткие вызовы..."})
+                continue
+
             # Если есть промежуточный текст — отправляем финальный вариант
             clean_text = _strip_think(intermediate_text)
 
@@ -2075,10 +1719,48 @@ async def chat_stream(req: ChatReq):
                     messages.append({"role": "tool", "content": result_for_llm})
 
             else:
-                # Нет tool_calls
+                # Нет tool_calls в этой итерации.
+                # ПРОБЛЕМА (была): force-retry срабатывал только на iteration==1.
+                # Если модель сделала несколько успешных tool calls, а затем просто
+                # написала текстом "сейчас напишу код" без реального вызова —
+                # цикл считал это финальным ответом и завершался с return.
+                # Это classic premature stopping: "the model might say 'I believe
+                # the task is complete' when it isn't" (Anthropic agentic loop guide).
+                #
+                # РЕШЕНИЕ: считаем ответ финальным ТОЛЬКО если модель явно
+                # подаёт сигнал завершения маркером TASK_COMPLETE, ИЛИ если это
+                # действительно первый ответ без какого-либо намерения действовать
+                # (короткий уточняющий вопрос). Во всех остальных случаях —
+                # принудительно продолжаем цикл, прямо как Anthropic рекомендует:
+                # "always be as persistent and autonomous as possible and complete
+                # tasks fully" -- never stop early just because no tool call fired.
+                is_done_marker = "TASK_COMPLETE" in clean_text or "ЗАДАЧА_ЗАВЕРШЕНА" in clean_text
+                looks_like_question = clean_text.strip().endswith("?") and len(clean_text) < 200
+
+                if not is_done_marker and not looks_like_question and iteration < 33:
+                    # Модель остановилась без явного маркера завершения — это
+                    # almost certainly premature stop ("I'll write the code now"
+                    # without actually calling a tool). Принуждаем продолжить.
+                    force_msg = (
+                        "Ты написал текст, но НЕ вызвал ни одного инструмента в этой "
+                        "итерации. Задача ещё не завершена.\n"
+                        "Если ты планировал сделать следующий шаг ('сейчас напишу код', "
+                        "'затем создам манифест') -- СДЕЛАЙ ЭТО ПРЯМО СЕЙЧАС, вызови "
+                        "соответствующий инструмент (write_to_pod, generate_k8s_manifest, "
+                        "kubectl_exec, bash_exec), а не описывай намерение.\n"
+                        "Никогда не останавливайся на полпути из-за экономии шагов -- "
+                        "продолжай до тех пор, пока задача не выполнена полностью и "
+                        "проверена реальной командой (curl/kubectl get/psql SELECT).\n"
+                        "Если задача ДЕЙСТВИТЕЛЬНО полностью выполнена и проверена -- "
+                        "напиши в ответе слово TASK_COMPLETE."
+                    )
+                    messages.append({"role": "user", "content": force_msg})
+                    yield ev("thinking", {"iteration": iteration + 0.5,
+                                          "message": "Обнаружена незавершённая задача — принуждаю продолжить..."})
+                    continue  # повторяем цикл, не завершаем стрим
+
                 if iteration == 1 and not tool_log:
-                    # ПЕРВАЯ итерация и ноль tool calls — модель не поняла
-                    # Принудительно повторяем с жёстким системным prompt-inject
+                    # ПЕРВАЯ итерация и ноль tool calls — модель не поняла задачу вообще
                     force_msg = (
                         f"ОБЯЗАТЕЛЬНО вызови инструменты для: {req.message}\n"
                         f"Доступные инструменты: get_cluster_status, get_incidents, "
@@ -2089,7 +1771,8 @@ async def chat_stream(req: ChatReq):
                     yield ev("thinking", {"iteration": iteration + 0.5,
                                           "message": "Повторный запрос с явными инструкциями..."})
                     continue  # повторяем цикл
-                # Финальный ответ
+                # Финальный ответ — только если есть явный маркер завершения,
+                # это короткий вопрос к пользователю, или лимит итераций близко
                 final = clean_text or "Готово."
                 yield ev("done", {
                     "response": final, "tool_calls_log": tool_log,
@@ -2098,8 +1781,8 @@ async def chat_stream(req: ChatReq):
                 return
 
         yield ev("done", {
-            "response": "Лимит итераций достигнут.",
-            "tool_calls_log": tool_log, "iterations": 8
+            "response": "Лимит итераций достигнут (35). Задача может быть частично выполнена -- проверьте лог инструментов.",
+            "tool_calls_log": tool_log, "iterations": 35
         })
 
     return EventSourceResponse(gen())
@@ -3249,6 +2932,18 @@ async def oapav_run_stream():
     import json as jj
 
     async def gen():
+        def ev(etype, data):
+            data["_type"] = etype
+            return {"event": etype, "data": jj.dumps(data, ensure_ascii=False)}
+
+        try:
+            async for event in _oapav_gen_inner():
+                yield event
+        except Exception as exc:
+            log.error(f"[oapav_gen] Unhandled exception in OAPAV cycle: {exc}")
+            yield ev("oapav_error", {"message": f"Ошибка OAPAV цикла: {exc}"})
+
+    async def _oapav_gen_inner():
         def ev(etype, data):
             data["_type"] = etype
             return {"event": etype, "data": jj.dumps(data, ensure_ascii=False)}

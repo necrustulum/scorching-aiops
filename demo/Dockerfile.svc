@@ -1,5 +1,12 @@
 FROM python:3.13-slim
 WORKDIR /app
+
+# kubectl — для реального apply в k3d кластере
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && \
+    curl -LO "https://dl.k8s.io/release/$(curl -Ls https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" && \
+    chmod +x kubectl && mv kubectl /usr/local/bin/kubectl && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
+
 RUN pip install --no-cache-dir kafka-python httpx
 COPY microservices.py .
 ENTRYPOINT ["python", "microservices.py"]

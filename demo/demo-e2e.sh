@@ -1,13 +1,3 @@
-#!/usr/bin/env bash
-# ═══════════════════════════════════════════════════════════════════════
-#  Scorching AIOps — Full E2E Demo (v10 FINAL)
-#  Требования: запустить SETUP_BEFORE_DEMO.sh один раз перед demo
-#  Ollama: "think":false в API → реальные ответы без пустого content
-#  Kubernetes: k3d кластер — реальный kubectl apply
-# ═══════════════════════════════════════════════════════════════════════
-set -uo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")"
-
 C='\033[0;36m' G='\033[0;32m' Y='\033[1;33m' M='\033[0;35m'
 W='\033[1;37m' D='\033[2m' R='\033[0;31m' NC='\033[0m'
 
@@ -98,6 +88,21 @@ except: print('')
 " 2>/dev/null
 }
 
+# Готовим kubeconfig для svc контейнеров (патчим адрес k3d → bridge IP)
+SVC_KUBECONF_TMP=$(mktemp /tmp/kubeconfig-svc-XXXXXX.yaml)
+if command -v k3d &>/dev/null && k3d cluster list 2>/dev/null | grep -q "aiops"; then
+    k3d kubeconfig get aiops 2>/dev/null > "$SVC_KUBECONF_TMP" || cp ~/.kube/config "$SVC_KUBECONF_TMP"
+else
+    cp ~/.kube/config "$SVC_KUBECONF_TMP" 2>/dev/null || touch "$SVC_KUBECONF_TMP"
+fi
+# Патчим адрес: localhost/127.0.0.1 → bridge IP (контейнер не видит localhost хоста)
+sed -i "s|server: https://0\.0\.0\.0:|server: https://${BRIDGE_IP}:|g" "$SVC_KUBECONF_TMP"
+sed -i "s|server: https://127\.0\.0\.1:|server: https://${BRIDGE_IP}:|g" "$SVC_KUBECONF_TMP"
+sed -i "s|server: https://localhost:|server: https://${BRIDGE_IP}:|g" "$SVC_KUBECONF_TMP"
+sed -i '/certificate-authority-data:/d' "$SVC_KUBECONF_TMP"
+sed -i '/certificate-authority:/d' "$SVC_KUBECONF_TMP"
+sed -i '/server: https:\/\//a\    insecure-skip-tls-verify: true' "$SVC_KUBECONF_TMP"
+
 run_svc(){
     local name="$1" cmd="$2"
     step "Запуск ${name}..."
@@ -110,6 +115,9 @@ run_svc(){
         -e NEO4J_PASSWORD=neo4j-aiops-password \
         -e OLLAMA_URL="${OLLAMA_URL}" \
         -e OLLAMA_MODEL=gemma4:e2b \
+        -e KUBECONFIG=/root/.kube/config \
+        -e K8S_NAMESPACE=demo \
+        -v "${SVC_KUBECONF_TMP}:/root/.kube/config:ro" \
         aiops-svc:latest "$cmd" 2>&1 | while IFS= read -r l; do
             echo -e "  ${D}│${NC} $l"
         done
@@ -124,6 +132,7 @@ cleanup(){
     dc down -v --remove-orphans 2>/dev/null || true
     docker rm -f aiops-tetragon aiops-correlator aiops-orchestrator \
                  aiops-remediation aiops-suppression 2>/dev/null || true
+    rm -f "$SVC_KUBECONF_TMP" 2>/dev/null || true
     ok "Done"
 }
 trap cleanup EXIT
@@ -535,3 +544,4 @@ echo ""
 echo -e "  ${Y}Stop: docker compose -f docker-compose.demo.yml -p aiops-demo down -v${NC}"
 trap - EXIT
 echo -e "\n  ${C}📸 Сервисы работают!${NC}\n"
+

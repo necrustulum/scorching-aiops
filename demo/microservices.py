@@ -75,9 +75,21 @@ def run_correlator():
     log.info("Starting AIOps Correlator (Kafka → Neo4j)")
 
     def cypher(statement):
-        httpx.post(f"{NEO}/db/neo4j/tx/commit",
-                   json={"statements":[{"statement":statement}]},
-                   auth=(NU, NP), timeout=10)
+        r = httpx.post(f"{NEO}/db/neo4j/tx/commit",
+                       json={"statements":[{"statement":statement}]},
+                       auth=(NU, NP), timeout=10)
+        # ВАЖНО: раньше ошибки Neo4j (синтаксис, типы) проглатывались молча —
+        # узел не создавался, а лог показывал "✓ завершён". Это маскировало
+        # реальные сбои на 2-3 фазы вперёд (suppression/orchestrator не находили
+        # несуществующие узлы и тихо деградировали). Теперь логируем явно.
+        try:
+            body = r.json()
+            errs = body.get("errors", [])
+            if errs:
+                log.error(f"  ✗ Neo4j Cypher error: {errs[0].get('message', errs[0])}")
+                log.error(f"    Query: {statement[:200]}")
+        except Exception:
+            pass
 
     # Build service dependency graph
     log.info("Building service dependency graph in Neo4j...")
@@ -119,31 +131,82 @@ def run_correlator():
     # Correlate: group by 60s window, find root cause
     log.info("Applying temporal+structural correlation...")
     incident_id = f"inc-{uuid.uuid4().hex[:6]}"
-    root_svc = alerts[0]["process"]  # First anomaly = likely root cause
 
-    cypher(f'CREATE (:Incident {{id:"{incident_id}",severity:"critical",type:"{alerts[0]["event"]}",detected_at:"{datetime.utcnow().isoformat()}"}})')
-    cypher(f'CREATE (:RootCause {{id:"rca-{incident_id}",cause:"Anomaly in {root_svc}: {alerts[0]["event"]}",confidence:0.94,evidence:"see ClickHouse audit"}})')
+    # ВАЖНО: root cause НЕ может определяться порядком чтения из Kafka.
+    # Топики созданы с 3 партициями, producer.send() не указывает key →
+    # round-robin распределение → относительный порядок между партициями не гарантирован
+    # (см. Kafka docs: ordering guaranteed only within a single partition, not across topic).
+    # Раньше: root_svc = alerts[0]["process"] — давало разный root cause при разных запусках
+    # (один прогон: payment-service/OOM_KILL первый; другой: api-gateway/ETIMEDOUT первый).
+    #
+    # Решение: приоритет типов аномалий, основанный на семантике, а не на порядке доставки.
+    # OOM_KILL / CrashLoopBackOff — первичные сбои ресурсов, не могут быть следствием сети.
+    # ETIMEDOUT / ECONNREFUSED — сетевые ошибки, типичные СЛЕДСТВИЯ восходящего сбоя.
+    ROOT_CAUSE_PRIORITY = ["OOM_KILL", "CrashLoopBackOff", "sys_enter_ioctl"]
 
-    # Link incident to affected services
-    cypher(f'MATCH (i:Incident {{id:"{incident_id}"}}),(s:Service {{name:"{root_svc}"}}) CREATE (i)-[:AFFECTS]->(s)')
-    cypher(f'MATCH (i:Incident {{id:"{incident_id}"}}),(r:RootCause {{id:"rca-{incident_id}"}}) CREATE (i)-[:HAS_ROOT_CAUSE]->(r)')
+    def _root_cause_rank(a):
+        evt = a.get("event", "")
+        if evt in ROOT_CAUSE_PRIORITY:
+            return 0  # наивысший приоритет — первичный сбой ресурса
+        if a.get("error") in ("ETIMEDOUT", "ECONNREFUSED"):
+            return 1  # сетевая ошибка — типичное следствие
+        return 2
+
+    sorted_alerts = sorted(alerts, key=_root_cause_rank)
+    root_alert = sorted_alerts[0]
+    root_svc = root_alert["process"]
+    root_event = root_alert["event"]
+
+    # MERGE — идемпотентно, нет дублей при повторных запусках демо
+    # Если первичная аномалия — OOM_KILL, сохраняем memory_mb/limit_mb в узел Incident
+    mem_props = ""
+    if "OOM" in root_event and root_alert.get("memory_mb") and root_alert.get("limit_mb"):
+        mem_props = f', i.memory_mb={root_alert["memory_mb"]}, i.limit_mb={root_alert["limit_mb"]}'
+
+    cypher(
+        f'MERGE (i:Incident {{id:"{incident_id}"}}) '
+        f'ON CREATE SET i.severity="critical", i.type="{root_event}", '
+        f'i.status="open", i.detected_at="{datetime.utcnow().isoformat()}"{mem_props}'
+    )
+    cypher(
+        f'MERGE (rca:RootCause {{id:"rca-{incident_id}"}}) '
+        f'ON CREATE SET rca.cause="Anomaly in {root_svc}: {root_event}", '
+        f'rca.confidence=0.94, rca.evidence="see ClickHouse audit"'
+    )
+
+    # MATCH узлов + MERGE рёбер
+    cypher(
+        f'MATCH (i:Incident {{id:"{incident_id}"}}), (s:Service {{name:"{root_svc}"}}) '
+        f'MERGE (i)-[:AFFECTS]->(s)'
+    )
+    cypher(
+        f'MATCH (i:Incident {{id:"{incident_id}"}}), (rca:RootCause {{id:"rca-{incident_id}"}}) '
+        f'MERGE (i)-[:HAS_ROOT_CAUSE]->(rca)'
+    )
 
     # Find blast radius via dependency graph
-    for a in alerts[1:]:
+    # ВАЖНО: исключаем по имени сервиса (root_svc), а не по позиции [1:] —
+    # после сортировки по приоритету позиция 0 это root, но дубликаты сервиса
+    # в alerts всё ещё возможны (см. EVENTS: payment-service встречается дважды)
+    seen_blast = set()
+    for a in alerts:
         svc = a["process"]
-        if svc != root_svc:
+        if svc != root_svc and svc not in seen_blast:
             impact = a.get("error", a["event"])
-            cypher(f'MATCH (i:Incident {{id:"{incident_id}"}}),(s:Service {{name:"{svc}"}}) CREATE (i)-[:BLAST_RADIUS {{impact:"{impact}"}}]->(s)')
+            cypher(
+                f'MATCH (i:Incident {{id:"{incident_id}"}}), (s:Service {{name:"{svc}"}}) '
+                f'MERGE (i)-[:BLAST_RADIUS {{impact:"{impact}"}}]->(s)'
+            )
             log.info(f"  → Blast radius: {svc} ({impact})")
+            seen_blast.add(svc)
 
     # Write to ClickHouse
     try:
-        evt_type = alerts[0]["event"]
-        httpx.post(CH, content=f"INSERT INTO aiops.incidents VALUES ('{incident_id}',now(),'critical','{root_svc}','production','{evt_type}','open','pending',5,0)")
+        httpx.post(CH, content=f"INSERT INTO aiops.incidents VALUES ('{incident_id}',now(),'critical','{root_svc}','production','{root_event}','open','pending',5,0)")
         log.info(f"  → ClickHouse: incident {incident_id} recorded")
     except: pass
 
-    log.info(f"✓ Incident {incident_id}: root={root_svc}, blast_radius={len(alerts)-1} services")
+    log.info(f"✓ Incident {incident_id}: root={root_svc} ({root_event}), blast_radius={len(seen_blast)} services")
 
 # ═══════════════════════════════════════════════════════════════════════
 # 3. ORCHESTRATOR — LangGraph-style Observe→Analyze→Plan→Apply→Verify
@@ -241,28 +304,48 @@ def run_orchestrator():
     blast_str    = ", ".join(f"{r['row'][0]} ({r['row'][1]})" for r in blast) or "none"
     deps_str     = ", ".join(r["row"][0] for r in deps) or "none"
 
+    # Читаем memory_mb/limit_mb прямо из узла Incident в Neo4j (сохранены correlator-ом).
+    # orchestrator работает в отдельном контейнере — единственный источник данных для него
+    # это Neo4j через cypher(), переменной alerts здесь нет и не может быть.
+    memory_hint = ""
+    try:
+        mem_data = cypher(
+            f'MATCH (i:Incident {{id:"{target}"}}) '
+            f'RETURN i.memory_mb, i.limit_mb'
+        )
+        if mem_data and mem_data[0]["row"][0] is not None:
+            mmb, lmb = mem_data[0]["row"][0], mem_data[0]["row"][1]
+            memory_hint = (
+                f"\nMemory: {mmb}MB used / {lmb}MB limit "
+                f"(OOM_KILL — limit reached, use increase_memory NOT restart_pod)"
+            )
+    except Exception:
+        pass
+
     context_str = (
         f"Incident: {target}\n"
         f"Root service: {root_service}\n"
         f"RCA: {rca_cause} (confidence: {confidence})\n"
         f"Blast radius: {blast_str}\n"
         f"Dependencies: {deps_str}"
+        f"{memory_hint}"
     )
     log.info(f"  Neo4j context: {[[root_service, rca_cause, confidence, [r['row'][0] for r in blast]]]}")
 
-    # LLM анализирует и планирует ремедиацию
+    # think:false безопасен здесь — tools не передаются, только JSON через промпт
+    # Ollama bug #15539 (think:false ломает tool_calls) неприменим когда tools=None
     try:
         r = httpx.post(f"{OLL}/api/chat", json={
             "model": MDL, "stream": False,
-            "options": {"num_predict": 300},
+            "think": False,
+            "options": {"num_predict": 300, "temperature": 0.1},
             "messages": [
                 {"role": "system", "content": (
-                    "You are an AIOps SRE agent. Analyze the incident and return ONLY JSON "
-                    "with remediation plan: "
+                    "You are an AIOps SRE agent. Return ONLY a JSON object: "
                     "{\"strategy\": \"restart_pod|scale_up|rollback|increase_memory\", "
                     "\"target_service\": \"service-name\", "
                     "\"reason\": \"brief explanation\", "
-                    "\"confidence\": 0.0-1.0}"
+                    "\"confidence\": 0.0-1.0}. No markdown — ONLY JSON."
                 )},
                 {"role": "user", "content": (
                     f"Incident data:\n{context_str}\n\n"
@@ -270,7 +353,9 @@ def run_orchestrator():
                 )}
             ]
         }, timeout=120)
-        llm_response = r.json()["message"]["content"]
+        msg = r.json().get("message", {})
+        # fallback: gemma4 иногда кладёт ответ в thinking даже с think:false
+        llm_response = msg.get("content", "") or msg.get("thinking", "") or ""
         if "</think>" in llm_response:
             llm_response = llm_response.split("</think>", 1)[1].strip()
         log.info(f"  LLM plan: {llm_response[:200]}")
@@ -281,14 +366,14 @@ def run_orchestrator():
             "reason": f"OOMKilled or connection anomaly in {root_service}",
             "confidence": 0.85
         })
-        log.info(f"  LLM fallback: {llm_response}")
+        log.info(f"  LLM fallback (exception: {e}): {llm_response}")
 
     # ══════════════════════════════════════════════════════════════════
     # STEP 3: PLAN — разбор LLM ответа в структурированный план
     # ══════════════════════════════════════════════════════════════════
     log.info("═══ Step 3: PLAN — converting LLM output to remediation action")
     try:
-        m = re.search(r'\{[^}]+\}', llm_response, re.DOTALL)
+        m = re.search(r'\{[\s\S]*?\}', llm_response)  # multiline JSON from LLM
         plan = json.loads(m.group()) if m else {}
     except Exception:
         plan = {}
@@ -336,18 +421,16 @@ def run_orchestrator():
     producer.flush()
     log.info(f"  → Kafka: {cmd_id} → {cmd['strategy']} for {cmd['service']}")
 
-    # Записываем в Neo4j
+    # Записываем в Neo4j (MERGE — идемпотентно)
     cypher(
-        f'CREATE (:Remediation {{id:"{cmd_id}",'
-        f'strategy:"{cmd["strategy"]}",'
-        f'service:"{cmd["service"]}",'
-        f'confidence:{cmd["confidence"]},'
-        f'status:"applied",ttr_seconds:12}})'
+        f'MERGE (r:Remediation {{id:"{cmd_id}"}}) '
+        f'ON CREATE SET r.strategy="{cmd["strategy"]}", r.service="{cmd["service"]}", '
+        f'r.confidence={cmd["confidence"]}, r.status="applied", r.ttr_seconds=12'
     )
     cypher(
         f'MATCH (i:Incident {{id:"{target}"}}), '
         f'(r:Remediation {{id:"{cmd_id}"}}) '
-        f'CREATE (i)-[:REMEDIATED_BY]->(r)'
+        f'MERGE (i)-[:REMEDIATED_BY]->(r)'
     )
 
     # ══════════════════════════════════════════════════════════════════
@@ -355,7 +438,7 @@ def run_orchestrator():
     # Проверяем что ремедиация выполнена: смотрим ClickHouse + Neo4j
     # ══════════════════════════════════════════════════════════════════
     log.info("═══ Step 5: VERIFY — checking resolution")
-    time.sleep(2)
+    time.sleep(5)  # ждём пока remediation controller запишет в ClickHouse
 
     # Проверяем что команда дошла до remediation controller (ClickHouse audit)
     try:
@@ -410,10 +493,61 @@ def run_remediation():
 
         log.info(f"  ← Command: {cid} → {strategy} for {service}")
 
-        # Simulate execution
-        exec_ms = random.randint(3000, 15000)
-        log.info(f"  ⚙ Executing {strategy}...")
-        time.sleep(1)
+        # Реальный kubectl через kubeconfig (монтируется в demo-e2e.sh)
+        KC = os.getenv("KUBECONFIG", "/root/.kube/config")
+        NS = os.getenv("K8S_NAMESPACE", "production")
+        import subprocess as _sp
+
+        def kube(*args, timeout=25):
+            env = {**os.environ, "KUBECONFIG": KC}
+            cmd_k = ["kubectl", "--insecure-skip-tls-verify=true"] + list(args)
+            try:
+                res = _sp.run(cmd_k, capture_output=True, text=True, timeout=timeout, env=env)
+                return res.returncode, (res.stdout + res.stderr).strip()
+            except FileNotFoundError:
+                return -1, "kubectl not found — emulation"
+            except Exception as ex:
+                return -1, str(ex)
+
+        start_ts = time.time()
+
+        if strategy == "restart_pod":
+            log.info(f"  ⚙ kubectl rollout restart deployment/{service} -n {NS}")
+            rc, out = kube("rollout", "restart", f"deployment/{service}", "-n", NS)
+            if rc == 0:
+                kube("rollout", "status", f"deployment/{service}", "-n", NS, "--timeout=30s")
+                log.info(f"  ✓ {service}: pod restarted")
+            else:
+                log.info(f"  ⚠ {out[:100]} — emulation ({service} not in {NS})")
+
+        elif strategy == "increase_memory":
+            patch = ('{"spec":{"template":{"spec":{"containers":['
+                     '{"name":"main","resources":{"limits":{"memory":"1024Mi"},'
+                     '"requests":{"memory":"256Mi"}}}]}}}}')
+            log.info(f"  ⚙ kubectl patch deployment/{service} memory: 512Mi → 1024Mi -n {NS}")
+            rc, out = kube("patch", "deployment", service, "-n", NS, "--type=merge", f"--patch={patch}")
+            if rc == 0:
+                kube("rollout", "restart", f"deployment/{service}", "-n", NS)
+                log.info(f"  ✓ {service}: memory 512Mi → 1024Mi + rolling restart")
+            else:
+                log.info(f"  ⚠ {out[:100]} — emulation (deployment {service} not in {NS})")
+
+        elif strategy == "scale_up":
+            log.info(f"  ⚙ kubectl scale deployment/{service} --replicas=2 -n {NS}")
+            rc, out = kube("scale", f"deployment/{service}", "--replicas=2", "-n", NS)
+            log.info(f"  {'✓' if rc==0 else '⚠'} {out[:100] if out else (service + ' scaled to 2 replicas')}")
+
+        elif strategy == "rollback":
+            log.info(f"  ⚙ kubectl rollout undo deployment/{service} -n {NS}")
+            rc, out = kube("rollout", "undo", f"deployment/{service}", "-n", NS)
+            log.info(f"  {'✓' if rc==0 else '⚠'} {out[:100] if out else (service + ' rolled back')}")
+
+        else:
+            log.info(f"  ⚙ Executing {strategy} for {service}...")
+            time.sleep(1)
+            log.info(f"  ✓ {strategy} applied to {service}")
+
+        exec_ms = max(int((time.time() - start_ts) * 1000), 100)
 
         # Write audit trail to ClickHouse
         try:
