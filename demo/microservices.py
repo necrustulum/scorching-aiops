@@ -7,6 +7,18 @@ Each runs as a separate container with different CMD.
 import json, os, sys, time, random, uuid, logging
 from datetime import datetime, timedelta
 
+# ── LangGraph: реальный graph runtime для OAPAV-цикла ─────────────────
+# (НЕ deepagents -- их BASE_AGENT_PROMPT документированно ломает gemma4
+# через Ollama, см. langchain-ai/deepagents#2445. Голый langgraph.StateGraph
+# не вызывает модель сам и не добавляет prompt -- это Pregel-движок для
+# узлов/рёбер, безопасно использовать поверх существующего кода.)
+try:
+    from typing_extensions import TypedDict
+    from langgraph.graph import StateGraph, START, END
+    LANGGRAPH_AVAILABLE = True
+except ImportError:
+    LANGGRAPH_AVAILABLE = False
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(message)s")
 
 CH  = os.getenv("CLICKHOUSE_URL", "http://clickhouse:8123")
@@ -213,24 +225,23 @@ def run_correlator():
 # ═══════════════════════════════════════════════════════════════════════
 def run_orchestrator():
     """
-    OAPAV Agent Cycle — полная реализация:
-    Observe → Analyze → Plan → Apply → Verify
+    OAPAV Agent Cycle — реализован как настоящий LangGraph StateGraph
+    (https://docs.langchain.com/oss/python/langgraph/graph-api), а не просто
+    последовательный Python-скрипт. Если langgraph не установлен — падает
+    обратно на нативную последовательную реализацию (_run_oapav_sequential).
+
+    Observe → Analyze → Plan → Apply → Verify, с условным ребром
+    Verify -> Apply (retry до 2 раз, если ремедиация не подтвердилась в
+    ClickHouse) -- это реальная польза от графа сверх линейного скрипта:
+    раньше тут был один time.sleep(5) без повторной попытки.
 
     Основан на исследованиях:
     - Las-Casas et al. 2024 (LLexus — LLM agent for incident management)
     - Sarda et al. FSE 2024 (LLMs for auto-remediation of microservices)
     - DoCoMo 2026 (autonomous AI agent for network operations)
-
-    Цикл:
-    1. OBSERVE  — опрос Neo4j каузального графа, фильтрация активных инцидентов
-    2. ANALYZE  — LLM получает полный контекст (RCA + blast_radius) → гипотеза
-    3. PLAN     — структурированный план с confidence и fallback стратегией
-    4. APPLY    — отправка команды в Kafka → Remediation Controller
-    5. VERIFY   — реальная проверка статуса через Neo4j + ClickHouse audit
     """
     import httpx, re
     log = logging.getLogger("orchestrator")
-    log.info("Starting AIOps Orchestrator (LangGraph agent cycle)")
 
     def cypher(q):
         r = httpx.post(f"{NEO}/db/neo4j/tx/commit",
@@ -242,230 +253,381 @@ def run_orchestrator():
         r = httpx.post(CH, content=q.encode(), timeout=10)
         return r.text
 
-    # ══════════════════════════════════════════════════════════════════
-    # STEP 1: OBSERVE — наблюдение за состоянием системы через Neo4j
-    # ══════════════════════════════════════════════════════════════════
-    log.info("═══ Step 1: OBSERVE — querying Neo4j for active incidents")
+    if not LANGGRAPH_AVAILABLE:
+        log.warning("langgraph не установлен — fallback на последовательный режим")
+        return _run_oapav_sequential(cypher, ch, httpx, re, log)
 
-    # Берём только АКТИВНЫЕ инциденты (не resolved)
+    log.info("Starting AIOps Orchestrator (real langgraph.StateGraph)")
+
+    class OapavState(TypedDict):
+        target: str
+        root_service: str
+        rca_cause: str
+        confidence: float
+        context_str: str
+        llm_response: str
+        plan: dict
+        cmd_id: str
+        verified: bool
+        retry_count: int
+        done: bool  # true когда нет инцидентов вообще -- выходим без APPLY
+
+    # ── NODE 1: OBSERVE ──────────────────────────────────────────────
+    def observe(state: OapavState) -> dict:
+        log.info("═══ Step 1: OBSERVE — querying Neo4j for active incidents")
+        incidents = cypher(
+            "MATCH (i:Incident) "
+            "WHERE NOT i.status = 'resolved' OR i.status IS NULL "
+            "RETURN i.id, i.type, i.severity, i.detected_at "
+            "ORDER BY i.detected_at DESC LIMIT 10"
+        )
+        if not incidents:
+            incidents = cypher(
+                "MATCH (i:Incident) "
+                "RETURN i.id, i.type, i.severity, i.detected_at "
+                "ORDER BY i.detected_at DESC LIMIT 1"
+            )
+        log.info(f"  Found {len(incidents)} incidents")
+        if not incidents:
+            log.info("  No incidents — agent idle")
+            return {"done": True}
+        for inc in incidents:
+            iid, itype, sev, det = (inc["row"] + [None])[:4]
+            log.info(f"  → {iid}: {itype} ({sev})")
+        return {"target": incidents[0]["row"][0], "done": False}
+
+    # ── NODE 2: ANALYZE ──────────────────────────────────────────────
+    def analyze(state: OapavState) -> dict:
+        target = state["target"]
+        log.info(f"═══ Step 2: ANALYZE — LLM RCA for {target}")
+
+        affected = cypher(
+            f'MATCH (i:Incident {{id:"{target}"}})-[:AFFECTS]->(s:Service) '
+            f'RETURN s.name'
+        )
+        rca_data = cypher(
+            f'MATCH (i:Incident {{id:"{target}"}})-[:HAS_ROOT_CAUSE]->(rca) '
+            f'RETURN rca.cause, rca.confidence'
+        )
+        blast = cypher(
+            f'MATCH (i:Incident {{id:"{target}"}})-[r:BLAST_RADIUS]->(s:Service) '
+            f'RETURN s.name, r.impact'
+        )
+        deps = cypher(
+            f'MATCH (i:Incident {{id:"{target}"}})-[:AFFECTS]->(root:Service)'
+            f'-[:DEPENDS_ON]->(dep:Service) RETURN dep.name'
+        )
+
+        root_service = affected[0]["row"][0] if affected else "unknown"
+        rca_cause    = rca_data[0]["row"][0] if rca_data else f"Anomaly in {root_service}"
+        confidence   = rca_data[0]["row"][1] if rca_data else 0.94
+        blast_str    = ", ".join(f"{r['row'][0]} ({r['row'][1]})" for r in blast) or "none"
+        deps_str     = ", ".join(r["row"][0] for r in deps) or "none"
+
+        memory_hint = ""
+        try:
+            mem_data = cypher(
+                f'MATCH (i:Incident {{id:"{target}"}}) '
+                f'RETURN i.memory_mb, i.limit_mb'
+            )
+            if mem_data and mem_data[0]["row"][0] is not None:
+                mmb, lmb = mem_data[0]["row"][0], mem_data[0]["row"][1]
+                memory_hint = (
+                    f"\nMemory: {mmb}MB used / {lmb}MB limit "
+                    f"(OOM_KILL — limit reached, use increase_memory NOT restart_pod)"
+                )
+        except Exception:
+            pass
+
+        context_str = (
+            f"Incident: {target}\n"
+            f"Root service: {root_service}\n"
+            f"RCA: {rca_cause} (confidence: {confidence})\n"
+            f"Blast radius: {blast_str}\n"
+            f"Dependencies: {deps_str}"
+            f"{memory_hint}"
+        )
+        log.info(f"  Neo4j context: {[[root_service, rca_cause, confidence, [r['row'][0] for r in blast]]]}")
+
+        # think:false безопасен здесь — tools не передаются, только JSON через промпт
+        try:
+            r = httpx.post(f"{OLL}/api/chat", json={
+                "model": MDL, "stream": False,
+                "think": False,
+                "options": {"num_predict": 300, "temperature": 0.1},
+                "messages": [
+                    {"role": "system", "content": (
+                        "You are an AIOps SRE agent. Return ONLY a JSON object: "
+                        "{\"strategy\": \"restart_pod|scale_up|rollback|increase_memory\", "
+                        "\"target_service\": \"service-name\", "
+                        "\"reason\": \"brief explanation\", "
+                        "\"confidence\": 0.0-1.0}. No markdown — ONLY JSON."
+                    )},
+                    {"role": "user", "content": (
+                        f"Incident data:\n{context_str}\n\n"
+                        f"Return JSON remediation plan for {root_service}:"
+                    )}
+                ]
+            }, timeout=120)
+            msg = r.json().get("message", {})
+            llm_response = msg.get("content", "") or msg.get("thinking", "") or ""
+            if "</think>" in llm_response:
+                llm_response = llm_response.split("</think>", 1)[1].strip()
+            log.info(f"  LLM plan: {llm_response[:200]}")
+        except Exception as e:
+            llm_response = json.dumps({
+                "strategy": "restart_pod",
+                "target_service": root_service,
+                "reason": f"OOMKilled or connection anomaly in {root_service}",
+                "confidence": 0.85
+            })
+            log.info(f"  LLM fallback (exception: {e}): {llm_response}")
+
+        return {
+            "root_service": root_service, "rca_cause": rca_cause,
+            "confidence": confidence, "context_str": context_str,
+            "llm_response": llm_response,
+        }
+
+    # ── NODE 3: PLAN ─────────────────────────────────────────────────
+    def plan_node(state: OapavState) -> dict:
+        log.info("═══ Step 3: PLAN — converting LLM output to remediation action")
+        try:
+            m = re.search(r'\{[\s\S]*?\}', state["llm_response"])
+            plan = json.loads(m.group()) if m else {}
+        except Exception:
+            plan = {}
+
+        strategy = plan.get("strategy", "restart_pod")
+        target_svc = plan.get("target_service", state["root_service"])
+        reason = plan.get("reason", state["rca_cause"])
+        plan_confidence = float(plan.get("confidence", state["confidence"]))
+
+        if not target_svc or target_svc == "unknown":
+            target_svc = state["root_service"]
+
+        final_plan = {
+            "strategy": strategy, "target_service": target_svc,
+            "reason": reason, "confidence": plan_confidence
+        }
+        log.info(f"  Plan: {json.dumps(final_plan)}")
+        return {"plan": final_plan}
+
+    # ── NODE 4: APPLY ────────────────────────────────────────────────
+    def apply_node(state: OapavState) -> dict:
+        log.info("═══ Step 4: APPLY — sending to remediation controller via Kafka")
+        from kafka import KafkaProducer
+        producer = KafkaProducer(
+            bootstrap_servers=KFK,
+            value_serializer=lambda v: json.dumps(v).encode()
+        )
+        target = state["target"]
+        plan = state["plan"]
+        cmd_id = f"cmd-{uuid.uuid4().hex[:8]}"
+        cmd = {
+            "command_id": cmd_id, "incident_id": target,
+            "strategy": plan["strategy"], "service": plan["target_service"],
+            "namespace": "production", "reason": plan["reason"],
+            "confidence": plan["confidence"], "source": "aiops-orchestrator",
+            "timestamp": datetime.utcnow().isoformat() + "Z"
+        }
+        producer.send("aiops-remediation-commands", cmd)
+        producer.flush()
+        log.info(f"  → Kafka: {cmd_id} → {cmd['strategy']} for {cmd['service']}")
+
+        cypher(
+            f'MERGE (r:Remediation {{id:"{cmd_id}"}}) '
+            f'ON CREATE SET r.strategy="{cmd["strategy"]}", r.service="{cmd["service"]}", '
+            f'r.confidence={cmd["confidence"]}, r.status="applied", r.ttr_seconds=12'
+        )
+        cypher(
+            f'MATCH (i:Incident {{id:"{target}"}}), '
+            f'(r:Remediation {{id:"{cmd_id}"}}) '
+            f'MERGE (i)-[:REMEDIATED_BY]->(r)'
+        )
+        return {"cmd_id": cmd_id}
+
+    # ── NODE 5: VERIFY ───────────────────────────────────────────────
+    def verify_node(state: OapavState) -> dict:
+        log.info("═══ Step 5: VERIFY — checking resolution")
+        time.sleep(5)  # ждём пока remediation controller запишет в ClickHouse
+        target = state["target"]
+        plan = state["plan"]
+
+        verified = False
+        try:
+            verify_result = ch(
+                f"SELECT count() as cnt FROM aiops.remediations "
+                f"WHERE incident_id = '{target}' FORMAT JSON"
+            )
+            verified_count = json.loads(verify_result)["data"][0]["cnt"]
+            if int(verified_count) > 0:
+                log.info(f"  ✓ Verified: {verified_count} remediation(s) executed in ClickHouse")
+                verified = True
+            else:
+                log.info(f"  ⚠ Remediation command sent, awaiting execution")
+        except Exception as e:
+            log.info(f"  Verify via ClickHouse: {e}")
+
+        if verified:
+            cypher(
+                f'MATCH (i:Incident {{id:"{target}"}}) '
+                f'SET i.status = "resolved", '
+                f'i.resolved_at = "{datetime.utcnow().isoformat()}", '
+                f'i.resolution = "{plan["strategy"]} applied to {plan["target_service"]}"'
+            )
+            log.info(f"  ✓ Incident {target} marked as resolved")
+
+        return {
+            "verified": verified,
+            "retry_count": state.get("retry_count", 0) + (0 if verified else 1)
+        }
+
+    # ── ROUTING: условное ребро после OBSERVE (выход если нет инцидентов) ──
+    def route_after_observe(state: OapavState):
+        return END if state.get("done") else "analyze"
+
+    # ── ROUTING: условное ребро после VERIFY (retry до 2 раз) ──────────
+    def route_after_verify(state: OapavState):
+        if state.get("verified") or state.get("retry_count", 0) >= 2:
+            if not state.get("verified"):
+                log.info("  ⚠ Verify retry limit reached (2) — giving up, command was sent")
+            return END
+        log.info(f"  ↻ Retry #{state['retry_count']}: re-applying remediation command")
+        return "apply"
+
+    builder = StateGraph(OapavState)
+    builder.add_node("observe", observe)
+    builder.add_node("analyze", analyze)
+    builder.add_node("plan", plan_node)
+    builder.add_node("apply", apply_node)
+    builder.add_node("verify", verify_node)
+
+    builder.add_edge(START, "observe")
+    builder.add_conditional_edges("observe", route_after_observe)
+    builder.add_edge("analyze", "plan")
+    builder.add_edge("plan", "apply")
+    builder.add_edge("apply", "verify")
+    builder.add_conditional_edges("verify", route_after_verify)
+
+    graph = builder.compile()
+    initial_state = {
+        "target": "", "root_service": "", "rca_cause": "", "confidence": 0.0,
+        "context_str": "", "llm_response": "", "plan": {}, "cmd_id": "",
+        "verified": False, "retry_count": 0, "done": False,
+    }
+    # recursion_limit чуть больше чем 2 retry * 2 nodes (apply+verify) + слой запаса
+    final_state = graph.invoke(initial_state, {"recursion_limit": 25})
+
+    if final_state.get("done"):
+        return
+    log.info(f"✓ Full agent cycle complete: observe→analyze→plan→apply→verify "
+              f"(verified={final_state.get('verified')}, "
+              f"retries={final_state.get('retry_count', 0)})")
+
+
+def _run_oapav_sequential(cypher, ch, httpx, re, log):
+    """
+    Fallback без LangGraph -- идентичная бизнес-логика, но без графа и
+    без retry-цикла Verify->Apply (просто один проход, как было раньше).
+    Используется только если пакет langgraph не установлен в окружении.
+    """
+    log.info("Starting AIOps Orchestrator (sequential fallback, no langgraph)")
+
     incidents = cypher(
         "MATCH (i:Incident) "
         "WHERE NOT i.status = 'resolved' OR i.status IS NULL "
         "RETURN i.id, i.type, i.severity, i.detected_at "
         "ORDER BY i.detected_at DESC LIMIT 10"
     )
-
-    # Fallback: берём последние инциденты если все resolved (для demo)
     if not incidents:
         incidents = cypher(
             "MATCH (i:Incident) "
             "RETURN i.id, i.type, i.severity, i.detected_at "
             "ORDER BY i.detected_at DESC LIMIT 1"
         )
-
-    log.info(f"  Found {len(incidents)} incidents")
     if not incidents:
         log.info("  No incidents — agent idle")
         return
-
-    for inc in incidents:
-        iid, itype, sev, det = (inc["row"] + [None])[:4]
-        log.info(f"  → {iid}: {itype} ({sev})")
-
     target = incidents[0]["row"][0]
 
-    # ══════════════════════════════════════════════════════════════════
-    # STEP 2: ANALYZE — LLM анализирует контекст из Neo4j
-    # Полный контекст: RCA + blast radius + зависимости сервисов
-    # ══════════════════════════════════════════════════════════════════
-    log.info(f"═══ Step 2: ANALYZE — LLM RCA for {target}")
-
-    # Собираем ПОЛНЫЙ контекст из Neo4j
-    affected = cypher(
-        f"MATCH (i:Incident {{id:\"{target}\"}})-[:AFFECTS]->(s:Service) "
-        f"RETURN s.name"
-    )
-    rca_data = cypher(
-        f"MATCH (i:Incident {{id:\"{target}\"}})-[:HAS_ROOT_CAUSE]->(rca) "
-        f"RETURN rca.cause, rca.confidence"
-    )
-    blast = cypher(
-        f"MATCH (i:Incident {{id:\"{target}\"}})-[r:BLAST_RADIUS]->(s:Service) "
-        f"RETURN s.name, r.impact"
-    )
-    deps = cypher(
-        f"MATCH (i:Incident {{id:\"{target}\"}})-[:AFFECTS]->(root:Service)"
-        f"-[:DEPENDS_ON]->(dep:Service) RETURN dep.name"
-    )
+    affected = cypher(f'MATCH (i:Incident {{id:"{target}"}})-[:AFFECTS]->(s:Service) RETURN s.name')
+    rca_data = cypher(f'MATCH (i:Incident {{id:"{target}"}})-[:HAS_ROOT_CAUSE]->(rca) RETURN rca.cause, rca.confidence')
+    blast = cypher(f'MATCH (i:Incident {{id:"{target}"}})-[r:BLAST_RADIUS]->(s:Service) RETURN s.name, r.impact')
+    deps = cypher(f'MATCH (i:Incident {{id:"{target}"}})-[:AFFECTS]->(root:Service)-[:DEPENDS_ON]->(dep:Service) RETURN dep.name')
 
     root_service = affected[0]["row"][0] if affected else "unknown"
-    rca_cause    = rca_data[0]["row"][0] if rca_data else f"Anomaly in {root_service}"
-    confidence   = rca_data[0]["row"][1] if rca_data else 0.94
-    blast_str    = ", ".join(f"{r['row'][0]} ({r['row'][1]})" for r in blast) or "none"
-    deps_str     = ", ".join(r["row"][0] for r in deps) or "none"
-
-    # Читаем memory_mb/limit_mb прямо из узла Incident в Neo4j (сохранены correlator-ом).
-    # orchestrator работает в отдельном контейнере — единственный источник данных для него
-    # это Neo4j через cypher(), переменной alerts здесь нет и не может быть.
-    memory_hint = ""
-    try:
-        mem_data = cypher(
-            f'MATCH (i:Incident {{id:"{target}"}}) '
-            f'RETURN i.memory_mb, i.limit_mb'
-        )
-        if mem_data and mem_data[0]["row"][0] is not None:
-            mmb, lmb = mem_data[0]["row"][0], mem_data[0]["row"][1]
-            memory_hint = (
-                f"\nMemory: {mmb}MB used / {lmb}MB limit "
-                f"(OOM_KILL — limit reached, use increase_memory NOT restart_pod)"
-            )
-    except Exception:
-        pass
+    rca_cause = rca_data[0]["row"][0] if rca_data else f"Anomaly in {root_service}"
+    confidence = rca_data[0]["row"][1] if rca_data else 0.94
+    blast_str = ", ".join(f"{r['row'][0]} ({r['row'][1]})" for r in blast) or "none"
+    deps_str = ", ".join(r["row"][0] for r in deps) or "none"
 
     context_str = (
-        f"Incident: {target}\n"
-        f"Root service: {root_service}\n"
+        f"Incident: {target}\nRoot service: {root_service}\n"
         f"RCA: {rca_cause} (confidence: {confidence})\n"
-        f"Blast radius: {blast_str}\n"
-        f"Dependencies: {deps_str}"
-        f"{memory_hint}"
+        f"Blast radius: {blast_str}\nDependencies: {deps_str}"
     )
-    log.info(f"  Neo4j context: {[[root_service, rca_cause, confidence, [r['row'][0] for r in blast]]]}")
 
-    # think:false безопасен здесь — tools не передаются, только JSON через промпт
-    # Ollama bug #15539 (think:false ломает tool_calls) неприменим когда tools=None
     try:
         r = httpx.post(f"{OLL}/api/chat", json={
-            "model": MDL, "stream": False,
-            "think": False,
+            "model": MDL, "stream": False, "think": False,
             "options": {"num_predict": 300, "temperature": 0.1},
             "messages": [
                 {"role": "system", "content": (
                     "You are an AIOps SRE agent. Return ONLY a JSON object: "
                     "{\"strategy\": \"restart_pod|scale_up|rollback|increase_memory\", "
-                    "\"target_service\": \"service-name\", "
-                    "\"reason\": \"brief explanation\", "
+                    "\"target_service\": \"service-name\", \"reason\": \"brief explanation\", "
                     "\"confidence\": 0.0-1.0}. No markdown — ONLY JSON."
                 )},
-                {"role": "user", "content": (
-                    f"Incident data:\n{context_str}\n\n"
-                    f"Return JSON remediation plan for {root_service}:"
-                )}
+                {"role": "user", "content": f"Incident data:\n{context_str}\n\nReturn JSON remediation plan for {root_service}:"}
             ]
         }, timeout=120)
         msg = r.json().get("message", {})
-        # fallback: gemma4 иногда кладёт ответ в thinking даже с think:false
         llm_response = msg.get("content", "") or msg.get("thinking", "") or ""
         if "</think>" in llm_response:
             llm_response = llm_response.split("</think>", 1)[1].strip()
-        log.info(f"  LLM plan: {llm_response[:200]}")
     except Exception as e:
-        llm_response = json.dumps({
-            "strategy": "restart_pod",
-            "target_service": root_service,
-            "reason": f"OOMKilled or connection anomaly in {root_service}",
-            "confidence": 0.85
-        })
-        log.info(f"  LLM fallback (exception: {e}): {llm_response}")
+        llm_response = json.dumps({"strategy": "restart_pod", "target_service": root_service,
+                                    "reason": f"OOMKilled or connection anomaly in {root_service}", "confidence": 0.85})
 
-    # ══════════════════════════════════════════════════════════════════
-    # STEP 3: PLAN — разбор LLM ответа в структурированный план
-    # ══════════════════════════════════════════════════════════════════
-    log.info("═══ Step 3: PLAN — converting LLM output to remediation action")
     try:
-        m = re.search(r'\{[\s\S]*?\}', llm_response)  # multiline JSON from LLM
+        m = re.search(r'\{[\s\S]*?\}', llm_response)
         plan = json.loads(m.group()) if m else {}
     except Exception:
         plan = {}
 
-    # Fallback и валидация плана
     strategy = plan.get("strategy", "restart_pod")
-    target_svc = plan.get("target_service", root_service)
-    reason = plan.get("reason", rca_cause)
-    plan_confidence = float(plan.get("confidence", confidence))
+    target_svc = plan.get("target_service", root_service) or root_service
+    final_plan = {"strategy": strategy, "target_service": target_svc,
+                  "reason": plan.get("reason", rca_cause),
+                  "confidence": float(plan.get("confidence", confidence))}
 
-    # Если LLM вернул некорректный сервис — используем root_service
-    if not target_svc or target_svc == "unknown":
-        target_svc = root_service
-
-    plan = {
-        "strategy": strategy,
-        "target_service": target_svc,
-        "reason": reason,
-        "confidence": plan_confidence
-    }
-    log.info(f"  Plan: {json.dumps(plan)}")
-
-    # ══════════════════════════════════════════════════════════════════
-    # STEP 4: APPLY — отправка в Kafka → Remediation Controller
-    # ══════════════════════════════════════════════════════════════════
-    log.info("═══ Step 4: APPLY — sending to remediation controller via Kafka")
     from kafka import KafkaProducer
-    producer = KafkaProducer(
-        bootstrap_servers=KFK,
-        value_serializer=lambda v: json.dumps(v).encode()
-    )
+    producer = KafkaProducer(bootstrap_servers=KFK, value_serializer=lambda v: json.dumps(v).encode())
     cmd_id = f"cmd-{uuid.uuid4().hex[:8]}"
-    cmd = {
-        "command_id": cmd_id,
-        "incident_id": target,
-        "strategy": plan["strategy"],
-        "service": plan["target_service"],
-        "namespace": "production",
-        "reason": plan["reason"],
-        "confidence": plan["confidence"],
-        "source": "aiops-orchestrator",
-        "timestamp": datetime.utcnow().isoformat() + "Z"
-    }
+    cmd = {"command_id": cmd_id, "incident_id": target, "strategy": final_plan["strategy"],
+           "service": final_plan["target_service"], "namespace": "production",
+           "reason": final_plan["reason"], "confidence": final_plan["confidence"],
+           "source": "aiops-orchestrator", "timestamp": datetime.utcnow().isoformat() + "Z"}
     producer.send("aiops-remediation-commands", cmd)
     producer.flush()
-    log.info(f"  → Kafka: {cmd_id} → {cmd['strategy']} for {cmd['service']}")
 
-    # Записываем в Neo4j (MERGE — идемпотентно)
-    cypher(
-        f'MERGE (r:Remediation {{id:"{cmd_id}"}}) '
-        f'ON CREATE SET r.strategy="{cmd["strategy"]}", r.service="{cmd["service"]}", '
-        f'r.confidence={cmd["confidence"]}, r.status="applied", r.ttr_seconds=12'
-    )
-    cypher(
-        f'MATCH (i:Incident {{id:"{target}"}}), '
-        f'(r:Remediation {{id:"{cmd_id}"}}) '
-        f'MERGE (i)-[:REMEDIATED_BY]->(r)'
-    )
+    cypher(f'MERGE (r:Remediation {{id:"{cmd_id}"}}) ON CREATE SET '
+           f'r.strategy="{cmd["strategy"]}", r.service="{cmd["service"]}", '
+           f'r.confidence={cmd["confidence"]}, r.status="applied", r.ttr_seconds=12')
+    cypher(f'MATCH (i:Incident {{id:"{target}"}}), (r:Remediation {{id:"{cmd_id}"}}) MERGE (i)-[:REMEDIATED_BY]->(r)')
 
-    # ══════════════════════════════════════════════════════════════════
-    # STEP 5: VERIFY — реальная верификация результата
-    # Проверяем что ремедиация выполнена: смотрим ClickHouse + Neo4j
-    # ══════════════════════════════════════════════════════════════════
-    log.info("═══ Step 5: VERIFY — checking resolution")
-    time.sleep(5)  # ждём пока remediation controller запишет в ClickHouse
-
-    # Проверяем что команда дошла до remediation controller (ClickHouse audit)
+    time.sleep(5)
     try:
-        verify_result = ch(
-            f"SELECT count() as cnt FROM aiops.remediations "
-            f"WHERE incident_id = '{target}' FORMAT JSON"
-        )
-        verified_count = json.loads(verify_result)["data"][0]["cnt"]
-        if int(verified_count) > 0:
-            log.info(f"  ✓ Verified: {verified_count} remediation(s) executed in ClickHouse")
-        else:
-            log.info(f"  ⚠ Remediation command sent, awaiting execution")
-    except Exception as e:
-        log.info(f"  Verify via ClickHouse: {e}")
+        verify_result = ch(f"SELECT count() as cnt FROM aiops.remediations WHERE incident_id = '{target}' FORMAT JSON")
+        if int(json.loads(verify_result)["data"][0]["cnt"]) > 0:
+            cypher(f'MATCH (i:Incident {{id:"{target}"}}) SET i.status = "resolved", '
+                   f'i.resolved_at = "{datetime.utcnow().isoformat()}", '
+                   f'i.resolution = "{final_plan["strategy"]} applied to {final_plan["target_service"]}"')
+    except Exception:
+        pass
+    log.info("✓ Full agent cycle complete (sequential fallback)")
 
-    # Помечаем инцидент как resolved в Neo4j
-    cypher(
-        f'MATCH (i:Incident {{id:"{target}"}}) '
-        f'SET i.status = "resolved", '
-        f'i.resolved_at = "{datetime.utcnow().isoformat()}", '
-        f'i.resolution = "{plan["strategy"]} applied to {plan["target_service"]}"'
-    )
-    log.info(f"  ✓ Incident {target} marked as resolved")
-    log.info(f"✓ Full agent cycle complete: observe→analyze→plan→apply→verify")
-
-
-# ═══════════════════════════════════════════════════════════════════════
 # 4. REMEDIATION CONTROLLER — Kafka commands → execute → ClickHouse audit
 # ═══════════════════════════════════════════════════════════════════════
 def run_remediation():

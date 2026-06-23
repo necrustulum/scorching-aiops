@@ -11,7 +11,46 @@ Scorching AIOps — Demo Backend v4.0 (ReAct + OAPAV)
 Модель: gemma4:e2b (Google Gemma 4, нативный tool calling в Ollama)
 """
 
-import asyncio, json, logging, os, random, subprocess, tempfile, uuid
+import asyncio, json, logging, os, random, subprocess, tempfile, uuid, hashlib
+import contextvars
+
+# ── LangSmith: observability/tracing (https://docs.langchain.com/langsmith/home) ──
+# "LangSmith lets you instrument any LLM application, no LangChain required...
+#  @traceable and Client.run_tree API work with any Python function."
+# "Decorators are zero-cost when tracing is disabled: they return the raw
+#  function if LANGCHAIN_TRACING_V2 is unset." Безопасно даже без API key.
+try:
+    from langsmith import traceable as _ls_traceable
+    LANGSMITH_AVAILABLE = True
+except ImportError:
+    LANGSMITH_AVAILABLE = False
+    def _ls_traceable(*dargs, **dkwargs):
+        def deco(fn):
+            return fn
+        return deco if not (dargs and callable(dargs[0])) else dargs[0]
+
+# ── LangChain + langchain-ollama: используется ТОЛЬКО для summarization ───
+# (не-tool-calling вызов, где Ollama bug #15539 неприменим -- основной
+# ReAct-цикл остаётся на нативном httpx именно из-за этого бага).
+try:
+    from langchain_ollama import ChatOllama as LC_ChatOllama
+    LANGCHAIN_OLLAMA_AVAILABLE = True
+except ImportError:
+    LANGCHAIN_OLLAMA_AVAILABLE = False
+
+# Текущий session_id для filesystem archive -- проставляется в начале
+# _gen_inner/_agent_loop, читается из read_full_history через _dispatch
+# без необходимости менять сигнатуру _dispatch везде по коду.
+_current_session_id: contextvars.ContextVar = contextvars.ContextVar(
+    "current_session_id", default="default"
+)
+
+# Callback для передачи прогресса subagent'а в родительский SSE-стрим.
+# Устанавливается в _gen_inner при начале каждого запроса, сбрасывается при завершении.
+# Тип: Callable[[str], Awaitable[None]] | None
+_subagent_progress_callback: contextvars.ContextVar = contextvars.ContextVar(
+    "subagent_progress_callback", default=None
+)
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -36,8 +75,111 @@ NU  = os.getenv("NEO4J_USER",    "neo4j")
 NP  = os.getenv("NEO4J_PASSWORD","neo4j-aiops-password")
 OLL = os.getenv("OLLAMA_URL",    "http://localhost:11434")
 MDL = os.getenv("OLLAMA_MODEL",  "gemma4:e2b")
+
+# ── Multi-backend LLM support ─────────────────────────────────────────────
+# Переключение бэкенда: LLM_BACKEND=ollama|sglang|vllm|gigachat
+# По умолчанию: ollama (текущий стенд).
+# Для продакшена/импортозамещения: sglang (лучший throughput, RadixAttention,
+# поддержка gemma4 с нативным tool-call парсером, работает на AMD/Huawei).
+#
+# SGLang: "achieves 29% higher throughput and 2.16× faster token generation
+# than vLLM on most workloads; RadixAttention gives up to 6.4× speedup on
+# RAG with shared context" (LMSYS Chatbot Arena report 2025).
+# SGLang имеет нативный --tool-call-parser gemma4 (то же накопительно-
+# parse-then-diff решение что и vLLM), но без проблемы shared mutable state
+# (vLLM issue #39392, concurrent requests → <pad> tokens).
+#
+# GigaChat: Сбер, поддерживает function calling (tool_choice mapping через
+# LiteLLM или прямой API). Не drop-in замена -- требует прокси (gpt2giga)
+# или ручного маппинга формата запросов.
+LLM_BACKEND = os.getenv("LLM_BACKEND", "ollama").lower()  # ollama|sglang|vllm|gigachat
+
+# Endpoint-ы для каждого бэкенда
+_BACKEND_URLS = {
+    "ollama":   os.getenv("OLLAMA_URL",   "http://localhost:11434"),
+    "sglang":   os.getenv("SGLANG_URL",   "http://localhost:30000"),
+    "vllm":     os.getenv("VLLM_URL",     "http://localhost:8000"),
+    "gigachat": os.getenv("GIGACHAT_URL", "https://gigachat.devices.sberbank.ru"),
+}
+
+# Модели для каждого бэкенда
+_BACKEND_MODELS = {
+    "ollama":   os.getenv("OLLAMA_MODEL",   "gemma4:e2b"),
+    "sglang":   os.getenv("SGLANG_MODEL",   "google/gemma-4-E4B-it"),
+    "vllm":     os.getenv("VLLM_MODEL",     "google/gemma-4-E4B-it"),
+    "gigachat": os.getenv("GIGACHAT_MODEL", "GigaChat-Max"),
+}
+
+# Активные настройки (используются везде в коде)
+OLL_ACTIVE = _BACKEND_URLS[LLM_BACKEND]
+MDL = _BACKEND_MODELS[LLM_BACKEND]
+
+MODEL_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "16384"))
+
+# Контекстное окно модели — единая константа, используется и в payload к Ollama,
+# и для расчёта порога компакции (85% от этого числа, см. LangChain Deep Agents
+# https://docs.langchain.com/oss/python/deepagents/context-engineering:
+# "Triggers at 85% of the model's max_input_tokens... Keeps 10% of tokens as
+# recent context... Falls back to 170,000-token trigger / 6 messages kept if
+# model profile is unavailable").
+MODEL_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "16384"))
 KFK = os.getenv("KAFKA_BOOTSTRAP","localhost:9092")
 KC  = os.getenv("KUBECONFIG",    "/root/.kube/config")
+
+def _patch_kubeconfig_for_docker() -> None:
+    """
+    Перепатчивает kubeconfig: заменяет server URL на Docker-bridge версию
+    (172.17.0.1:<port>) и добавляет insecure-skip-tls-verify.
+
+    k3d при каждом перезапуске меняет порт API server (41755 → другой).
+    Kubeconfig внутри контейнера остаётся со старым портом → connection refused.
+    Эта функция читает АКТУАЛЬНЫЙ порт из хостового kubeconfig и патчит KC.
+    Вызывается автоматически при обнаружении connection refused.
+    """
+    import re as _re
+    kc_path = KC
+    if not os.path.exists(kc_path):
+        log.warning(f"[KUBECONFIG] File not found: {kc_path}")
+        return
+    try:
+        with open(kc_path, encoding="utf-8") as f:
+            content = f.read()
+
+        # Найти все server: https://... строки
+        servers = _re.findall(r'server:\s*(https?://[^\s\n]+)', content)
+        if not servers:
+            log.warning("[KUBECONFIG] No server entries found")
+            return
+
+        new_content = content
+        patched_count = 0
+        for srv in servers:
+            # Заменяем hostname/IP на 172.17.0.1 (Docker bridge к хосту)
+            # Порт оставляем как есть (это актуальный порт k3d)
+            m = _re.match(r'(https?://)([^:]+):(\d+)', srv)
+            if m:
+                scheme, host, port = m.groups()
+                if host not in ("172.17.0.1", "127.0.0.1"):
+                    new_srv = f"{scheme}172.17.0.1:{port}"
+                    new_content = new_content.replace(srv, new_srv)
+                    patched_count += 1
+                    log.info(f"[KUBECONFIG] Patched {srv} → {new_srv}")
+
+        # insecure-skip-tls-verify
+        if "insecure-skip-tls-verify: true" not in new_content:
+            new_content = _re.sub(
+                r'(cluster:\s*\n\s+certificate-authority[^\n]+)',
+                'cluster:\n    insecure-skip-tls-verify: true',
+                new_content
+            )
+
+        if patched_count > 0 or "insecure-skip-tls-verify: true" not in content:
+            with open(kc_path, "w", encoding="utf-8") as f:
+                f.write(new_content)
+            log.info(f"[KUBECONFIG] Re-patched {patched_count} server(s) for Docker bridge")
+    except Exception as e:
+        log.warning(f"[KUBECONFIG] Patch failed: {e}")
+
 
 # ── DB helpers ──────────────────────────────────────────────────────────────
 async def ch(q: str):
@@ -58,19 +200,31 @@ def kubectl(*args, timeout=20) -> tuple[int, str]:
     """Запуск kubectl с правильным kubeconfig и insecure TLS.
     --insecure-skip-tls-verify=true вставляется ПЕРЕД -- разделителем,
     чтобы не попасть в аргументы команды внутри пода (psql, bash, etc.)
+
+    AUTO-REPATCH: если видим connection refused → автоматически перепатчиваем
+    kubeconfig (k3d меняет порт при каждом перезапуске) и повторяем.
     """
-    args_list = list(args)
-    insecure = "--insecure-skip-tls-verify=true"
-    # Вставляем insecure перед -- если он есть, иначе добавляем в конец kubectl части
-    if "--" in args_list:
-        dd_idx = args_list.index("--")
-        cmd = ["kubectl"] + args_list[:dd_idx] + [insecure] + args_list[dd_idx:]
-    else:
-        cmd = ["kubectl"] + args_list + [insecure]
-    env = {**os.environ, "KUBECONFIG": KC}
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
-    out = (r.stdout + r.stderr).strip()
-    return r.returncode, out
+    def _run(args_list):
+        insecure = "--insecure-skip-tls-verify=true"
+        if "--" in args_list:
+            dd_idx = args_list.index("--")
+            cmd = ["kubectl"] + args_list[:dd_idx] + [insecure] + args_list[dd_idx:]
+        else:
+            cmd = ["kubectl"] + args_list + [insecure]
+        env = {**os.environ, "KUBECONFIG": KC}
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+        return r.returncode, (r.stdout + r.stderr).strip()
+
+    rc, out = _run(list(args))
+
+    # Детектируем connection refused → перепатчиваем kubeconfig и повторяем
+    if rc != 0 and ("connection refused" in out or "couldn't get current server" in out
+                     or "dial tcp" in out):
+        log.warning(f"[kubectl] Connection refused detected, re-patching kubeconfig...")
+        _patch_kubeconfig_for_docker()
+        rc, out = _run(list(args))  # один retry после патча
+
+    return rc, out
 
 # ── Ollama chat ─────────────────────────────────────────────────────────────
 def _strip_think(text: str) -> str:
@@ -193,51 +347,167 @@ def _extract_tool_calls_from_content(text: str) -> list:
     except Exception: pass
     return []
 
-async def _llm(messages: list, tools: list = None, num_predict: int = 600) -> dict:
+
+# ── GigaChat OAuth token cache ─────────────────────────────────────────────
+_GIGACHAT_TOKEN: dict = {"token": None, "expires_at": 0.0}
+
+
+async def _gigachat_get_token() -> str:
+    import time as _time
+    if _GIGACHAT_TOKEN["token"] and _time.time() < _GIGACHAT_TOKEN["expires_at"] - 60:
+        return _GIGACHAT_TOKEN["token"]
+    creds = os.getenv("GIGACHAT_CREDENTIALS", "")
+    if not creds:
+        raise ValueError("GIGACHAT_CREDENTIALS не задан (base64 из client_id:client_secret)")
+    scope = os.getenv("GIGACHAT_SCOPE", "GIGACHAT_API_PERS")
+    async with httpx.AsyncClient(verify=False, timeout=10) as c:
+        r = await c.post(
+            "https://ngw.devices.sberbank.ru:9443/api/v2/oauth",
+            headers={"Authorization": f"Basic {creds}", "RqUID": str(uuid.uuid4())},
+            data={"scope": scope},
+        )
+        r.raise_for_status()
+        data = r.json()
+        _GIGACHAT_TOKEN["token"] = data["access_token"]
+        _GIGACHAT_TOKEN["expires_at"] = _time.time() + data.get("expires_at", 1800)
+        return _GIGACHAT_TOKEN["token"]
+
+
+def _build_backend_payload(messages: list, tools: list, num_predict: int,
+                            extra_params: dict = None) -> tuple:
     """
-    LLM call к Ollama с двумя независимыми циклами (как Claude Code queryLoop):
-
-    1. Outer agent loop — управляется извне (_agent_loop / SSE gen)
-    2. Inner retry loop — здесь, для transient ошибок (timeout, 503, connection reset)
-       Прозрачен для agent loop: iteration counter не увеличивается при retry.
-
-    НЕ передаём think:false — ломает gemma4 tool call парсер (Ollama bug #15539).
+    Строит (url, payload, headers) для активного LLM бэкенда.
+    SGLang/vLLM: OpenAI-compatible /v1/chat/completions + tool_choice=required
+    GigaChat: Sber API /api/v1/chat + functions вместо tools + OAuth bearer
+    Ollama: /api/chat (текущий стенд, нативный формат)
     """
-    payload = {
-        "model": MDL, "stream": False,
-        "options": {
-            "num_predict": num_predict,
-            "num_ctx": 16384,
-            "temperature": 0.1,
-        },
-        "messages": messages
-    }
-    if tools:
-        payload["tools"] = tools
+    ep = extra_params or {}
 
-    # Inner retry loop для transient ошибок (timeout, 503, connection reset)
-    # Прозрачен для agent loop — turnCount инкрементится только при успехе
+    if LLM_BACKEND == "ollama":
+        url = f"{OLL_ACTIVE}/api/chat"
+        payload = {
+            "model": MDL, "stream": True,
+            "options": {"num_predict": num_predict, "temperature": 0.1,
+                        "num_ctx": MODEL_NUM_CTX},
+            "messages": messages,
+        }
+        if tools:
+            payload["tools"] = tools
+        if "think" in ep:
+            payload["think"] = ep["think"]
+        headers = {}
+
+    elif LLM_BACKEND in ("sglang", "vllm"):
+        url = f"{OLL_ACTIVE}/v1/chat/completions"
+        payload = {
+            "model": MDL, "stream": True,
+            "max_tokens": num_predict, "temperature": 0.1,
+            "messages": messages,
+        }
+        if tools:
+            payload["tools"] = tools
+            # Критично для gemma4: без tool_choice=required модель пишет
+            # tool call как текст, а не как structured output
+            payload["tool_choice"] = "required"
+        headers = {"Content-Type": "application/json"}
+
+    elif LLM_BACKEND == "gigachat":
+        url = f"{OLL_ACTIVE}/api/v1/chat"
+        gc_functions = []
+        if tools:
+            for t in tools:
+                fn = t.get("function", {})
+                gc_functions.append({
+                    "name": fn.get("name"),
+                    "description": fn.get("description", ""),
+                    "parameters": fn.get("parameters", {}),
+                    "return_parameters": {"type": "object", "properties": {}},
+                })
+        payload = {
+            "model": MDL, "stream": True,
+            "max_tokens": num_predict, "temperature": 0.1,
+            "messages": messages,
+        }
+        if gc_functions:
+            payload["functions"] = gc_functions
+            payload["function_call"] = "auto"
+        headers = {}
+    else:
+        raise ValueError(f"Unknown LLM_BACKEND: {LLM_BACKEND!r}")
+
+    return url, payload, headers
+
+
+async def _llm(messages: list, tools: list = None, num_predict: int = 600,
+               extra_params: dict = None) -> dict:
+    """
+    LLM call -- поддерживает 4 бэкенда через LLM_BACKEND env var:
+    ollama (текущий стенд) | sglang (рекомендован для продакшена) |
+    vllm | gigachat.
+    """
+    url, payload, headers = _build_backend_payload(messages, tools, num_predict, extra_params)
+    payload["stream"] = False
+
     max_retries = 3
-    retry_delay = 2.0  # секунды между retry
+    retry_delay = 2.0
 
     for retry_count in range(max_retries):
         try:
-            async with httpx.AsyncClient(timeout=120) as c:
-                r = await c.post(f"{OLL}/api/chat", json=payload)
+            async with httpx.AsyncClient(timeout=120, verify=(LLM_BACKEND != "gigachat")) as c:
+                if LLM_BACKEND == "gigachat":
+                    token = await _gigachat_get_token()
+                    headers["Authorization"] = f"Bearer {token}"
+
+                r = await c.post(url, json=payload, headers=headers or None)
                 r.raise_for_status()
                 d = r.json()
-                msg = d.get("message", {})
-                prompt_tokens = d.get("prompt_eval_count", 0)
-                raw_content = msg.get("content", "") or ""
-                tool_calls = msg.get("tool_calls", []) or []
 
-                # Fallback: Ollama bug #15539 — tool_calls пусты, парсим из content
-                if not tool_calls and raw_content and "call:" in raw_content:
-                    log.warning(f"[LLM] Ollama #15539 fallback parser. retry={retry_count}")
-                    tool_calls = _extract_tool_calls_from_content(raw_content)
-                    if tool_calls:
-                        log.info(f"[LLM] ✅ Recovered: {[tc['function']['name'] for tc in tool_calls]}")
+                if LLM_BACKEND == "ollama":
+                    msg = d.get("message", {})
+                    prompt_tokens = d.get("prompt_eval_count", 0)
+                    raw_content = msg.get("content", "") or ""
+                    tool_calls = msg.get("tool_calls", []) or []
+                    if not tool_calls and raw_content and "call:" in raw_content:
+                        log.warning(f"[LLM] Ollama #15539 fallback. retry={retry_count}")
+                        tool_calls = _extract_tool_calls_from_content(raw_content)
+                        if tool_calls:
+                            raw_content = ""
+
+                elif LLM_BACKEND in ("sglang", "vllm"):
+                    choice = (d.get("choices") or [{}])[0]
+                    msg = choice.get("message", {})
+                    prompt_tokens = d.get("usage", {}).get("prompt_tokens", 0)
+                    raw_content = msg.get("content", "") or ""
+                    oa_tool_calls = msg.get("tool_calls", []) or []
+                    tool_calls = []
+                    for tc in oa_tool_calls:
+                        fn = tc.get("function", {})
+                        try:
+                            args = json.loads(fn.get("arguments", "{}"))
+                        except Exception:
+                            args = {}
+                        tool_calls.append({"function": {"name": fn.get("name", ""), "arguments": args}})
+                    if not tool_calls and raw_content and "call:" in raw_content:
+                        tool_calls = _extract_tool_calls_from_content(raw_content)
+                        if tool_calls:
+                            raw_content = ""
+
+                elif LLM_BACKEND == "gigachat":
+                    choice = (d.get("choices") or [{}])[0]
+                    msg = choice.get("message", {})
+                    prompt_tokens = d.get("usage", {}).get("prompt_tokens", 0)
+                    raw_content = msg.get("content", "") or ""
+                    gc_fn = msg.get("function_call")
+                    tool_calls = []
+                    if gc_fn:
+                        try:
+                            fn_args = json.loads(gc_fn.get("arguments", "{}"))
+                        except Exception:
+                            fn_args = {}
+                        tool_calls = [{"function": {"name": gc_fn.get("name", ""), "arguments": fn_args}}]
                         raw_content = ""
+                else:
+                    raw_content, tool_calls, prompt_tokens = "", [], 0
 
                 return {
                     "content": _strip_think(raw_content),
@@ -246,19 +516,15 @@ async def _llm(messages: list, tools: list = None, num_predict: int = 600) -> di
                 }
 
         except (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError) as e:
-            # Transient ошибка — retry прозрачно (не увеличивает agent loop counter)
             if retry_count < max_retries - 1:
-                wait = retry_delay * (retry_count + 1)  # exponential backoff
+                wait = retry_delay * (retry_count + 1)
                 log.warning(f"[LLM] Transient error (retry {retry_count+1}/{max_retries}): {e}. Wait {wait}s")
                 await asyncio.sleep(wait)
-                continue
             else:
                 log.error(f"[LLM] All {max_retries} retries exhausted: {e}")
-                return {"content": f"[LLM временно недоступен после {max_retries} попыток]",
+                return {"content": f"[LLM недоступен после {max_retries} попыток]",
                         "tool_calls": [], "prompt_tokens": 0}
-
         except Exception as e:
-            # Non-transient ошибка — не retry, сразу возвращаем
             log.error(f"[LLM] Non-transient error: {e}")
             return {"content": "", "tool_calls": [], "prompt_tokens": 0}
 
@@ -402,14 +668,20 @@ TOOLS = [
     {"type":"function","function":{
         "name": "write_to_pod",
         "description": (
-            "Записать произвольный текст/HTML/конфиг в файл внутри kubernetes пода. "
-            "Использует kubectl cp (НЕТ проблем с кавычками и спецсимволами!). "
-            "ИСПОЛЬЗУЙ для: создания HTML страниц в nginx, записи конфигов, создания файлов. "
-            "НЕ нужно экранировать кавычки — content передаётся как есть."
+            "Записать НЕБОЛЬШОЙ (до ~150 символов) текст/HTML/конфиг в файл "
+            "внутри kubernetes пода через kubectl cp.\n"
+            "ВАЖНО: даже хотя сам kubectl cp не имеет проблем с кавычками, "
+            "аргумент content всё равно должен пройти через tool-call парсер "
+            "Ollama/gemma4 ПЕРЕД тем как попасть сюда -- а этот парсер ломается "
+            "на длинных многострочных значениях точно так же, как и у других "
+            "инструментов (см. RULE #1). Поэтому для целых файлов (Python код, "
+            "многострочный YAML, целый HTML с разметкой) этот инструмент тоже "
+            "НЕ подходит -- пиши такие файлы построчно через несколько "
+            "bash_exec(\"echo '...' >> файл\") вызовов вместо одного write_to_pod."
         ),
         "parameters": {"type":"object","required":["pod_name","content"],"properties":{
             "pod_name": {"type":"string","description":"имя пода, например: nginx-demo-599d869f79-wvj2b"},
-            "content":  {"type":"string","description":"содержимое файла (HTML, текст, конфиг) без экранирования"},
+            "content":  {"type":"string","description":"КОРОТКОЕ содержимое файла (до ~150 символов, одна строка/значение)"},
             "path":     {"type":"string","description":"путь в поде (умолч. /usr/share/nginx/html/index.html)"},
             "namespace":{"type":"string","description":"namespace (умолч. demo)"}
         }}
@@ -447,9 +719,528 @@ TOOLS = [
             "query":   {"type":"string","description":"текстовый поиск по типу/описанию инцидента"},
             "limit":   {"type":"integer","description":"максимум результатов (умолч. 10)"}
         }}
+    }},
+    {"type":"function","function":{
+        "name": "read_full_history",
+        "description": (
+            "Прочитать ПОЛНУЮ архивную историю этого диалога с диска -- "
+            "включая сообщения, которые были обрезаны при компакции контекста.\n"
+            "ИСПОЛЬЗУЙ когда: тебе нужна деталь из ранних шагов разговора, которой "
+            "больше нет в текущем контексте (например конкретный путь к файлу, "
+            "точный текст ошибки, или параметр который ты использовал давно), "
+            "а [PROGRESS SO FAR] не содержит этой детали.\n"
+            "Аналог read_file/grep поверх offload-нутого контента -- LangChain "
+            "Deep Agents: 'the model can pull in fragments with read_file and "
+            "grep when it needs details'."
+        ),
+        "parameters": {"type":"object","properties":{
+            "query": {"type":"string","description":"слово/фраза для поиска в архиве (например: 'postgres', 'DB_HOST'); оставь пустым для последних строк"}
+        }}
+    }},
+    {"type":"function","function":{
+        "name": "write_todos",
+        "description": (
+            "Task planning -- LangChain Deep Agents pattern (https://docs.langchain.com/oss/python/deepagents/harness#task-planning):\n"
+            "'Track multiple tasks with statuses (pending/in_progress/completed). "
+            "Persisted in agent state. Helps agent organize complex multi-step work.'\n"
+            "ВАЖНО: этот инструмент НЕ выполняет никаких действий сам -- это чисто "
+            "context engineering приём (как 'plan' tool у Claude Code): записывая "
+            "todo-лист, ты структурируешь своё рассуждение и видишь прогресс на "
+            "каждом шаге. ИСПОЛЬЗУЙ для задач из 3+ шагов (например: деплой "
+            "Flask+nginx+postgres) -- сначала распиши план, потом отмечай статусы."
+        ),
+        "parameters": {"type":"object","required":["todos"],"properties":{
+            "todos": {
+                "type":"array",
+                "description":"список задач",
+                "items": {"type":"object","properties":{
+                    "task":   {"type":"string","description":"короткое описание задачи"},
+                    "status": {"type":"string","description":"pending | in_progress | completed"}
+                }}
+            }
+        }}
+    }},
+    {"type":"function","function":{
+        "name": "ls",
+        "description": (
+            "Virtual filesystem -- список рабочих файлов сессии (LangChain Deep "
+            "Agents pattern: ls/read_file/write_file/grep поверх pluggable backend). "
+            "У нас backend -- рабочая директория сессии на диске."
+        ),
+        "parameters": {"type":"object","properties":{}}
+    }},
+    {"type":"function","function":{
+        "name": "read_file",
+        "description": (
+            "Прочитать файл из рабочей директории сессии (virtual filesystem). "
+            "ИСПОЛЬЗУЙ когда: нужно перечитать app.py/manifest.yaml который ты сам "
+            "писал ранее по частям через write_file/bash_exec, чтобы убедиться что "
+            "файл полный и без ошибок перед деплоем."
+        ),
+        "parameters": {"type":"object","required":["path"],"properties":{
+            "path": {"type":"string","description":"имя файла, например app.py"}
+        }}
+    }},
+    {"type":"function","function":{
+        "name": "write_file",
+        "description": (
+            "Записать НЕБОЛЬШОЙ файл в рабочую директорию сессии (НЕ в под -- это "
+            "локальный рабочий файл, для пода используй write_to_pod/kubectl cp). "
+            "ВАЖНО: подчиняется RULE #1 -- content должен быть коротким, "
+            "однострочным. Для многострочных файлов используй serial bash_exec "
+            "echo-вызовы, как описано в RULE #1, и проверяй результат через read_file."
+        ),
+        "parameters": {"type":"object","required":["path","content"],"properties":{
+            "path":    {"type":"string","description":"имя файла"},
+            "content": {"type":"string","description":"короткое содержимое (одна строка)"}
+        }}
+    }},
+    {"type":"function","function":{
+        "name": "write_file_b64",
+        "description": (
+            "Записать ЦЕЛЫЙ файл любого размера за ОДИН вызов — через base64-кодировку.\n"
+            "\n"
+            "ЭТО РЕШЕНИЕ ПРОБЛЕМЫ с многострочными файлами (RULE #1):\n"
+            "Обычный bash_exec/write_file ломается на многострочном контенте потому что\n"
+            "JSON-парсер Ollama не может сериализовать строки с кавычками, обратными\n"
+            "слэшами и переносами строк внутри аргумента tool call.\n"
+            "Base64 содержит ТОЛЬКО символы [A-Za-z0-9+/=] — никаких кавычек, никаких\n"
+            "слэшей, никаких переносов строк — поэтому JSON-сериализация проходит идеально.\n"
+            "\n"
+            "КАК ИСПОЛЬЗОВАТЬ:\n"
+            "1. Напиши полный код файла который хочешь создать\n"
+            "2. Закодируй его в base64 (Python: import base64; base64.b64encode(code.encode()).decode())\n"
+            "3. Передай закодированную строку в этот инструмент\n"
+            "\n"
+            "Пример для простого Flask-файла:\n"
+            "  content_b64 = 'ZnJvbSBmbGFzayBpbXBvcnQgRmxhc2sK...' (base64 твоего кода)\n"
+            "  write_file_b64(path='app.py', content_b64=content_b64)\n"
+            "\n"
+            "Инструмент декодирует base64 → пишет файл → возвращает подтверждение с\n"
+            "preview первых строк чтобы ты мог проверить что код правильный.\n"
+            "После записи используй read_file('app.py') для полной проверки."
+        ),
+        "parameters": {"type":"object","required":["path","content_b64"],"properties":{
+            "path":       {"type":"string","description":"путь к файлу (например: app.py, nginx.conf, /app/src/main.py)"},
+            "content_b64":{"type":"string","description":"ПОЛНОЕ содержимое файла, закодированное в base64. Используй стандартный base64 без переносов строк (urlsafe=False)."},
+            "namespace":  {"type":"string","description":"если указан — копировать файл в под (через kubectl cp), иначе сохраняется в рабочую директорию сессии"},
+            "pod_name":   {"type":"string","description":"имя пода для копирования (только если namespace указан)"}
+        }}
+    }},
+    {"type":"function","function":{
+        "name": "grep",
+        "description": (
+            "Найти текст в рабочих файлах сессии (virtual filesystem search). "
+            "ИСПОЛЬЗУЙ для: проверки что строка кода реально записалась в файл, "
+            "поиска конкретной функции/переменной в ранее написанном коде."
+        ),
+        "parameters": {"type":"object","required":["pattern"],"properties":{
+            "pattern": {"type":"string","description":"текст или подстрока для поиска"},
+            "path":    {"type":"string","description":"конкретный файл (опционально, иначе ищет везде в рабочей директории)"}
+        }}
+    }},
+    {"type":"function","function":{
+        "name": "task",
+        "description": (
+            "Delegate a self-contained multi-step subtask to a fresh subagent "
+            "with its own clean context (LangChain Deep Agents general-purpose "
+            "subagent pattern: https://docs.langchain.com/oss/python/deepagents/subagents).\n"
+            "ИСПОЛЬЗУЙ когда: подзадача потребует много промежуточных tool calls "
+            "(например 'разверни Flask приложение и протестируй login') и ты "
+            "хочешь получить только итоговый результат, не засоряя свой "
+            "основной контекст десятками промежуточных шагов.\n"
+            "Subagent получает СВОИ собственные messages с нуля -- видит только "
+            "твою формулировку задачи, не твою историю. Возвращает короткий "
+            "финальный отчёт, как настоящий человек-исполнитель."
+        ),
+        "parameters": {"type":"object","required":["task_description"],"properties":{
+            "task_description": {"type":"string","description":"чёткое самодостаточное описание подзадачи -- включи весь нужный контекст, subagent не видит твою историю"}
+        }}
+    }},
+    {"type":"function","function":{
+        "name": "ask_user",
+        "description": (
+            "Задать уточняющий вопрос пользователю и ЖДАТЬ его ответа перед продолжением.\n"
+            "\n"
+            "ИСПОЛЬЗУЙ когда:\n"
+            "- Задача НЕОДНОЗНАЧНА и разные интерпретации приведут к разным результатам\n"
+            "  (например: 'разверни приложение' -- с bcrypt или без? в новом поде или существующем?)\n"
+            "- Пользователь должен выбрать из конкретных вариантов\n"
+            "- Нужно подтверждение перед ДЕСТРУКТИВНЫМ действием (удаление данных, замена файлов)\n"
+            "\n"
+            "НЕ используй для:\n"
+            "- Вопросов на которые ты можешь ответить сам через get_cluster_status / kubectl_exec\n"
+            "- Уточнений которые не влияют на результат\n"
+            "- Более 1 вопроса за раз (задавай самый важный)\n"
+            "\n"
+            "suggested_replies: предлагаемые варианты ответа -- пользователь нажимает кнопку,\n"
+            "и его ответ автоматически отправляется обратно. Как 'Suggested replies' в Claude.ai.\n"
+            "Всегда добавляй хотя бы 2-3 варианта чтобы пользователю не надо было печатать."
+        ),
+        "parameters": {"type":"object","required":["question"],"properties":{
+            "question":          {"type":"string","description":"вопрос к пользователю (один, чёткий)"},
+            "suggested_replies": {
+                "type":"array","items":{"type":"string"},
+                "description":"варианты быстрого ответа (2-4 штуки). Например: ['Да, с bcrypt', 'Нет, plain text', 'Хочу выбрать сам']"
+            },
+            "context":           {"type":"string","description":"необязательный контекст почему задаётся этот вопрос"}
+        }}
     }}
 ]
+
+# Subagent получает все инструменты КРОМЕ task -- иначе риск бесконечной
+# рекурсии делегирования (subagent делегирует подагенту, тот следующему...).
+# Их документация подтверждает паттерн ограничения: subagents в LangChain
+# Deep Agents по умолчанию stateless и не могут сами создавать дальнейшие
+# цепочки делегирования без явной настройки CompiledSubAgent.
+SUBAGENT_TOOLS = [t for t in TOOLS if t["function"]["name"] != "task"]
+
 # ── Реализация инструментов ─────────────────────────────────────────────────
+# ── Virtual filesystem + Task planning (LangChain Deep Agents pattern) ──────
+# https://docs.langchain.com/oss/python/deepagents/harness#virtual-filesystem-access
+# https://docs.langchain.com/oss/python/deepagents/harness#task-planning
+#
+# Не используем пакет deepagents (см. обсуждение: известная несовместимость
+# с gemma4+Ollama, issue langchain-ai/deepagents#2445), но реализуем тот же
+# API-контракт (ls/read_file/write_file/grep, write_todos с pending/
+# in_progress/completed) нативно поверх простой рабочей директории на диске.
+#
+# Backend: каждая сессия (_current_session_id) получает свою папку --
+# аналог "pluggable backend" из их документации, упрощённый до StateBackend
+# на файловой системе вместо их StateBackend/FilesystemBackend/StoreBackend.
+
+_VFS_ROOT = os.path.join(tempfile.gettempdir(), "aiops_vfs")
+os.makedirs(_VFS_ROOT, exist_ok=True)
+
+# Todo-листы по сессиям -- "Persisted in agent state" (у нас: in-memory dict,
+# живёт пока жив процесс backend; для demo этого достаточно, в отличие от
+# их LangGraph state/checkpointer персистентности между перезапусками).
+_TODOS_BY_SESSION: dict = {}
+
+
+def _vfs_dir(session_id: str) -> str:
+    d = os.path.join(_VFS_ROOT, session_id)
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _tool_ls() -> str:
+    sid = _current_session_id.get()
+    d = _vfs_dir(sid)
+    try:
+        files = os.listdir(d)
+        if not files:
+            return "(пусто -- рабочая директория сессии не содержит файлов)"
+        lines = []
+        for fn in sorted(files):
+            p = os.path.join(d, fn)
+            try:
+                size = os.path.getsize(p)
+                lines.append(f"{fn}  ({size} bytes)")
+            except OSError:
+                lines.append(fn)
+        return "\n".join(lines)
+    except Exception as e:
+        return f"ls error: {e}"
+
+
+def _tool_read_file(path: str) -> str:
+    sid = _current_session_id.get()
+    full = os.path.join(_vfs_dir(sid), os.path.basename(path))
+    if not os.path.exists(full):
+        return f"Файл '{path}' не найден в рабочей директории сессии. Используй ls для списка файлов."
+    try:
+        with open(full, encoding="utf-8") as f:
+            lines = f.readlines()
+        # LangChain pattern: "Read file contents with line numbers"
+        numbered = [f"{i+1}\t{line.rstrip()}" for i, line in enumerate(lines)]
+        return "\n".join(numbered) if numbered else "(пустой файл)"
+    except Exception as e:
+        return f"read_file error: {e}"
+
+
+def _tool_write_file(path: str, content: str) -> str:
+    # RULE #1 применяется и здесь: длинный многострочный content всё равно
+    # должен сначала пройти через парсер Ollama tool-call -- защищаемся тем
+    # же способом что и для bash_exec/kubectl_exec.
+    if content.count("\n") > 2 or len(content) > 300:
+        return (
+            "ОТКАЗ: content слишком длинный/многострочный для одного "
+            "write_file вызова (см. RULE #1) -- даже если сам инструмент "
+            "это бы записал, аргумент уже мог не пройти через парсер Ollama. "
+            "Запиши файл через несколько коротких bash_exec(\"echo '...' >> "
+            f"{path}\") вызовов, по одной строке за раз, затем проверь read_file('{path}')."
+        )
+    sid = _current_session_id.get()
+    full = os.path.join(_vfs_dir(sid), os.path.basename(path))
+    try:
+        with open(full, "a", encoding="utf-8") as f:
+            f.write(content + "\n")
+        return f"Записано в {path} ({len(content)} символов добавлено)"
+    except Exception as e:
+        return f"write_file error: {e}"
+
+
+async def _tool_write_file_b64(path: str, content_b64: str,
+                                namespace: str = None, pod_name: str = None) -> str:
+    """
+    Записывает файл из base64-контента — главное решение проблемы
+    'нельзя передать многострочный файл одним tool call аргументом'.
+
+    Почему base64 решает проблему:
+    - Обычный аргумент с Python-кодом содержит ", ', \\n, \\ — всё это
+      JSON-парсер Ollama не может сериализовать внутри gemma4 tool call
+      (тот самый Ollama bug #15539 / gemma4.go:306 error)
+    - Base64 содержит ТОЛЬКО [A-Za-z0-9+/=] — никаких спецсимволов,
+      JSON-сериализация проходит без единой ошибки
+    - LLM умеют генерировать base64 (Base64Bench: Claude 3.7 Sonnet ~74%
+      точность, gemma4 похожа по возможностям для ASCII-текста)
+
+    Опциональный kubectl cp: если указан pod_name + namespace — файл
+    копируется прямо в под после записи на диск (идеально для Flask-кода
+    в Kubernetes без пересборки образа).
+    """
+    import base64 as _b64
+    import tempfile as _tmp
+    import subprocess as _sp
+
+    # Декодируем base64
+    try:
+        # Убираем возможные пробелы/переносы которые модель могла добавить
+        content_b64_clean = content_b64.strip().replace(" ", "").replace("\n", "")
+        content_bytes = _b64.b64decode(content_b64_clean)
+        content_text = content_bytes.decode("utf-8")
+    except Exception as e:
+        return (
+            f"ОШИБКА декодирования base64: {e}\n"
+            f"Убедись что контент закодирован стандартным base64 без пробелов.\n"
+            f"Пример в Python: import base64; base64.b64encode(код.encode()).decode()"
+        )
+
+    # Пишем в рабочую директорию сессии (VFS)
+    sid = _current_session_id.get()
+    dest_dir = _vfs_dir(sid)
+    basename = os.path.basename(path) or path
+    local_path = os.path.join(dest_dir, basename)
+
+    try:
+        with open(local_path, "w", encoding="utf-8") as f:
+            f.write(content_text)
+    except Exception as e:
+        return f"ОШИБКА записи файла: {e}"
+
+    # Preview первых строк для проверки
+    preview_lines = content_text.splitlines()[:6]
+    preview = "\n".join(preview_lines)
+    total_lines = content_text.count("\n") + 1
+    result = (
+        f"✓ Файл {basename} записан ({total_lines} строк, {len(content_bytes)} байт)\n"
+        f"Preview:\n{preview}\n"
+        f"{'...' if total_lines > 6 else ''}\n"
+        f"Проверь полный файл: read_file('{basename}')"
+    )
+
+    # Если нужно скопировать в под
+    if namespace and pod_name:
+        try:
+            rc, out = kubectl(
+                "cp", local_path,
+                f"{pod_name}:{path}",
+                "-n", namespace,
+                timeout=30
+            )
+            if rc == 0:
+                result += f"\n✓ Скопирован в {pod_name}:{path} (kubectl cp)"
+            else:
+                result += f"\n⚠ kubectl cp не удался: {out[:200]}"
+        except Exception as e:
+            result += f"\n⚠ kubectl cp ошибка: {e}"
+
+    return result
+
+
+def _tool_grep(pattern: str, path: str = None) -> str:
+    sid = _current_session_id.get()
+    d = _vfs_dir(sid)
+    targets = [path] if path else os.listdir(d)
+    matches = []
+    for fn in targets:
+        full = os.path.join(d, os.path.basename(fn))
+        if not os.path.isfile(full):
+            continue
+        try:
+            with open(full, encoding="utf-8") as f:
+                for i, line in enumerate(f, 1):
+                    if pattern.lower() in line.lower():
+                        matches.append(f"{fn}:{i}: {line.rstrip()}")
+        except Exception:
+            continue
+    if not matches:
+        return f"Совпадений для '{pattern}' не найдено."
+    return "\n".join(matches[:30])  # ограничиваем вывод как у их content+context mode
+
+
+def _tool_write_todos(todos: list) -> str:
+    """
+    LangChain Deep Agents: "Track multiple tasks with statuses (pending,
+    in_progress, completed). Persisted in agent state. Helps agent organize
+    complex multi-step work."
+
+    Как и их 'plan' tool -- не выполняет никаких реальных действий, это
+    чисто context-engineering приём: заставляет модель явно проговорить
+    план перед тем как действовать (тот же принцип, что описан для Claude
+    Code в материале "Building Production-Ready Deep Agents", где plan tool
+    'doesn't actually do anything -- it's a context engineering hack').
+    """
+    sid = _current_session_id.get()
+    valid_statuses = {"pending", "in_progress", "completed"}
+    cleaned = []
+    for t in todos:
+        task = str(t.get("task", "")).strip()
+        status = str(t.get("status", "pending")).strip().lower()
+        if status not in valid_statuses:
+            status = "pending"
+        if task:
+            cleaned.append({"task": task, "status": status})
+    _TODOS_BY_SESSION[sid] = cleaned
+    lines = []
+    icons = {"pending": "[ ]", "in_progress": "[~]", "completed": "[x]"}
+    for t in cleaned:
+        lines.append(f"{icons.get(t['status'], '[ ]')} {t['task']}")
+    return "Todo-лист обновлён:\n" + "\n".join(lines)
+
+
+# ── ask_user: уточняющий вопрос с suggested replies (как в Claude.ai) ──────
+# Глобальный Future для ожидания ответа пользователя.
+# Устанавливается в _tool_ask_user, резолвится в /api/chat/answer эндпоинте.
+_pending_user_answer: dict = {}  # session_id → asyncio.Future
+_subagent_futures: dict = {}     # session_id → asyncio.Task (subagent running in background)
+
+async def _tool_ask_user(question: str, suggested_replies: list = None,
+                          context: str = None) -> str:
+    """
+    Приостанавливает выполнение агента и ждёт ответа пользователя.
+
+    Паттерн: агент вызывает ask_user → фронтенд получает SSE-событие
+    ask_user с вопросом и кнопками suggested_replies → пользователь
+    нажимает кнопку или вводит текст → /api/chat/answer получает ответ
+    → Future резолвится → агент получает строку и продолжает работу.
+
+    Это то же поведение что "Suggested replies" в Claude.ai: пользователь
+    видит несколько кнопок с вариантами и выбирает одну нажатием.
+    """
+    sid = _current_session_id.get()
+    loop = asyncio.get_event_loop()
+    fut: asyncio.Future = loop.create_future()
+    _pending_user_answer[sid] = fut
+
+    # Шлём SSE-событие ask_user в родительский _gen_inner через очередь
+    # (тот же механизм что subagent прогресс + компакция)
+    _progress_cb = _subagent_progress_callback.get(None)
+    if _progress_cb:
+        ask_event = json.dumps({
+            "_type": "ask_user",
+            "question": question,
+            "suggested_replies": suggested_replies or [],
+            "context": context or "",
+            "session_id": sid,
+        }, ensure_ascii=False)
+        await _progress_cb(f"[ASK_USER_EVENT]{ask_event}")
+
+    try:
+        # Ждём ответа максимум 10 минут (пользователь может быть AFK)
+        answer = await asyncio.wait_for(fut, timeout=600.0)
+        return f"Ответ пользователя: {answer}"
+    except asyncio.TimeoutError:
+        return "Пользователь не ответил в течение 10 минут. Продолжаю с наиболее разумным допущением."
+    finally:
+        _pending_user_answer.pop(sid, None)
+
+
+async def _tool_task(task_description: str) -> str:
+    """
+    Context isolation subagent — ПРАВИЛЬНАЯ реализация через asyncio.create_task().
+
+    КОРЕНЬ ПРОБЛЕМЫ "task и ничего не видно / The operation was aborted":
+    Старая реализация делала `await asyncio.wait_for(_agent_loop(...))` прямо
+    внутри _dispatch(). Пока subagent работал (12 итераций × 20сек = 240сек),
+    _gen_inner был заблокирован на `await _dispatch()` и не мог ничего yield-нуть.
+    SSE-стрим молчал 4+ минуты → браузерный AbortController (30сек таймаут) обрывал.
+
+    РЕШЕНИЕ (FastAPI SSE + asyncio лучшие практики):
+    1. asyncio.create_task() запускает subagent как ФОНОВУЮ задачу — _dispatch()
+       возвращает управление немедленно
+    2. Результат subagent пишет в result_queue (asyncio.Queue)
+    3. _gen_inner читает из очереди через `await queue.get(timeout=8)` —
+       каждые 8 секунд шлёт keepalive-ping, стрим никогда не молчит
+
+    Но _dispatch() должен ВЕРНУТЬ строку синхронно (это его контракт).
+    Решение: _tool_task помещает Future в специальный dict, а _gen_inner
+    ждёт этот Future параллельно с дренированием очереди.
+    """
+    parent_session = _current_session_id.get()
+    progress_cb = _subagent_progress_callback.get(None)
+
+    async def _report(msg: str):
+        if progress_cb:
+            try:
+                await progress_cb(msg)
+            except Exception:
+                pass
+
+    subagent_prompt = (
+        SYSTEM_PROMPT
+        + "\n\n== SUBAGENT MODE ==\n"
+        + "Ты выполняешь ИЗОЛИРОВАННУЮ подзадачу, делегированную основным "
+          "агентом. У тебя НЕТ доступа к его истории — вся нужная информация "
+          "должна быть в формулировке задачи ниже. Выполни задачу полностью, "
+          "проверь результат реальной командой, и в конце дай КОРОТКИЙ "
+          "итоговый отчёт (не более 200 слов).\n\n"
+        + "ВАЖНО: Сначала ПРОВЕРЬ что уже существует (get_cluster_status, "
+          "kubectl_exec 'get pods'). Не создавай ресурсы которые уже есть."
+    )
+
+    async def _run_subagent():
+        try:
+            await _report(f"🔀 Subagent запущен: {task_description[:80]}...")
+            result = await asyncio.wait_for(
+                _agent_loop(task_description, sys_prompt=subagent_prompt,
+                            max_iter=10, tools=SUBAGENT_TOOLS),
+                timeout=300.0
+            )
+            report = result.get("response", "").strip() or "Subagent завершился без ответа."
+            iters = result.get("iterations", "?")
+            _current_session_id.set(parent_session)
+            await _report(f"✅ Subagent завершён ({iters} итераций)")
+            return f"[SUBAGENT REPORT]\n{report}\n[/SUBAGENT REPORT]"
+        except asyncio.TimeoutError:
+            _current_session_id.set(parent_session)
+            await _report("⚠️ Subagent: таймаут 5 минут")
+            return ("SUBAGENT TIMEOUT: задача не завершена.\n"
+                    "Выполняй шаги напрямую без task(), по одному инструменту за раз.")
+        except asyncio.CancelledError:
+            _current_session_id.set(parent_session)
+            raise
+        except Exception as e:
+            _current_session_id.set(parent_session)
+            await _report(f"❌ Subagent ошибка: {e}")
+            return f"Subagent failed: {e}"
+
+    # Создаём фоновую задачу и ждём её через Future в _subagent_futures.
+    # _gen_inner следит за этим Future и шлёт keepalive пока он не готов.
+    task_fut = asyncio.ensure_future(_run_subagent())
+    sid = _current_session_id.get()
+    _subagent_futures[sid] = task_fut
+
+    try:
+        # Ждём результат — но _gen_inner параллельно шлёт keepalive через очередь
+        result_str = await task_fut
+        return result_str
+    finally:
+        _subagent_futures.pop(sid, None)
+
+
+
 async def _tool_get_incidents(limit: int = 5) -> str:
     try:
         raw = await ch(f"SELECT id,service,severity,status,description FROM aiops.incidents ORDER BY timestamp DESC LIMIT {limit} FORMAT JSON")
@@ -485,14 +1276,41 @@ async def _tool_get_blast_radius(incident_id: str) -> str:
 async def _tool_get_cluster_status(namespace: str = "demo") -> str:
     try:
         rc, out = kubectl("get", "all", "-n", namespace)
+
+        # Фильтруем шум memcache.go / API group list errors — это спам от kubectl
+        # при временной недоступности k3d, не имеет отношения к состоянию подов.
+        # Модель не должна их видеть — они сбивают с толку и маскируют реальный вывод.
+        filtered_lines = [
+            l for l in out.splitlines()
+            if not any(noise in l for noise in [
+                "memcache.go", "Unhandled Error", "couldn't get current server",
+                "api?timeout=", "I0619", "W0619", "E0619", "I0618", "W0618", "E0618",
+            ])
+        ]
+        out = "\n".join(filtered_lines).strip()
+
+        # Если после фильтрации пусто и был connection refused — перепатчиваем
+        if not out and ("connection refused" in "\n".join(
+            [l for l in out.splitlines()] ) or rc != 0):
+            _patch_kubeconfig_for_docker()
+            rc, out2 = kubectl("get", "all", "-n", namespace)
+            out = "\n".join([
+                l for l in out2.splitlines()
+                if not any(n in l for n in ["memcache.go","Unhandled Error","couldn't get"])
+            ]).strip()
+
         if not out.strip() or "No resources" in out:
-            return f"Namespace {namespace} пуст"
+            return f"Namespace {namespace} пуст (или k3d не запущен)"
         # Дополнительно берём события если есть ошибки
         if "Error" in out or "CrashLoop" in out or "Pending" in out:
             _, evts = kubectl("get", "events", "-n", namespace,
                               "--sort-by=.lastTimestamp", "--field-selector=type=Warning")
-            if evts.strip():
-                out += f"\n\nWarning события:\n{evts}"
+            evts_clean = "\n".join([
+                l for l in evts.splitlines()
+                if not any(n in l for n in ["memcache.go","Unhandled Error"])
+            ]).strip()
+            if evts_clean:
+                out += f"\n\nWarning события:\n{evts_clean}"
         return f"kubectl get all -n {namespace}:\n{out}"
     except Exception as e:
         return f"kubectl error: {e}"
@@ -831,6 +1649,29 @@ async def _tool_bash_exec(command: str, timeout: int = 60, workdir: str = None,
     Kubernetes: kubectl (через kubectl_exec), helm, k3d
     И ЛЮБЫЕ другие команды
     """
+    # Guard: детектируем попытку передать многострочный файл одним аргументом.
+    # Проблема на скриншоте: модель передаёт "import psycopg2\nimport os\n..."
+    # где \n это literal backslash+n, bash выполняет как одну строку → SyntaxError.
+    _literal_nl = command.count("\\n")  # literal backslash+n
+    _real_nl    = command.count("\n")   # реальные переносы
+    _total_nl   = _literal_nl + _real_nl
+    if _total_nl > 3 and len(command) > 150:
+        import re as _re2
+        file_hint = "app.py"
+        m = _re2.search(r"[>]+\s*([^\s;|&]+)", command)
+        if m:
+            file_hint = m.group(1).strip()
+        return (
+            f"ОТКАЗ (RULE #1): команда содержит {_total_nl} переносов строк в одном аргументе. "
+            f"Это многострочный файл замаскированный под одну bash-команду.\n"
+            f"Пиши файл построчно:\n"
+            f"  bash_exec(\"echo 'from flask import Flask' > {file_hint}\")\n"
+            f"  bash_exec(\"echo 'import os' >> {file_hint}\")\n"
+            f"  bash_exec(\"echo 'app = Flask(__name__)' >> {file_hint}\")\n"
+            f"  # по одной echo на строку, затем cat {file_hint} для проверки\n"
+            f"Для K8s манифестов: generate_k8s_manifest + apply_manifest."
+        )
+
     try:
         env = dict(os.environ)
         extra_paths = [
@@ -1253,6 +2094,34 @@ async def _dispatch(name: str, args: dict) -> str:
                 args.get("query"),
                 args.get("limit", 10)
             )
+        elif name == "read_full_history":
+            # LangChain Deep Agents filesystem-search-for-offloaded-content
+            # pattern: достаём детали, обрезанные предыдущей компакцией.
+            sid = _current_session_id.get()
+            return _read_full_history(sid, args.get("query", ""))
+        elif name == "write_todos":
+            return _tool_write_todos(args.get("todos", []))
+        elif name == "ls":
+            return _tool_ls()
+        elif name == "read_file":
+            return _tool_read_file(args["path"])
+        elif name == "write_file":
+            return _tool_write_file(args["path"], args["content"])
+        elif name == "write_file_b64":
+            return await _tool_write_file_b64(
+                args["path"], args["content_b64"],
+                args.get("namespace"), args.get("pod_name")
+            )
+        elif name == "grep":
+            return _tool_grep(args["pattern"], args.get("path"))
+        elif name == "task":
+            return await _tool_task(args["task_description"])
+        elif name == "ask_user":
+            return await _tool_ask_user(
+                args["question"],
+                args.get("suggested_replies", []),
+                args.get("context")
+            )
         return "Unknown tool: " + name
     except Exception as exc:
         # Enriched error feedback для ReAct self-correction (QueryAgent 2024)
@@ -1266,12 +2135,70 @@ async def _dispatch(name: str, args: dict) -> str:
 SYSTEM_PROMPT = """You are Scorching AIOps — autonomous SRE agent for Kubernetes.
 Role: Diagnose → Fix → Verify. ALWAYS call tools.
 
+== RULE #1 (breaks everything if ignored): TOOL ARGUMENTS MUST BE ONE SHORT LINE ==
+THIS APPLIES TO EVERY TOOL, INCLUDING write_to_pod -- "no quote escaping needed"
+does NOT mean "any length is fine". The parser breaks on length/newlines
+before your argument ever reaches the tool.
+Never put a multi-line script or file content into ONE tool call argument.
+Multi-line arguments crash your own tool-call parser silently (30-40s wasted,
+no error shown to you). Write files line-by-line:
+  bash_exec("echo 'from flask import Flask' > app.py")
+  bash_exec("echo 'app = Flask(__name__)' >> app.py")
+One short echo per line. For Kubernetes YAML, always use generate_k8s_manifest
+instead of typing YAML by hand. For SQL, one short statement per kubectl_exec
+call, not a giant multi-row INSERT.
+
 NETWORK: Inside Docker. ClusterIP 10.43.x.x UNREACHABLE.
 - curl nginx from inside: kubectl_exec "exec <pod> -- curl -s http://localhost:80"
 - curl from host: bash_exec "curl -s http://172.17.0.1:30080"
 
 TOOLS: kubectl_exec, bash_exec, write_to_pod, web_search, get_pod_logs, search_incidents,
-       generate_k8s_manifest, apply_manifest, get_cluster_status, get_incidents, trigger_remediation
+       generate_k8s_manifest, apply_manifest, get_cluster_status, get_incidents, trigger_remediation,
+       read_full_history (use this if you need a detail from earlier in the
+       conversation that is no longer visible -- it was archived to disk, not lost),
+       write_todos, ls, read_file, write_file, write_file_b64, grep (planning + VFS),
+       ask_user (задать уточняющий вопрос с кнопками — пользователь выбирает/вводит ответ)
+
+== СОЗДАНИЕ ФАЙЛОВ: ИСПОЛЬЗУЙ write_file_b64 ДЛЯ ЛЮБЫХ ФАЙЛОВ > 3 СТРОК ==
+Забудь про bash_exec с echo для написания файлов. Это медленно, ломается
+на кавычках и не работает с многострочным кодом (Ollama bag #15539).
+
+ПРАВИЛЬНЫЙ СПОСОБ написать Flask-приложение одним вызовом:
+1. Составь полный код файла в голове
+2. Закодируй в base64: ZnJvbSBmbGFzayBpbXBvcnQgRmxhc2s...
+3. Вызови: write_file_b64(path='app.py', content_b64='ZnJvb...')
+4. Проверь: read_file('app.py')
+5. Если нужно в под: write_file_b64(path='/app/app.py', content_b64='...', namespace='demo', pod_name='flask-xxx')
+
+Base64 содержит только [A-Za-z0-9+/=] — никаких кавычек, никаких слэшей,
+никаких переносов строк — JSON-парсер Ollama не ломается.
+
+Пример base64 для `from flask import Flask\napp = Flask(__name__)\n`:
+  ZnJvbSBmbGFzayBpbXBvcnQgRmxhc2sKYXBwID0gRmxhc2soX19uYW1lX18pCg==
+
+== PLANNING (write_todos) ==
+For tasks with 3+ steps, call write_todos FIRST with a list of
+{"task": "...", "status": "pending"} entries, then update statuses to
+"in_progress"/"completed" as you go. This does not execute anything itself --
+it is a context-engineering aid, like Claude Code's plan tool: it forces you
+to externalize your plan instead of losing track of steps after compaction.
+
+== VIRTUAL FILESYSTEM (ls / read_file / write_file / grep) ==
+Use read_file to re-check a file you wrote earlier (e.g. before deploying,
+confirm app.py has all the lines you intended). Use grep to confirm a
+specific line landed correctly. write_file follows RULE #1 -- short content
+only; for real multi-line files keep using the bash_exec echo-per-line
+pattern, then verify with read_file.
+
+== DELEGATION (task) ==
+For a self-contained chunk of work that needs many intermediate tool calls
+(e.g. "write and test the Flask app", "set up Postgres and verify the
+schema"), call task(task_description=...) instead of doing it inline.
+The subagent runs with a clean context and returns only a short final
+report -- your own context stays focused on the high-level plan instead of
+filling up with every echo/curl/psql call the subtask needed.
+Do NOT delegate trivial single-step actions (e.g. one curl check) -- the
+overhead is not worth it for those.
 
 == PERSISTENCE -- DO NOT STOP EARLY ==
 Never describe an intention without immediately acting on it. If you write
@@ -1287,38 +2214,44 @@ Never stop just because a few steps succeeded -- a partially built stack
 When the ENTIRE task is complete and verified, write the word TASK_COMPLETE
 somewhere in your final message. Until you do, the orchestrator will assume
 you stopped prematurely and will push you to continue.
+BEFORE acting, check the [PROGRESS SO FAR] section if present in this
+conversation -- it lists steps already completed. Do NOT repeat them
+(do not regenerate a manifest or re-insert rows that are already there).
 
 == SRE PRINCIPLES ==
-1. OBSERVE FIRST: check cluster state before acting
+1. OBSERVE FIRST: ALWAYS start with get_cluster_status to see what already exists
 2. DIAGNOSE: get_pod_logs/describe before fixing
 3. SAFE first (read/describe/logs), then RISKY (delete/apply)
-4. SKIP done steps: check before deploy/create/insert
+4. SKIP done steps: "unchanged" in apply_manifest = resource already correct, move on
 
-== SQL IN POSTGRES -- USE $$dollar-quoting$$ ==
+== CRITICAL: NEVER RECREATE EXISTING RESOURCES ==
+Before ANY generate_k8s_manifest + apply_manifest call, check get_cluster_status.
+If you see the resource already exists (postgres-0 Running, nginx-demo Running) --
+DO NOT generate and apply its manifest again. "unchanged" is not an error -- it
+means that resource is already correct. Move on to the NEXT missing step.
+
+Decision tree:
+  - postgres-0 Running AND users table exists → skip setup, go to Flask deployment
+  - nginx-demo Running → skip nginx manifest, only update its config if needed
+  - flask-auth not found → deploy Flask (write_file_b64 + generate_k8s_manifest)
+  - nginx-auth-proxy not found → deploy nginx reverse proxy
+
+Задай себе вопрос перед каждым generate_k8s_manifest:
+"kubectl get pods -n demo показало этот сервис Running? Если да -- пропускаю."
+
+== task() TOOL USAGE RULES ==
+task() запускает ИЗОЛИРОВАННЫЙ subagent с таймаутом 5 минут.
+Используй task() ТОЛЬКО для больших самодостаточных подзадач (>5 шагов).
+НЕ используй task() для простых одно-двухшаговых действий.
+Subagent НЕ видит твою историю -- опиши ему ВСЕ нужные детали явно:
+  task("Разверни Flask app.py в поде flask-auth в namespace demo.
+  Postgres уже работает на postgres-0:5432, БД aiops, юзер aiops, пароль secret.
+  Таблица users(name, pass) уже создана с пользователями admin/secret, alice/pass1.")
+
+== SQL IN POSTGRES -- USE $$dollar-quoting$$, ONE ROW AT A TIME ==
 CORRECT: kubectl_exec "exec postgres-0 -- psql -U aiops -d aiops -c 'INSERT INTO users(name,pass) VALUES($$admin$$,$$secret$$);'"
+WRONG:   one INSERT with 20+ rows -- too long, breaks the parser (see RULE #1)
 WRONG:   VALUES(backslash-quote-escaped) causes "unterminated string" error
-
-== CRITICAL: TOOL CALL ARGUMENTS MUST BE SHORT AND SINGLE-LINE ==
-Your tool-calling parser breaks when an argument contains many newlines or
-several nested double-quote characters -- the parser loses the value boundary
-and silently fails (you will see no tool_result, no error, just a stalled
-turn that burned 30-40s). This is a known limitation, not something you can
-write around with more careful escaping.
-NEVER put a multi-line file (a whole Python/Flask script, a whole YAML
-manifest written by hand, a heredoc body) directly as a tool argument string.
-Instead:
-  - For Python/app source code: write it ONE LINE AT A TIME using several
-    small bash_exec calls with `>>` (append), e.g.
-    bash_exec("echo 'from flask import Flask' > app.py")
-    bash_exec("echo 'app = Flask(__name__)' >> app.py")
-    ... one short echo per logical line, no embedded newlines in any single call.
-  - For Kubernetes manifests: ALWAYS use generate_k8s_manifest (it builds the
-    YAML for you) instead of typing a multi-line YAML string yourself.
-  - If a script truly needs multiple lines in one shot, keep total argument
-    length under ~200 characters and avoid nested double quotes; prefer
-    single quotes inside, or write the file in 3-5 short append calls instead.
-This rule is not optional -- violating it is the most common cause of
-silently failed turns in this environment.
 
 == AUTH APP (nginx + Flask + postgres + curl login) -- BUILD IT YOURSELF ==
 There is NO single tool that deploys this for you. You compose it from primitives,
@@ -1371,61 +2304,275 @@ def _estimate_tokens(messages: list) -> int:
                 for m in messages)
     return total // 4
 
-def _compact_messages(messages: list, system_prompt: str,
-                       prompt_tokens: int = 0) -> list:
-    """
-    Verbatim Context Compaction — основано на исследованиях:
-    - MorphLLM 2026: summarization теряет точные paths и error strings
-    - OpenDev 2025 ACC: удалять средние tool results, сохраняя крайние
-    - Ollama обрезает контекст молча — лучше управлять явно
 
-    Стратегия: НЕ суммаризируем (теряем детали), а УДАЛЯЕМ большие
-    tool results из середины, сохраняя:
-    - head: system + первый user запрос (всегда)
-    - tail: последние 3 пары assistant+tool (самые свежие)
-    - tool_calls: сохраняем названия инструментов (маленький)
-    - tool results из середины: удаляем если > 300 символов
+# Директория для filesystem preservation -- канонический архив полной истории
+# до компакции (LangChain Deep Agents: "The complete, original conversation
+# messages are written to the filesystem as a canonical record... preserving
+# the ability to recover specific details when needed via filesystem search").
+HISTORY_ARCHIVE_DIR = os.path.join(tempfile.gettempdir(), "aiops_chat_history")
+os.makedirs(HISTORY_ARCHIVE_DIR, exist_ok=True)
+
+
+def _archive_full_history(session_id: str, messages: list) -> str:
+    """
+    Filesystem preservation (LangChain Deep Agents pattern):
+    "The complete, original conversation messages are written to the
+    filesystem as a canonical record. This dual approach ensures the agent
+    maintains awareness of its goals and progress (via the summary) while
+    preserving the ability to recover specific details when needed (via
+    filesystem search)."
+    https://docs.langchain.com/oss/python/deepagents/context-engineering
+
+    Вызывается ПЕРЕД тем как _compact_messages обрежет messages -- пишет
+    полный снимок на диск, чтобы агент мог восстановить детали через
+    read_full_history(query), если что-то понадобится после компакции.
+    """
+    try:
+        path = os.path.join(HISTORY_ARCHIVE_DIR, f"{session_id}.jsonl")
+        with open(path, "a", encoding="utf-8") as f:
+            for m in messages:
+                f.write(json.dumps({
+                    "role": m.get("role"),
+                    "content": str(m.get("content", ""))[:4000],
+                    "tool_calls": m.get("tool_calls"),
+                }, ensure_ascii=False) + "\n")
+        return path
+    except Exception as e:
+        log.warning(f"[ARCHIVE] Failed to write history archive: {e}")
+        return ""
+
+
+def _read_full_history(session_id: str, query: str = "", max_chars: int = 2000) -> str:
+    """
+    Аналог read_file/grep поверх архива истории (LangChain Deep Agents:
+    "the model can pull in fragments with read_file and grep when it needs
+    details" -- но мы используем простой подстроковый grep вместо
+    полноценной virtual filesystem, так как у нас один файл на сессию).
+    """
+    path = os.path.join(HISTORY_ARCHIVE_DIR, f"{session_id}.jsonl")
+    if not os.path.exists(path):
+        return "Архив истории пуст или сессия только начата -- ничего сжатого ещё нет."
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.readlines()
+        if query:
+            matched = [l for l in lines if query.lower() in l.lower()]
+            if not matched:
+                return f"В архиве истории нет упоминаний '{query}'."
+            out = "\n".join(matched[-10:])  # последние 10 совпадений
+        else:
+            out = "\n".join(lines[-10:])
+        return out[-max_chars:] if len(out) > max_chars else out
+    except Exception as e:
+        return f"read_full_history error: {e}"
+
+
+async def _llm_generate_summary(messages_to_summarize: list, tool_log: list) -> str:
+    """
+    In-context summary через LLM (LangChain Deep Agents pattern):
+    "An LLM generates a structured summary of the conversation including
+    session intent, artifacts created, and next steps -- which replaces
+    the full conversation history in the agent's working memory."
+
+    В отличие от _build_progress_summary (детерминированная, без LLM),
+    эта версия пытается получить более богатое резюме с session intent
+    и next steps. Если LLM-вызов падает или возвращает мусор -- молча
+    откатываемся на детерминированную версию (надёжность важнее богатства
+    содержания для маленькой модели gemma4:e2b).
+    """
+    if not messages_to_summarize:
+        return ""
+    transcript = "\n".join(
+        f"{m.get('role','?')}: {str(m.get('content',''))[:300]}"
+        for m in messages_to_summarize
+    )[:4000]
+    prompt = (
+        "Summarize this agent session in 3 short sections:\n"
+        "INTENT: (one line -- what is the user trying to accomplish)\n"
+        "ARTIFACTS: (bullet list -- files/manifests/DB rows actually created)\n"
+        "NEXT: (one line -- what remains to be done)\n"
+        "Be factual, do not invent steps that are not in the transcript.\n\n"
+        f"Transcript:\n{transcript}"
+    )
+    try:
+        if LANGCHAIN_OLLAMA_AVAILABLE:
+            # Реальный вызов через ChatOllama (langchain-ollama), не просто импорт.
+            # Безопасно здесь: это единственный путь без tools -- Ollama bug #15539
+            # (think:false ломает tool_calls) неприменим.
+            chat = LC_ChatOllama(
+                model=MDL, base_url=OLL,
+                num_predict=300, temperature=0.1,
+                reasoning=False,  # эквивалент think:false в native API
+            )
+            ai_msg = await chat.ainvoke(prompt)
+            text = (ai_msg.content or "").strip()
+        else:
+            resp = await _llm(
+                messages=[{"role": "user", "content": prompt}],
+                tools=None, num_predict=300,
+                extra_params={"think": False},
+            )
+            text = (resp.get("content") or "").strip()
+        if text and "INTENT" in text.upper():
+            return f"\n[SESSION SUMMARY]\n{text}\n[END SUMMARY]\n"
+    except Exception as e:
+        log.warning(f"[SUMMARY] LLM summary generation failed, falling back: {e}")
+    return ""
+
+
+def _build_progress_summary(tool_log: list) -> str:
+    """
+    Компактная сводка уже выполненных действий -- переживает ЛЮБОЙ уровень
+    компакции контекста (см. _compact_messages). Детерминированный fallback
+    для _llm_generate_summary (без LLM, чисто из структурированных данных).
+
+    Без этого: при глубокой компакции (head+tail) вся история середины
+    стирается, и модель буквально не помнит, что postgres/nginx уже
+    задеплоены, таблица users уже создана, записи уже вставлены -- и
+    начинает заново (наблюдалось на реальном прогоне: повторный
+    generate_k8s_manifest для postgres и повторный INSERT после ~9 итераций).
+
+    Источник паттерна: "in-context summary... includes session intent,
+    artifacts created, and next steps... replaces full history in working
+    memory" (LangChain Deep Agents context management, 2026); наблюдение
+    что context loss приводит к 'redundant questions, redo work' без
+    громкого сбоя (Jagani 2026).
+    """
+    if not tool_log:
+        return ""
+    seen = []
+    for entry in tool_log:
+        name = entry.get("tool", "?")
+        args = entry.get("args", {})
+        result = str(entry.get("result", ""))[:80]
+        if name == "generate_k8s_manifest":
+            tag = args.get("service_name", "?")
+        elif name in ("kubectl_exec", "bash_exec"):
+            tag = str(args.get("command", ""))[:60]
+        elif name == "apply_manifest":
+            tag = "applied"
+        else:
+            tag = str(args)[:40]
+        seen.append(f"  - {name}({tag}) -> {result}")
+    return (
+        "\n[PROGRESS SO FAR -- already done, do NOT repeat]\n"
+        + "\n".join(seen[-15:])
+        + "\n[END PROGRESS]\n"
+    )
+
+
+async def _compact_messages(messages: list, system_prompt: str,
+                             prompt_tokens: int = 0, tool_log: list = None,
+                             session_id: str = "default",
+                             use_llm_summary: bool = False) -> list:
+    """
+    Context Compaction -- реализует паттерн LangChain Deep Agents:
+    https://docs.langchain.com/oss/python/deepagents/context-engineering
+
+    Три части официальной архитектуры, все реализованы:
+
+    1. ТРИГГЕР: "Triggers at 85% of the model's max_input_tokens... Keeps
+       10% of tokens as recent context... Falls back to 170,000-token
+       trigger / 6 messages kept if model profile is unavailable."
+       У нас MODEL_NUM_CTX заменяет max_input_tokens (нет model profile
+       API у Ollama) -- порог = 0.85 * MODEL_NUM_CTX, хвост = 10% от него.
+
+    2. FILESYSTEM PRESERVATION: "The complete, original conversation
+       messages are written to the filesystem as a canonical record...
+       preserving the ability to recover specific details when needed."
+       Реализовано в _archive_full_history() -- вызывается ПЕРЕД обрезкой.
+
+    3. IN-CONTEXT SUMMARY: "An LLM generates a structured summary...
+       session intent, artifacts created, and next steps -- which
+       replaces the full conversation history."
+       Реализовано в _llm_generate_summary(), с фолбэком на
+       _build_progress_summary() (детерминированную, без LLM) если
+       use_llm_summary=False или LLM-вызов не удался -- надёжность
+       важнее богатства для маленькой модели в проде demo.
+
+    Это async-функция (была sync) -- LLM-вызов для summary требует await.
     """
     if len(messages) < 8:
         return messages
 
     tokens = _estimate_tokens(messages)
-    # Порог 2500 токенов при 16384 num_ctx — безопасный запас
-    if tokens < 3500 and prompt_tokens < 13000:
+    threshold = int(MODEL_NUM_CTX * 0.85)    # 85% правило LangChain
+    tail_budget = int(MODEL_NUM_CTX * 0.10)  # 10% хвост LangChain
+    if tokens < threshold and prompt_tokens < threshold:
         return messages
+
+    # Filesystem preservation: архивируем ПОЛНУЮ историю до обрезки
+    _archive_full_history(session_id, messages)
 
     head = messages[:2]    # system + original user
-    tail = messages[-6:]   # последние 3 пары (свежие результаты)
-    middle = messages[2:-6]
+    tail_msg_count = max(6, min(len(messages) - 2, tail_budget // 200))
+    tail = messages[-tail_msg_count:] if tail_msg_count < len(messages) else messages[2:]
+    middle = messages[2:-tail_msg_count] if tail_msg_count < len(messages) - 2 else []
+
+    # In-context summary: пробуем LLM-версию (богаче -- session intent/next
+    # steps), при отказе или use_llm_summary=False -- детерминированный
+    # fallback из tool_log (надёжнее, не может исказить факты)
+    summary = ""
+    if use_llm_summary and middle:
+        summary = await _llm_generate_summary(middle, tool_log or [])
+    if not summary:
+        summary = _build_progress_summary(tool_log or [])
+
+    if summary:
+        head = head + [{"role": "user", "content": summary}]
 
     if not middle:
-        return messages
+        return head + tail if summary else messages
 
-    # Verbatim compaction: сохраняем структуру, режем большие tool results
     compacted_middle = []
     for m in middle:
         role = m.get("role", "")
         c = str(m.get("content", "") or "")
         if role == "tool" and len(c) > 300:
-            # Сохраняем начало и конец — важные данные там
-            short = c[:150] + f"\n[...{len(c)-300} chars removed...]\n" + c[-150:]
+            short = c[:150] + f"\n[...{len(c)-300} chars removed, see read_full_history...]\n" + c[-150:]
             compacted_middle.append({**m, "content": short})
         elif role == "user" and len(c) > 500 and "[CONTEXT" in c:
-            # Пропускаем старые summary messages
             pass
         else:
             compacted_middle.append(m)
 
     compacted = head + compacted_middle + tail
 
-    # Если всё ещё большой — удаляем compacted_middle совсем
-    if _estimate_tokens(compacted) > 3000:
+    if _estimate_tokens(compacted) > threshold * 0.6:
         compacted = head + tail
 
     new_tokens = _estimate_tokens(compacted)
-    if new_tokens < tokens:
-        log.info(f"Context compacted: {tokens}→{new_tokens} tokens, "
-                 f"{len(messages)}→{len(compacted)} msgs")
+    if new_tokens < tokens or summary:
+        tier = "Snip" if not summary else ("Auto (LLM)" if use_llm_summary else "Collapse")
+        log.info(f"Context compacted: {tokens}->{new_tokens} tokens "
+                 f"(threshold={threshold}, 85% of {MODEL_NUM_CTX}), "
+                 f"{len(messages)}->{len(compacted)} msgs"
+                 + (f", summary preserved ({len(tool_log or [])} tool steps)" if summary else "")
+                 + ", full history archived to disk")
+
+        # Отправляем уведомление в SSE-стрим — пользователь видит когда контекст сжался
+        # Паттерн взят из Claude Code: "[Context compacted]" в терминале при компакции.
+        # Используем ту же очередь что и subagent progress (если установлена в _gen_inner).
+        _progress_cb = _subagent_progress_callback.get(None)
+        if _progress_cb:
+            pct_before = int(tokens / MODEL_NUM_CTX * 100)
+            pct_after  = int(new_tokens / MODEL_NUM_CTX * 100)
+            compact_msg = (
+                f"[Context compacted] {tier}: "
+                f"{tokens}→{new_tokens} токенов ({pct_before}%→{pct_after}% окна), "
+                f"{len(messages)}→{len(compacted)} сообщений"
+            )
+            if summary:
+                compact_msg += " • Summary сохранён"
+            compact_msg += " • История на диске ✓"
+            try:
+                # Прямой await -- _compact_messages сама async и вызывается через await,
+                # поэтому event loop точно запущен. ensure_future было опасно (fire-and-forget
+                # без гарантии что loop доступен) → заменяем на прямой await.
+                await _progress_cb(compact_msg)
+            except Exception:
+                pass
+
     return compacted
 
 async def _agent_loop(user_msg: str, sys_prompt: str = None,
@@ -1441,13 +2588,16 @@ async def _agent_loop(user_msg: str, sys_prompt: str = None,
     used_tools = tools or TOOLS
     log_entries = []
     manifests = {}  # сохраняем сгенерированные манифесты
+    _al_session_id = f"agent_loop_{uuid.uuid4().hex[:8]}"
+    _current_session_id.set(_al_session_id)
 
     # Repeat detector (как в Claude Code): блокируем зациклившиеся tool calls
     _tool_call_hashes: dict[str, int] = {}  # hash → count
 
     for iteration in range(1, max_iter + 1):
         # Context compaction как у Claude Code
-        messages = _compact_messages(messages, sys_prompt or SYSTEM_PROMPT)
+        messages = await _compact_messages(messages, sys_prompt or SYSTEM_PROMPT,
+                                            tool_log=log_entries, session_id=_al_session_id)
         resp = await _llm(messages, tools=used_tools, num_predict=1000)
 
         if resp["tool_calls"]:
@@ -1465,7 +2615,6 @@ async def _agent_loop(user_msg: str, sys_prompt: str = None,
                     except: args = {}
 
                 # Repeat detector: блокируем если тот же вызов ≥3 раз (Claude Code паттерн)
-                import hashlib
                 call_hash = hashlib.md5(f"{name}:{json.dumps(args, sort_keys=True)}".encode()).hexdigest()[:8]
                 _tool_call_hashes[call_hash] = _tool_call_hashes.get(call_hash, 0) + 1
                 if _tool_call_hashes[call_hash] >= 3:
@@ -1534,26 +2683,86 @@ async def chat_stream(req: ChatReq):
     import json as jj
 
     async def gen():
+        import json as jj
         def ev(etype, data):
             data["_type"] = etype
             return {"event": etype, "data": jj.dumps(data, ensure_ascii=False)}
 
+        # Keepalive очередь — параллельный task пишет пинги каждые 8 сек.
+        # Это решает "The operation was aborted": браузер закрывает SSE если
+        # нет данных >15-30 сек. Task() subagent работает 2-5 минут молча.
+        # Паттерн: FastAPI SSE best practices — никогда не молчать > 15 сек.
+        keepalive_q: asyncio.Queue = asyncio.Queue()
+        keepalive_count = [0]
+
+        # Разделяемая очередь для прогресса subagent — создаём здесь, передаём в _gen_inner
+        _shared_subagent_q: asyncio.Queue = asyncio.Queue()
+
+        async def _ping_loop():
+            while True:
+                await asyncio.sleep(8)
+                keepalive_count[0] += 1
+                # Проверяем есть ли активный subagent
+                sid = None
+                for s in list(_subagent_futures.keys()):
+                    if not _subagent_futures[s].done():
+                        sid = s
+                        break
+                # Дренируем очередь прогресса subagent
+                while not _shared_subagent_q.empty():
+                    try:
+                        qmsg = _shared_subagent_q.get_nowait()
+                        await keepalive_q.put(("progress", qmsg))
+                    except asyncio.QueueEmpty:
+                        break
+                if sid:
+                    await keepalive_q.put(("ping",
+                        f"🔀 Subagent работает... ({keepalive_count[0] * 8}с)"))
+
+        ping_task = asyncio.ensure_future(_ping_loop())
+
         try:
-            async for event in _gen_inner(req):
+            async for event in _gen_inner(req, _shared_subagent_q):
+                # Между каждым реальным событием дренируем пинги
+                while not keepalive_q.empty():
+                    try:
+                        kind, payload = keepalive_q.get_nowait()
+                        if kind == "ping":
+                            yield ev("thinking", {"iteration": 0, "message": payload})
+                        elif kind == "progress":
+                            if payload.startswith("[ASK_USER_EVENT]"):
+                                try:
+                                    ask_data = jj.loads(payload[len("[ASK_USER_EVENT]"):])
+                                    yield ev("ask_user", ask_data)
+                                except Exception:
+                                    pass
+                            else:
+                                yield ev("thinking", {"iteration": 0,
+                                                       "message": f"[Subagent] {payload}"})
+                    except asyncio.QueueEmpty:
+                        break
                 yield event
+        except asyncio.CancelledError:
+            log.warning("[gen] CancelledError received — ending stream cleanly")
+            yield ev("done", {
+                "response": "Операция прервана (таймаут или внешняя отмена).",
+                "tool_calls_log": [], "iterations": 0, "manifests": {}
+            })
         except Exception as exc:
-            # Без этого необработанное исключение из любого места внутри
-            # _gen_inner() уходит в EventSourceResponse как сырая ошибка
-            # ("Error in input stream") без структуры — фронтенд не может
-            # её показать пользователю содержательно.
-            log.error(f"[gen] Unhandled exception in agent loop: {exc}")
+            log.error(f"[gen] Unhandled exception in agent loop: {exc}", exc_info=True)
             yield ev("error", {"message": f"Внутренняя ошибка агента: {exc}"})
             yield ev("done", {
                 "response": f"Произошла ошибка: {exc}",
                 "tool_calls_log": [], "iterations": 0, "manifests": {}
             })
+        finally:
+            ping_task.cancel()
+            try:
+                await ping_task
+            except asyncio.CancelledError:
+                pass
 
-    async def _gen_inner(req):
+    async def _gen_inner(req, _subagent_queue: asyncio.Queue = None):
         def ev(etype, data):
             data["_type"] = etype
             try:
@@ -1571,19 +2780,75 @@ async def chat_stream(req: ChatReq):
         ]
         tool_log = []
         manifests = {}
+        parser_crash_count = 0
+        _gen_tool_call_hashes: dict = {}  # hash → count, repeat detector
+        _session_id = f"chat_{uuid.uuid4().hex[:8]}"  # для filesystem preservation archive
+        _current_session_id.set(_session_id)
+
+        # Subagent progress callback: когда task() запускает subagent,
+        # он будет слать сообщения через этот callback прямо в наш SSE-стрим
+        # Это решает проблему "UI показывает 7 итераций, а реально 17 запросов"
+        _subagent_events_sent = {"count": 0}  # mutable closure for tracking
+
+        async def _send_subagent_progress(msg: str):
+            _subagent_events_sent["count"] += 1
+            n = _subagent_events_sent["count"]
+            # Шлём как thinking-событие с префиксом [Subagent]
+            # чтобы фронтенд мог отличить от основных итераций
+            # и показать отдельную строку "Subagent: ..." в UI
+            pass  # yield нельзя использовать в nested async def внутри генератора,
+                  # используем очередь
+
+        # Используем очередь переданную из gen() (shared с ping_loop)
+        # Если не передана (например _agent_loop вызывается напрямую) — создаём новую
+        if _subagent_queue is None:
+            _subagent_queue = asyncio.Queue()
+
+        async def _queued_progress_cb(msg: str):
+            await _subagent_queue.put(msg)
+
+        _subagent_progress_callback.set(_queued_progress_cb)
 
         yield ev("start", {"message": "Агент запущен..."})
 
         for iteration in range(1, 36):
-            # Context compaction — как у Claude Code
-            messages = _compact_messages(messages, SYSTEM_PROMPT)
+            # Дренируем очередь subagent/compaction/ask_user событий
+            # перед каждой итерацией И после каждого tool call
+            async def _drain_queue():
+                while not _subagent_queue.empty():
+                    try:
+                        msg = _subagent_queue.get_nowait()
+                        if msg.startswith("[ASK_USER_EVENT]"):
+                            # ask_user tool вызвал уточняющий вопрос
+                            # Шлём специальный SSE-event с вопросом и кнопками
+                            try:
+                                ask_data = jj.loads(msg[len("[ASK_USER_EVENT]"):])
+                                yield ev("ask_user", ask_data)
+                            except Exception:
+                                yield ev("thinking", {"iteration": iteration,
+                                                       "message": "Агент задаёт уточняющий вопрос..."})
+                        else:
+                            yield ev("thinking", {
+                                "iteration": iteration,
+                                "message": f"[Subagent] {msg}"
+                            })
+                    except asyncio.QueueEmpty:
+                        break
+
+            # Дренируем перед компакцией
+            async for q_ev in _drain_queue():
+                yield q_ev
+
+            # Context compaction — как у Claude Code / LangChain Deep Agents
+            messages = await _compact_messages(messages, SYSTEM_PROMPT,
+                                                tool_log=tool_log, session_id=_session_id)
             yield ev("thinking", {"iteration": iteration,
                                    "message": f"Итерация {iteration}..."})
 
             # Потоковый запрос к Ollama (stream=true)
             payload = {
                 "model": MDL, "stream": True,
-                "options": {"num_predict": 1000, "temperature": 0.1, "num_ctx": 16384},
+                "options": {"num_predict": 1000, "temperature": 0.1, "num_ctx": MODEL_NUM_CTX},
                 "messages": messages,
                 "tools": TOOLS
             }
@@ -1594,7 +2859,7 @@ async def chat_stream(req: ChatReq):
 
             try:
                 async with httpx.AsyncClient(timeout=120) as c:
-                    async with c.stream("POST", f"{OLL}/api/chat",
+                    async with c.stream("POST", f"{OLL_ACTIVE}/{"v1/chat/completions" if LLM_BACKEND in ("sglang","vllm") else ("api/v1/chat" if LLM_BACKEND=="gigachat" else "api/chat")}",
                                         json=payload) as resp:
                         async for line in resp.aiter_lines():
                             if not line.strip():
@@ -1648,25 +2913,44 @@ async def chat_stream(req: ChatReq):
                 and intermediate_text.count("{") > intermediate_text.count("}")
             )
             if looks_like_truncated_call:
+                parser_crash_count += 1
                 log.warning(
-                    "[LLM] Detected truncated/unparseable gemma4 tool call "
-                    "(multi-line argument likely broke the engine parser)"
+                    f"[LLM] Detected truncated/unparseable gemma4 tool call "
+                    f"(attempt #{parser_crash_count}, multi-line argument likely broke the engine parser)"
                 )
                 messages.append({"role": "assistant", "content": ""})
-                messages.append({
-                    "role": "user",
-                    "content": (
-                        "Твой предыдущий вызов инструмента не распарсился движком "
-                        "(скорее всего аргумент был слишком длинным или многострочным "
-                        "с вложенными кавычками). Повтори ту же операцию, но разбей "
-                        "её на несколько КОРОТКИХ однострочных вызовов bash_exec с "
-                        "`echo '...' >> файл` для каждой строки кода, либо используй "
-                        "generate_k8s_manifest для манифестов вместо ручного YAML."
+                if parser_crash_count >= 3:
+                    # gemma4:e2b — маленькая модель, не всегда следует словесной
+                    # инструкции даже после явной просьбы. После 3 подряд
+                    # провалов того же типа перестаём просить и сами
+                    # формулируем следующий конкретный однострочный шаг.
+                    nudge = (
+                        "СТОП. Три попытки подряд провалились из-за слишком длинного "
+                        "аргумента. Не пробуй снова весь файл/SQL целиком.\n"
+                        "Сделай ТОЛЬКО ОДНО короткое действие прямо сейчас: либо\n"
+                        "bash_exec(\"echo 'import os' > app.py\") -- одна строка кода,\n"
+                        "либо kubectl_exec одну строку INSERT с ОДНОЙ записью.\n"
+                        "Никаких heredoc, никаких многострочных echo, никакого "
+                        "SQL с несколькими VALUES за один вызов."
                     )
-                })
+                    messages.append({"role": "user", "content": nudge})
+                else:
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            "Твой предыдущий вызов инструмента не распарсился движком "
+                            "(скорее всего аргумент был слишком длинным или многострочным "
+                            "с вложенными кавычками). Повтори ту же операцию, но разбей "
+                            "её на несколько КОРОТКИХ однострочных вызовов bash_exec с "
+                            "`echo '...' >> файл` для каждой строки кода, либо используй "
+                            "generate_k8s_manifest для манифестов вместо ручного YAML."
+                        )
+                    })
                 yield ev("thinking", {"iteration": iteration + 0.5,
-                                      "message": "Аргумент не распарсился — прошу разбить на короткие вызовы..."})
+                                      "message": f"Аргумент не распарсился (попытка {parser_crash_count}) — прошу разбить на короткие вызовы..."})
                 continue
+            else:
+                parser_crash_count = 0
 
             # Если есть промежуточный текст — отправляем финальный вариант
             clean_text = _strip_think(intermediate_text)
@@ -1701,7 +2985,25 @@ async def chat_stream(req: ChatReq):
                 # Выполняем все tool calls (последовательно для порядка в UI)
                 for pc in parsed_calls:
                     name, args = pc["name"], pc["args"]
-                    result = await _dispatch(name, args)
+
+                    # Repeat detector (Claude Code паттерн): блокируем если
+                    # тот же вызов (имя + аргументы) повторяется ≥3 раз --
+                    # это и есть та ситуация со скриншота: после потери
+                    # контекста модель повторно генерирует postgres-манифест
+                    # и повторно вставляет users, не зная что это уже сделано.
+                    call_hash = hashlib.md5(
+                        f"{name}:{json.dumps(args, sort_keys=True, ensure_ascii=False)}".encode()
+                    ).hexdigest()[:8]
+                    _gen_tool_call_hashes[call_hash] = _gen_tool_call_hashes.get(call_hash, 0) + 1
+                    if _gen_tool_call_hashes[call_hash] >= 3:
+                        result = (
+                            f"BLOCKED: повтор вызова '{name}' с теми же аргументами "
+                            f"{_gen_tool_call_hashes[call_hash]}x. Это уже выполнено — "
+                            f"проверь [PROGRESS SO FAR] или get_cluster_status перед "
+                            f"повторной попыткой, не создавай дубликаты."
+                        )
+                    else:
+                        result = await _dispatch(name, args)
                     if name == "generate_k8s_manifest":
                         manifests["last"] = result
                     disp = result if name == "generate_k8s_manifest" else result[:800]
@@ -1717,6 +3019,21 @@ async def chat_stream(req: ChatReq):
                             result_for_llm = enriched
                     yield ev("tool_result", {"tool": name, "result": result[:1200]})
                     messages.append({"role": "tool", "content": result_for_llm})
+
+                    # write_todos: после создания плана модель часто ОСТАНАВЛИВАЕТСЯ
+                    # ("создал список, готово"), вместо того чтобы сразу начать
+                    # выполнять первый пункт. Явная инструкция устраняет эту проблему.
+                    if name == "write_todos":
+                        messages.append({
+                            "role": "user",
+                            "content": (
+                                "Хорошо, план записан. Теперь немедленно НАЧНИ ВЫПОЛНЯТЬ "
+                                "первый пункт со статусом pending — сделай реальный tool call "
+                                "прямо сейчас (kubectl_exec / bash_exec / generate_k8s_manifest / "
+                                "get_cluster_status и т.д.). Не пиши текст о намерениях — "
+                                "вызывай инструмент."
+                            )
+                        })
 
             else:
                 # Нет tool_calls в этой итерации.
@@ -1790,11 +3107,40 @@ async def chat_stream(req: ChatReq):
 
 @app.post("/api/chat")
 async def chat(req: ChatReq):
-    """Чат с ReAct агентом"""
-    result = await _agent_loop(req.message)
-    return {"response": result["response"], "model": MDL,
-            "tool_calls_log": result["tool_calls_log"],
-            "iterations": result["iterations"]}
+    """Чат с ReAct агентом (не-стримящий путь)"""
+    try:
+        result = await _agent_loop(req.message)
+        return {"response": result["response"], "model": MDL,
+                "tool_calls_log": result["tool_calls_log"],
+                "iterations": result["iterations"]}
+    except Exception as exc:
+        import traceback
+        log.error(f"[/api/chat] Agent loop failed: {exc}\n{traceback.format_exc()}")
+        return {"response": f"Ошибка агентного цикла: {exc}",
+                "model": MDL, "tool_calls_log": [], "iterations": 0}
+
+
+class UserAnswerReq(BaseModel):
+    session_id: str
+    answer: str
+
+
+@app.post("/api/chat/answer")
+async def chat_answer(req: UserAnswerReq):
+    """
+    Принимает ответ пользователя на вопрос ask_user и возобновляет агента.
+    Вызывается фронтендом когда пользователь нажимает кнопку suggested reply
+    или отправляет текст в ответ на уточняющий вопрос.
+    """
+    fut = _pending_user_answer.get(req.session_id)
+    if not fut:
+        return {"status": "error", "message": f"Нет ожидающего вопроса для session {req.session_id}"}
+    if fut.done():
+        return {"status": "error", "message": "Вопрос уже получил ответ"}
+    fut.set_result(req.answer)
+    log.info(f"[ask_user] session={req.session_id} answer={req.answer!r}")
+    return {"status": "ok", "answer": req.answer}
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 #  CORE API ENDPOINTS
@@ -1817,7 +3163,7 @@ async def health():
         checks["neo4j"] = f"error: {e}"
     try:
         async with httpx.AsyncClient(timeout=3) as c:
-            r = await c.get(f"{OLL}/api/tags")
+            r = await c.get(f"{OLL_ACTIVE}/api/tags")
             names = [m["name"] for m in r.json().get("models", [])]
             checks["ollama"] = f"ok — {', '.join(names)}"
     except Exception as e:
@@ -2042,7 +3388,7 @@ async def model_health():
     llm_det = {}
     try:
         async with httpx.AsyncClient(timeout=3) as c:
-            r = await c.get(f"{OLL}/api/tags")
+            r = await c.get(f"{OLL_ACTIVE}/api/tags")
             models = r.json().get("models", [])
             m = next((x for x in models if MDL in x["name"]), None)
             if m:
@@ -2633,7 +3979,9 @@ const msgsEl=document.getElementById('msgs'),
 const ICONS={
   get_incidents:'🔍',get_blast_radius:'💥',get_cluster_status:'☸',
   generate_k8s_manifest:'📝',apply_manifest:'⚡',trigger_remediation:'🔧',
-  kubectl_exec:'🔨',bash_exec:'💻',write_to_pod:'✏️',web_search:'🌐',get_pod_logs:'📋',search_incidents:'🔎'
+  kubectl_exec:'🔨',bash_exec:'💻',write_to_pod:'✏️',web_search:'🌐',get_pod_logs:'📋',search_incidents:'🔎',
+  task:'🔀',write_todos:'📋',ls:'📁',read_file:'📖',write_file:'✍️',write_file_b64:'✍️',
+  grep:'🔍',ask_user:'❓',read_full_history:'🗄️'
 };
 let busy=false;
 
@@ -2643,6 +3991,33 @@ function esc(t){
 function scroll(){msgsEl.scrollTop=msgsEl.scrollHeight;}
 
 function send(t){inpEl.value=t;sendMsg();}
+
+// sendAnswer: отправляет ответ пользователя на уточняющий вопрос ask_user
+// и блокирует карточку чтобы нельзя было ответить дважды
+async function sendAnswer(sessionId, answer, cardEl){
+  if(!answer || !answer.trim()) return;
+  // Блокируем карточку
+  if(cardEl){
+    cardEl.style.opacity='0.7';
+    cardEl.style.pointerEvents='none';
+    const inp = cardEl.querySelector('input');
+    if(inp) inp.disabled = true;
+    // Показываем выбранный ответ
+    const chosen = document.createElement('div');
+    chosen.style.cssText='margin-top:10px;padding:6px 12px;border-radius:8px;background:#1f2937;color:#58a6ff;font-size:13px;display:inline-block';
+    chosen.textContent = '✓ ' + answer;
+    cardEl.appendChild(chosen);
+  }
+  try {
+    await fetch('/api/chat/answer', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({session_id: sessionId, answer: answer.trim()})
+    });
+  } catch(e) {
+    console.error('sendAnswer error:', e);
+  }
+}
 
 function addMsg(role,text){
   const d=document.createElement('div');
@@ -2748,8 +4123,102 @@ async function sendMsg(){
           const ev=JSON.parse(raw);
           const t=ev._type||'';
           if(t==='thinking'){
-            ibadgeEl.textContent=(ev.iteration||'?')+' ит.';
-            thinkTxt.textContent='Рассуждение '+ev.iteration+'...';
+            const msg = ev.message || '';
+            const isSubagent = msg.startsWith('[Subagent]');
+            const isCompact = msg.startsWith('[Context compacted]');
+            const isKeepalive = msg.startsWith('🔀 Subagent работает...');
+            if(isKeepalive){
+              // Keepalive пинг от subagent -- обновляем текущую task-карточку
+              ibadgeEl.textContent='🔀 Subagent...';
+              thinkTxt.textContent=msg;
+              // Обновляем subtitle текущего step если это task
+              if(curStep){
+                const sub = curStep.querySelector('.sn');
+                if(sub) sub.textContent = msg;
+              }
+              // НЕ меняем scroll позицию — просто обновляем статус
+            } else if(isCompact){
+              // Компакция контекста -- показываем заметный баннер как у Claude Code
+              // "[Context compacted]" в терминале (Claude Code) → inline-карточка в WebUI
+              ibadgeEl.textContent=(ev.iteration||'?')+' ит. 🗜️';
+              thinkTxt.textContent='🗜️ Контекст сжат';
+              // Добавляем визуальную карточку компакции в чат (один раз на событие)
+              const compactCard = document.createElement('div');
+              compactCard.style.cssText = [
+                'margin:6px 0','padding:8px 12px','border-radius:8px',
+                'border:1px solid #58a6ff40','background:#0d1117',
+                'font-size:11px','color:#8b949e','display:flex',
+                'align-items:center','gap:8px','font-family:monospace'
+              ].join(';');
+              compactCard.innerHTML = `
+                <span style="color:#58a6ff;font-size:14px">🗜️</span>
+                <span style="color:#58a6ff;font-weight:600">[Context compacted]</span>
+                <span>${msg.replace('[Context compacted]', '').trim()}</span>
+              `;
+              if(oapavEl) oapavEl.appendChild(compactCard);
+            } else if(isSubagent){
+              // Subagent прогресс -- показываем отдельно с иконкой
+              ibadgeEl.textContent=(ev.iteration||'?')+' ит. 🔀';
+              thinkTxt.textContent=msg.replace('[Subagent]', '🔀 Subagent:');
+            } else {
+              ibadgeEl.textContent=(ev.iteration||'?')+' ит.';
+              thinkTxt.textContent='Рассуждение '+ev.iteration+'...';
+            }
+          } else if(t==='ask_user'){
+            // Агент задаёт уточняющий вопрос с кнопками suggested replies
+            // Паттерн: как "Suggested replies" в Claude.ai
+            const sessionId = ev.session_id || '';
+            const question = ev.question || '';
+            const suggestions = ev.suggested_replies || [];
+            const context = ev.context || '';
+
+            // Карточка вопроса
+            const askCard = document.createElement('div');
+            askCard.style.cssText = 'margin:12px 0;padding:14px 16px;border-radius:12px;border:1px solid #238636;background:#0d1117;';
+            askCard.id = `ask_${sessionId}`;
+
+            let inner = `<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
+              <span style="font-size:18px">❓</span>
+              <span style="color:#3fb950;font-weight:600;font-size:13px">Агент уточняет</span>
+              ${context ? `<span style="color:#6e7681;font-size:11px">— ${esc(context)}</span>` : ''}
+            </div>
+            <div style="color:#e6edf3;font-size:14px;margin-bottom:12px">${esc(question)}</div>`;
+
+            // Suggested reply кнопки
+            if(suggestions.length > 0){
+              inner += '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px">';
+              suggestions.forEach(s => {
+                inner += `<button onclick="sendAnswer('${sessionId}',${JSON.stringify(s)},this.closest('[id]'))"
+                  style="padding:6px 14px;border-radius:20px;border:1px solid #30363d;
+                         background:#21262d;color:#e6edf3;font-size:12px;cursor:pointer;
+                         transition:border-color 0.2s"
+                  onmouseover="this.style.borderColor='#58a6ff'"
+                  onmouseout="this.style.borderColor='#30363d'">${esc(s)}</button>`;
+              });
+              inner += '</div>';
+            }
+
+            // Поле для свободного ввода
+            inner += `<div style="display:flex;gap:8px">
+              <input id="ask_input_${sessionId}" type="text" placeholder="Или введи свой ответ..."
+                style="flex:1;padding:7px 12px;border-radius:8px;border:1px solid #30363d;
+                       background:#161b22;color:#e6edf3;font-size:13px;outline:none"
+                onkeydown="if(event.key==='Enter'){sendAnswer('${sessionId}',this.value,this.closest('[id]'));}"
+                onfocus="this.style.borderColor='#58a6ff'"
+                onblur="this.style.borderColor='#30363d'"/>
+              <button onclick="sendAnswer('${sessionId}',document.getElementById('ask_input_${sessionId}').value,this.closest('[id]'))"
+                style="padding:7px 14px;border-radius:8px;background:#238636;color:white;
+                       border:none;cursor:pointer;font-size:13px">Ответить</button>
+            </div>`;
+
+            askCard.innerHTML = inner;
+            if(oapavEl) oapavEl.appendChild(askCard);
+            scroll();
+            // Фокус на поле ввода
+            setTimeout(() => {
+              const inp = document.getElementById(`ask_input_${sessionId}`);
+              if(inp) inp.focus();
+            }, 100);
           } else if(t==='intermediate_text'||t==='agent_text'){
             // Промежуточный текст модели МЕЖДУ вызовами инструментов
             // ОДИН пузырёк — создаём или обновляем существующий
