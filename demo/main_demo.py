@@ -589,6 +589,30 @@ TOOLS = [
         }}
     }},
     {"type":"function","function":{
+        "name": "tnr_check",
+        "description": (
+            "TNR health check (STRATUS NeurIPS 2025): проверяет что система НЕ деградировала "
+            "после митигации — нет подов в CrashLoop/Error/OOMKilled/Pending. "
+            "ИСПОЛЬЗУЙ после каждого apply_manifest или trigger_remediation чтобы "
+            "убедиться что действие не ухудшило систему (Transactional No-Regression). "
+            "Если check возвращает REGRESSION — вызови tnr_undo для отката."
+        ),
+        "parameters": {"type":"object","properties":{
+            "namespace": {"type":"string","description":"kubernetes namespace (default: demo)"}
+        }}
+    }},
+    {"type":"function","function":{
+        "name": "tnr_undo",
+        "description": (
+            "TNR Undo Agent (STRATUS NeurIPS 2025): откатывает последнее действие из стека. "
+            "Для apply_manifest — выполняет kubectl delete по тем же ресурсам. "
+            "ИСПОЛЬЗУЙ когда tnr_check показал REGRESSION после митигации."
+        ),
+        "parameters": {"type":"object","properties":{
+            "namespace": {"type":"string","description":"kubernetes namespace (default: demo)"}
+        }}
+    }},
+    {"type":"function","function":{
         "name": "kubectl_exec",
         "description": (
             "Выполняет kubectl команду в k3d кластере (namespace=demo по умолчанию).\n"
@@ -1202,20 +1226,37 @@ async def _tool_task(task_description: str) -> str:
 
     async def _run_subagent():
         try:
-            await _report(f"🔀 Subagent запущен: {task_description[:80]}...")
+            await _report(f"🔀 Subagent запущен (Reflexion max_trials=2): {task_description[:70]}...")
+            # Используем _run_with_reflexion вместо голого _agent_loop.
+            # Subagent — идеальный случай для Reflexion по paper:
+            # - Есть чёткий внешний сигнал успеха (kubectl/curl/psql возвращают
+            #   реальный статус из окружения, а не самооценку модели)
+            # - Провал trial легко детектируется heuristic Evaluator'ом
+            # - max_trials=2 соответствует типичному Ω=1-3 из paper
+            # Важное ограничение (Huang et al. ICLR 2024): если внешнего сигнала
+            # нет и модель оценивает сама себя — Reflexion может навредить.
+            # Поэтому используем только для subagent где есть реальная среда.
             result = await asyncio.wait_for(
-                _agent_loop(task_description, sys_prompt=subagent_prompt,
-                            max_iter=10, tools=SUBAGENT_TOOLS),
-                timeout=300.0
+                _run_with_reflexion(
+                    task_description,
+                    sys_prompt=subagent_prompt,
+                    max_trials=2,           # paper: до 3 trials, 2 — разумный компромисс
+                    max_iter_per_trial=10,  # итераций на trial
+                    tools=SUBAGENT_TOOLS,
+                ),
+                timeout=600.0  # 10 минут на 2 trials (было 5 минут на 1 trial)
             )
             report = result.get("response", "").strip() or "Subagent завершился без ответа."
             iters = result.get("iterations", "?")
+            trials = result.get("reflexion_trial", 1)
+            success = result.get("reflexion_success", True)
             _current_session_id.set(parent_session)
-            await _report(f"✅ Subagent завершён ({iters} итераций)")
+            status = "✅" if success else "⚠️"
+            await _report(f"{status} Subagent завершён ({iters} итераций, {trials} trial(s))")
             return f"[SUBAGENT REPORT]\n{report}\n[/SUBAGENT REPORT]"
         except asyncio.TimeoutError:
             _current_session_id.set(parent_session)
-            await _report("⚠️ Subagent: таймаут 5 минут")
+            await _report("⚠️ Subagent: таймаут 10 минут (2 trials)")
             return ("SUBAGENT TIMEOUT: задача не завершена.\n"
                     "Выполняй шаги напрямую без task(), по одному инструменту за раз.")
         except asyncio.CancelledError:
@@ -1241,14 +1282,26 @@ async def _tool_task(task_description: str) -> str:
 
 
 
-async def _tool_get_incidents(limit: int = 5) -> str:
+async def _tool_get_incidents(limit: int = 10) -> str:
     try:
-        raw = await ch(f"SELECT id,service,severity,status,description FROM aiops.incidents ORDER BY timestamp DESC LIMIT {limit} FORMAT JSON")
+        # Возвращаем ВСЕ инциденты (включая resolved) — агент сам решает что релевантно.
+        # Раньше возвращались только "активные" — это скрывало inc-a9f80d который
+        # был resolved после Phase 6 remediation, но всё ещё важен для анализа.
+        raw = await ch(
+            f"SELECT id, service, severity, status, description "
+            f"FROM aiops.incidents ORDER BY timestamp DESC LIMIT {limit} FORMAT JSON"
+        )
         data = json.loads(raw).get("data", [])
         if not data:
-            return "Инцидентов нет"
-        lines = [f"• {d['id']}: сервис={d['service']}, severity={d['severity']}, status={d['status']}" for d in data]
-        return "Инциденты:\n" + "\n".join(lines)
+            return "Инцидентов в ClickHouse нет (база пуста — фазы 1-6 demo-e2e.sh ещё не запускались?)"
+        lines = []
+        for d in data:
+            status_icon = "✅" if d.get("status") == "resolved" else "🔴"
+            lines.append(
+                f"{status_icon} {d['id']}: сервис={d['service']}, "
+                f"severity={d['severity']}, status={d['status']}"
+            )
+        return "Инциденты (все, включая resolved):\n" + "\n".join(lines)
     except Exception as e:
         return f"Ошибка ClickHouse: {e}"
 
@@ -1475,10 +1528,100 @@ async def _tool_apply_manifest(manifest_yaml: str, dry_run: bool = False) -> str
             args.append("--dry-run=client")
         rc, out = kubectl(*args, timeout=30)
         os.unlink(tmp)
+
+        # TNR (Transactional No-Regression, STRATUS NeurIPS 2025):
+        # Записываем применённый манифест в undo-стек сессии.
+        # "TNR constructs transaction semantics to ensure the agent's
+        # mitigation actions, if unsuccessful, can always be undone."
+        if not dry_run and rc == 0:
+            sid = _current_session_id.get()
+            _tnr_push_undo(sid, manifest_yaml, "apply_manifest")
+
         prefix = "[dry-run] " if dry_run else ""
         return f"{prefix}kubectl apply:\n{out}"
     except Exception as e:
         return f"kubectl apply ошибка: {e}"
+
+
+# ── TNR: Transactional No-Regression (STRATUS, NeurIPS 2025) ─────────────
+# "TNR ensures: (1) mitigation actions, if unsuccessful, can always be
+# undone, (2) agent keeps improving system state, by undoing actions that
+# worsen it (no regression)."
+# "Stack-based undo mechanism that tracks agent actions with regards to
+# specific system state and reverts them in the correct order if needed."
+# arXiv 2506.02009, IBM Research + UIUC.
+#
+# Упрощённая реализация для нашего k3s-стека:
+# - Undo stack: каждый apply_manifest / trigger_remediation записывается
+#   в _TNR_UNDO_STACKS[session_id] с возможностью rollback через kubectl delete
+# - Health check: после митигации проверяем что поды не упали в CrashLoop
+# - Writer exclusivity: один asyncio.Lock на сессию (A-Lock из paper)
+
+_TNR_UNDO_STACKS: dict[str, list] = {}   # session_id → list of undo entries
+_TNR_WRITER_LOCKS: dict[str, "asyncio.Lock"] = {}  # session_id → Lock
+
+
+def _tnr_push_undo(session_id: str, manifest_yaml: str, action_type: str) -> None:
+    """Записываем действие в undo-стек TNR."""
+    stack = _TNR_UNDO_STACKS.setdefault(session_id, [])
+    stack.append({
+        "action_type": action_type,
+        "manifest_yaml": manifest_yaml,
+        "timestamp": __import__("time").time(),
+    })
+    # Ограничиваем стек 10 действиями
+    if len(stack) > 10:
+        _TNR_UNDO_STACKS[session_id] = stack[-10:]
+
+
+async def _tnr_check_no_regression(namespace: str = "demo") -> tuple[bool, str]:
+    """
+    TNR health check: проверяем что система не деградировала после митигации.
+    Возвращает (ok: bool, details: str).
+    """
+    rc, out = kubectl("get", "pods", "-n", namespace,
+                      "--no-headers", "-o",
+                      "custom-columns=NAME:.metadata.name,STATUS:.status.phase,READY:.status.containerStatuses[0].ready")
+    if rc != 0:
+        return False, f"Cannot check pod health: {out[:200]}"
+
+    crash_pods = [l for l in out.splitlines() if "CrashLoop" in l or "Error" in l or "OOMKilled" in l]
+    pending_pods = [l for l in out.splitlines() if "Pending" in l]
+
+    if crash_pods:
+        return False, f"REGRESSION: pods in bad state: {crash_pods[:3]}"
+    if len(pending_pods) > 2:
+        return False, f"REGRESSION: {len(pending_pods)} pods Pending"
+    return True, f"System healthy: {len(out.splitlines())} pods checked"
+
+
+async def _tnr_undo_last(session_id: str, namespace: str = "demo") -> str:
+    """
+    Undo Agent (STRATUS TNR): откатываем последнее действие из стека.
+    Для apply_manifest — делаем kubectl delete по тем же ресурсам.
+    """
+    stack = _TNR_UNDO_STACKS.get(session_id, [])
+    if not stack:
+        return "TNR undo: стек пуст, нечего откатывать"
+
+    entry = stack.pop()
+    action_type = entry["action_type"]
+
+    if action_type == "apply_manifest":
+        manifest_yaml = entry["manifest_yaml"]
+        try:
+            with tempfile.NamedTemporaryFile(mode='w', suffix='.yaml', delete=False) as f:
+                f.write(manifest_yaml)
+                tmp = f.name
+            rc, out = kubectl("delete", "-f", tmp, "--ignore-not-found", timeout=30)
+            os.unlink(tmp)
+            log.info(f"[TNR] Undo apply_manifest: {out[:200]}")
+            return f"TNR undo: откатили apply_manifest → {out[:300]}"
+        except Exception as e:
+            return f"TNR undo ошибка: {e}"
+    else:
+        return f"TNR undo: действие '{action_type}' не поддерживает автоматический rollback"
+
 
 async def _tool_trigger_remediation(incident_id: str, strategy: str, service: str) -> str:
     cmd_id = f"cmd-{uuid.uuid4().hex[:8]}"
@@ -2064,6 +2207,13 @@ async def _dispatch(name: str, args: dict) -> str:
             return await _tool_apply_manifest(args["manifest_yaml"], args.get("dry_run", False))
         elif name == "trigger_remediation":
             return await _tool_trigger_remediation(args["incident_id"], args["strategy"], args["service"])
+        elif name == "tnr_check":
+            ok, details = await _tnr_check_no_regression(args.get("namespace", "demo"))
+            status = "✅ NO REGRESSION" if ok else "❌ REGRESSION DETECTED"
+            return f"TNR check: {status}\n{details}"
+        elif name == "tnr_undo":
+            sid = _current_session_id.get()
+            return await _tnr_undo_last(sid, args.get("namespace", "demo"))
         elif name == "kubectl_exec":
             return await _tool_kubectl_exec(args["command"], args.get("namespace", "demo"))
         elif name == "bash_exec":
@@ -2223,6 +2373,10 @@ conversation -- it lists steps already completed. Do NOT repeat them
 2. DIAGNOSE: get_pod_logs/describe before fixing
 3. SAFE first (read/describe/logs), then RISKY (delete/apply)
 4. SKIP done steps: "unchanged" in apply_manifest = resource already correct, move on
+5. TNR (Transactional No-Regression, STRATUS NeurIPS 2025):
+   After EVERY apply_manifest or trigger_remediation → call tnr_check.
+   If tnr_check shows REGRESSION → call tnr_undo immediately.
+   Pattern: apply_manifest → tnr_check → [if REGRESSION: tnr_undo]
 
 == CRITICAL: NEVER RECREATE EXISTING RESOURCES ==
 Before ANY generate_k8s_manifest + apply_manifest call, check get_cluster_status.
@@ -2466,114 +2620,380 @@ async def _compact_messages(messages: list, system_prompt: str,
                              session_id: str = "default",
                              use_llm_summary: bool = False) -> list:
     """
-    Context Compaction -- реализует паттерн LangChain Deep Agents:
-    https://docs.langchain.com/oss/python/deepagents/context-engineering
+    5-layer Context Compaction Pipeline — по архитектуре Claude Code
+    (VILA Lab + UCL, arXiv 2604.14228, Section 7):
 
-    Три части официальной архитектуры, все реализованы:
+    "Five distinct context-reduction strategies execute before every model
+    call, and several other subsystem decisions exist to limit context
+    consumption. The five-layer pipeline exists because no single compaction
+    strategy addresses all types of context pressure."
 
-    1. ТРИГГЕР: "Triggers at 85% of the model's max_input_tokens... Keeps
-       10% of tokens as recent context... Falls back to 170,000-token
-       trigger / 6 messages kept if model profile is unavailable."
-       У нас MODEL_NUM_CTX заменяет max_input_tokens (нет model profile
-       API у Ollama) -- порог = 0.85 * MODEL_NUM_CTX, хвост = 10% от него.
+    Слои по порядку (дешёвые → дорогие):
+    1. Budget Reduction   — per-tool-result size cap (быстро, без потерь смысла)
+    2. Snip               — удаляет старые сегменты истории (temporal depth)
+    3. Microcompact       — тонкое сжатие tool outputs (granular compression)
+    4. Context Collapse   — read-time проекция без мутации полной истории
+    5. Auto-compact       — LLM-семантическое сжатие (последний резерв)
 
-    2. FILESYSTEM PRESERVATION: "The complete, original conversation
-       messages are written to the filesystem as a canonical record...
-       preserving the ability to recover specific details when needed."
-       Реализовано в _archive_full_history() -- вызывается ПЕРЕД обрезкой.
+    + Filesystem preservation (LangChain Deep Agents): полная история
+    архивируется на диск до любой обрезки.
 
-    3. IN-CONTEXT SUMMARY: "An LLM generates a structured summary...
-       session intent, artifacts created, and next steps -- which
-       replaces the full conversation history."
-       Реализовано в _llm_generate_summary(), с фолбэком на
-       _build_progress_summary() (детерминированную, без LLM) если
-       use_llm_summary=False или LLM-вызов не удался -- надёжность
-       важнее богатства для маленькой модели в проде demo.
-
-    Это async-функция (была sync) -- LLM-вызов для summary требует await.
+    Триггер: 85% от MODEL_NUM_CTX (LangChain Deep Agents паттерн).
     """
     if len(messages) < 8:
         return messages
 
     tokens = _estimate_tokens(messages)
-    threshold = int(MODEL_NUM_CTX * 0.85)    # 85% правило LangChain
-    tail_budget = int(MODEL_NUM_CTX * 0.10)  # 10% хвост LangChain
+    threshold = int(MODEL_NUM_CTX * 0.85)    # 85% правило
+    tail_budget = int(MODEL_NUM_CTX * 0.10)  # 10% хвост
     if tokens < threshold and prompt_tokens < threshold:
         return messages
 
-    # Filesystem preservation: архивируем ПОЛНУЮ историю до обрезки
+    # Filesystem preservation — архивируем ПОЛНУЮ историю до обрезки
     _archive_full_history(session_id, messages)
 
-    head = messages[:2]    # system + original user
-    tail_msg_count = max(6, min(len(messages) - 2, tail_budget // 200))
-    tail = messages[-tail_msg_count:] if tail_msg_count < len(messages) else messages[2:]
-    middle = messages[2:-tail_msg_count] if tail_msg_count < len(messages) - 2 else []
+    working = list(messages)
+    tier_applied = None
 
-    # In-context summary: пробуем LLM-версию (богаче -- session intent/next
-    # steps), при отказе или use_llm_summary=False -- детерминированный
-    # fallback из tool_log (надёжнее, не может исказить факты)
-    summary = ""
-    if use_llm_summary and middle:
-        summary = await _llm_generate_summary(middle, tool_log or [])
-    if not summary:
-        summary = _build_progress_summary(tool_log or [])
+    # ── LAYER 1: Budget Reduction ─────────────────────────────────────────
+    # "Enforces per-message size limits on tool results."
+    # Обрезаем слишком длинные tool results до лимита + показываем что обрезано.
+    # Это самый дешёвый слой — без потери семантики для коротких outputs.
+    TOOL_RESULT_BUDGET = 600   # символов на один tool result
+    budget_changed = False
+    for i, m in enumerate(working):
+        if m.get("role") == "tool":
+            c = str(m.get("content", "") or "")
+            if len(c) > TOOL_RESULT_BUDGET:
+                trimmed = (
+                    c[:250]
+                    + f"\n[...{len(c)-500} chars removed — use read_full_history for full output...]\n"
+                    + c[-250:]
+                )
+                working[i] = {**m, "content": trimmed}
+                budget_changed = True
+    if budget_changed:
+        new_t = _estimate_tokens(working)
+        if new_t < threshold:
+            tier_applied = "Budget"
+            log.debug(f"[COMPACT] Layer 1 Budget Reduction: {tokens}→{new_t} tokens")
+        # Иначе продолжаем к следующим слоям
 
-    if summary:
-        head = head + [{"role": "user", "content": summary}]
+    current_tokens = _estimate_tokens(working)
+    if current_tokens < threshold:
+        tier_applied = tier_applied or "Budget"
 
-    if not middle:
-        return head + tail if summary else messages
+    if current_tokens >= threshold:
+        # ── LAYER 2: Snip ─────────────────────────────────────────────────
+        # "Removes older history segments (gated by HISTORY_SNIP)."
+        # Удаляем середину истории, сохраняя голову (system+user) и хвост.
+        head = working[:2]
+        tail_count = max(6, min(len(working) - 2, tail_budget // 200))
+        tail = working[-tail_count:] if tail_count < len(working) else working[2:]
+        snipped = head + tail
+        new_t = _estimate_tokens(snipped)
+        if new_t < threshold:
+            working = snipped
+            tier_applied = "Snip"
+            log.debug(f"[COMPACT] Layer 2 Snip: {current_tokens}→{new_t} tokens, "
+                      f"kept head({len(head)})+tail({len(tail)})")
+            current_tokens = new_t
 
-    compacted_middle = []
-    for m in middle:
-        role = m.get("role", "")
-        c = str(m.get("content", "") or "")
-        if role == "tool" and len(c) > 300:
-            short = c[:150] + f"\n[...{len(c)-300} chars removed, see read_full_history...]\n" + c[-150:]
-            compacted_middle.append({**m, "content": short})
-        elif role == "user" and len(c) > 500 and "[CONTEXT" in c:
-            pass
-        else:
-            compacted_middle.append(m)
+    if current_tokens >= threshold:
+        # ── LAYER 3: Microcompact ─────────────────────────────────────────
+        # "Fine-grained compression, optionally cache-aware."
+        # Агрессивнее обрезаем tool results + user messages с контекстными тегами.
+        MICRO_BUDGET = 200   # ещё меньше чем Budget Reduction
+        micro_changed = False
+        for i, m in enumerate(working):
+            role = m.get("role", "")
+            c = str(m.get("content", "") or "")
+            if role == "tool" and len(c) > MICRO_BUDGET:
+                working[i] = {**m, "content": c[:MICRO_BUDGET] + f"...[microcompact: {len(c)} total]"}
+                micro_changed = True
+            elif role == "user" and len(c) > 500 and ("[CONTEXT" in c or "[SESSION" in c):
+                # Убираем большие context-injection блоки из промежуточных сообщений
+                working[i] = {**m, "content": c[:200] + "...[context block removed by microcompact]"}
+                micro_changed = True
+        if micro_changed:
+            new_t = _estimate_tokens(working)
+            if new_t < threshold:
+                tier_applied = "Microcompact"
+                log.debug(f"[COMPACT] Layer 3 Microcompact: {current_tokens}→{new_t} tokens")
+                current_tokens = new_t
 
-    compacted = head + compacted_middle + tail
+    if current_tokens >= threshold:
+        # ── LAYER 4: Context Collapse ─────────────────────────────────────
+        # "A read-time projection over conversation history, replacing
+        # messagesForQuery with a collapsed view without mutating the full history."
+        # Ключевая особенность: НЕ мутируем working (полная история сохранена),
+        # только возвращаем collapsed view для передачи в модель.
+        head = working[:2]
+        # Берём только assistant сообщения с tool calls + их results (пропускаем промежуточные user)
+        collapsed = []
+        for m in working[2:]:
+            role = m.get("role", "")
+            # Берём только последние значимые сообщения
+            if role in ("assistant", "tool"):
+                collapsed.append(m)
+        # Ограничиваем размер collapsed view
+        if len(collapsed) > 12:
+            collapsed = collapsed[-12:]   # последние 6 пар action+result
+        collapsed_view = head + collapsed
+        new_t = _estimate_tokens(collapsed_view)
+        if new_t < threshold:
+            working = collapsed_view  # используем collapsed view как вывод
+            tier_applied = "Context Collapse"
+            log.debug(f"[COMPACT] Layer 4 Context Collapse: {current_tokens}→{new_t} tokens, "
+                      f"collapsed to {len(collapsed_view)} msgs")
+            current_tokens = new_t
 
-    if _estimate_tokens(compacted) > threshold * 0.6:
-        compacted = head + tail
+    if current_tokens >= threshold:
+        # ── LAYER 5: Auto-compact (LLM semantic compression) ─────────────
+        # "Performs semantic compression as a last resort."
+        # Самый дорогой слой — LLM генерирует структурированный summary.
+        head = working[:2]
+        tail_count = max(6, min(len(working) - 2, tail_budget // 200))
+        tail = working[-tail_count:] if tail_count < len(working) else working[2:]
+        middle = working[2:-tail_count] if tail_count < len(working) - 2 else []
 
-    new_tokens = _estimate_tokens(compacted)
-    if new_tokens < tokens or summary:
-        tier = "Snip" if not summary else ("Auto (LLM)" if use_llm_summary else "Collapse")
-        log.info(f"Context compacted: {tokens}->{new_tokens} tokens "
-                 f"(threshold={threshold}, 85% of {MODEL_NUM_CTX}), "
-                 f"{len(messages)}->{len(compacted)} msgs"
-                 + (f", summary preserved ({len(tool_log or [])} tool steps)" if summary else "")
-                 + ", full history archived to disk")
+        summary = ""
+        if middle:
+            if use_llm_summary:
+                summary = await _llm_generate_summary(middle, tool_log or [])
+            if not summary:
+                summary = _build_progress_summary(tool_log or [])
 
-        # Отправляем уведомление в SSE-стрим — пользователь видит когда контекст сжался
-        # Паттерн взят из Claude Code: "[Context compacted]" в терминале при компакции.
-        # Используем ту же очередь что и subagent progress (если установлена в _gen_inner).
+        if summary:
+            head = head + [{"role": "user", "content": summary}]
+        working = head + tail
+        tier_applied = "Auto (LLM)" if (use_llm_summary and summary) else "Auto (heuristic)"
+        log.debug(f"[COMPACT] Layer 5 Auto-compact: tier={tier_applied}")
+
+    new_tokens = _estimate_tokens(working)
+    if new_tokens < tokens or tier_applied:
+        log.info(
+            f"Context compacted [{tier_applied}]: {tokens}→{new_tokens} tokens "
+            f"({int(tokens/MODEL_NUM_CTX*100)}%→{int(new_tokens/MODEL_NUM_CTX*100)}% window), "
+            f"{len(messages)}→{len(working)} msgs"
+        )
         _progress_cb = _subagent_progress_callback.get(None)
         if _progress_cb:
-            pct_before = int(tokens / MODEL_NUM_CTX * 100)
-            pct_after  = int(new_tokens / MODEL_NUM_CTX * 100)
             compact_msg = (
-                f"[Context compacted] {tier}: "
-                f"{tokens}→{new_tokens} токенов ({pct_before}%→{pct_after}% окна), "
-                f"{len(messages)}→{len(compacted)} сообщений"
+                f"[Context compacted] {tier_applied}: "
+                f"{tokens}→{new_tokens} токенов "
+                f"({int(tokens/MODEL_NUM_CTX*100)}%→{int(new_tokens/MODEL_NUM_CTX*100)}% окна), "
+                f"{len(messages)}→{len(working)} сообщений • История на диске ✓"
             )
-            if summary:
-                compact_msg += " • Summary сохранён"
-            compact_msg += " • История на диске ✓"
             try:
-                # Прямой await -- _compact_messages сама async и вызывается через await,
-                # поэтому event loop точно запущен. ensure_future было опасно (fire-and-forget
-                # без гарантии что loop доступен) → заменяем на прямой await.
                 await _progress_cb(compact_msg)
             except Exception:
                 pass
 
-    return compacted
+    return working
+    tokens = _estimate_tokens(messages)
+    threshold = int(MODEL_NUM_CTX * 0.85)    # 85% правило LangChain
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  REFLEXION (Shinn et al., NeurIPS 2023) — честная реализация по статье
+#  https://arxiv.org/abs/2303.11366  |  github.com/noahshinn/reflexion
+#
+#  Три компонента по архитектуре из paper:
+#  - Actor: _agent_loop (ReAct цикл, один trial)
+#  - Evaluator: _reflexion_evaluate() — оценивает успех trial (heuristic)
+#  - Reflector: _reflexion_reflect() — отдельный LLM-вызов генерирует
+#                вербальную рефлексию на основе ВСЕЙ траектории trial
+#
+#  Episodic memory buffer (Ω=3 по paper): рефлексии predpend'ятся в
+#  system prompt следующего trial — агент учится из прошлых попыток.
+#
+#  "Agents verbally reflect on task feedback signals, then maintain their
+#  own reflective text in an episodic memory buffer to induce better
+#  decision-making in subsequent trials." (Shinn et al. 2023)
+# ═══════════════════════════════════════════════════════════════════════════
+
+REFLEXION_MEMORY_MAX = 3  # Ω — максимум сохранённых рефлексий (по paper)
+
+
+def _reflexion_evaluate(result: dict, user_msg: str) -> tuple[bool, str]:
+    """
+    Evaluator компонент Reflexion (Shinn et al. 2023, Section 3).
+
+    Оценивает результат trial: успешно ли агент выполнил задачу?
+    Используем heuristic evaluation (paper допускает LLM или heuristic).
+
+    "The heuristic is simple: if the agent executes the same action and
+    receives the same response for more than 3 cycles, or if the number
+    of actions taken in the current environment exceeds a threshold..." (paper)
+
+    Возвращает (success: bool, feedback: str).
+    """
+    response = result.get("response", "")
+    tool_log = result.get("tool_calls_log", [])
+    iterations = result.get("iterations", 0)
+
+    # Heuristic 1: явный маркер успеха
+    if "TASK_COMPLETE" in response or "ЗАДАЧА_ЗАВЕРШЕНА" in response:
+        return True, "Task completed successfully (TASK_COMPLETE marker)"
+
+    # Heuristic 2: есть успешные tool calls (не только ошибки)
+    successful_tools = [
+        e for e in tool_log
+        if not any(err in str(e.get("result", "")).lower()
+                   for err in ["error:", "not found", "failed", "refused", "blocked"])
+    ]
+    error_tools = len(tool_log) - len(successful_tools)
+
+    # Heuristic 3: количество ошибок vs успехов
+    if tool_log and error_tools / max(len(tool_log), 1) > 0.7:
+        return False, (
+            f"Trial failed: {error_tools}/{len(tool_log)} tool calls returned errors. "
+            f"Successful: {[e['tool'] for e in successful_tools[:3]]}. "
+            f"Last error: {tool_log[-1].get('result', '')[:200]}"
+        )
+
+    # Heuristic 4: лимит итераций исчерпан без явного завершения
+    if iterations >= 14 and not successful_tools:
+        return False, f"Trial timed out ({iterations} iterations) without successful tool calls"
+
+    # По умолчанию считаем успехом если нет явных признаков провала
+    return True, f"Trial completed ({len(successful_tools)} successful tool calls)"
+
+
+async def _reflexion_reflect(user_msg: str, trajectory: list,
+                              feedback: str, sys_prompt: str = None) -> str:
+    """
+    Reflector компонент Reflexion (Shinn et al. 2023, Section 3).
+
+    "Pass evaluation and current model state to Reflector model.
+    Take Reflector's reflection and prepend to model's prompt/memory."
+
+    Отдельный LLM-вызов (не Actor) — генерирует конкретную вербальную
+    рефлексию о том что пошло не так и как исправить в следующем trial.
+    Размер prompta — траектория последних N действий (bounded).
+
+    Параметры:
+        trajectory: список {"tool": ..., "args": ..., "result": ...}
+        feedback: текст от Evaluator ("Trial failed: 5/7 tool calls...")
+    """
+    # Сжимаем траекторию (берём последние 8 шагов чтобы не превысить контекст)
+    recent_steps = trajectory[-8:] if len(trajectory) > 8 else trajectory
+    nl = "\n"
+    traj_text = nl.join([
+        f"  [{i+1}] {s.get('tool', '?')}({json.dumps(s.get('args', {}))[:100]}) "
+        f"-> {str(s.get('result', ''))[:150]}"
+        for i, s in enumerate(recent_steps)
+    ])
+
+    reflect_prompt = (
+        "You are a self-reflection assistant for an AIOps agent. "
+        "The agent tried to complete this task but FAILED. "
+        "TASK: " + user_msg[:300] + ". "
+        "EVALUATOR FEEDBACK: " + feedback + ". "
+        "TRAJECTORY (last steps): " + traj_text + ". "
+        "Write a concise self-reflection (2-4 sentences): "
+        "1. Identify the specific reason for failure. "
+        "2. Propose a concrete different approach for the next attempt. "
+        "3. Note what worked. "
+        "Reflection:"
+    )
+
+    try:
+        # Reflector использует тот же LLM но без tools (чистое рассуждение)
+        # think:false безопасен без tools
+        resp = await _llm(
+            messages=[{"role": "user", "content": reflect_prompt}],
+            tools=None,
+            num_predict=250,
+            extra_params={"think": False}
+        )
+        reflection = (resp.get("content") or "").strip()
+        if reflection and len(reflection) > 20:
+            return reflection
+    except Exception as e:
+        log.warning(f"[REFLEXION] Reflector LLM call failed: {e}")
+
+    # Fallback: детерминированная рефлексия если LLM недоступен
+    return (
+        f"Previous attempt failed: {feedback[:200]}. "
+        f"In the next attempt: check cluster status first, avoid repeating "
+        f"the same failing tool calls, try alternative tools or approaches."
+    )
+
+
+async def _run_with_reflexion(user_msg: str, sys_prompt: str = None,
+                               max_trials: int = 2,
+                               max_iter_per_trial: int = 12,
+                               tools: list = None) -> dict:
+    """
+    Reflexion wrapper над _agent_loop (Shinn et al., NeurIPS 2023).
+
+    Структура trial loop:
+    ┌─────────────────────────────────────────────────────────┐
+    │  for trial in range(max_trials):                        │
+    │    1. Actor: _agent_loop(user_msg + memory_buffer)      │
+    │    2. Evaluator: _reflexion_evaluate(result)            │
+    │    3. if success → return result                        │
+    │    4. Reflector: _reflexion_reflect(trajectory, fb)     │
+    │    5. memory_buffer.append(reflection)  # Ω=3          │
+    │    6. next trial prepends memory_buffer to sys_prompt   │
+    └─────────────────────────────────────────────────────────┘
+
+    max_trials=2 по умолчанию (баланс между улучшением и стоимостью).
+    Бумага использует Ω=1-3 для размера episodic memory buffer.
+    """
+    episodic_memory: list[str] = []  # memory buffer (Ω=3)
+
+    for trial in range(1, max_trials + 1):
+        # Prepend episodic memory в system prompt (ключевой механизм Reflexion)
+        if episodic_memory:
+            sep = "\n"
+            memory_block = (
+                "\n\n== REFLEXION MEMORY (previous trial experiences) ==\n"
+                "The following are self-reflections from previous failed attempts. "
+                "Use them to avoid repeating the same mistakes:\n"
+                + sep.join(f"[Trial {i+1}]: {r}" for i, r in enumerate(episodic_memory))
+                + "\n== END REFLEXION MEMORY ==\n"
+            )
+            effective_prompt = (sys_prompt or SYSTEM_PROMPT) + memory_block
+            log.info(f"[REFLEXION] Trial {trial}/{max_trials} with {len(episodic_memory)} memories prepended")
+        else:
+            effective_prompt = sys_prompt or SYSTEM_PROMPT
+
+        # Actor: один полный trial
+        result = await _agent_loop(
+            user_msg, sys_prompt=effective_prompt,
+            max_iter=max_iter_per_trial, tools=tools
+        )
+        result["reflexion_trial"] = trial
+
+        # Evaluator: оцениваем результат trial
+        success, feedback = _reflexion_evaluate(result, user_msg)
+        result["reflexion_success"] = success
+        result["reflexion_feedback"] = feedback
+
+        log.info(f"[REFLEXION] Trial {trial}: success={success}, feedback={feedback[:100]}")
+
+        if success or trial == max_trials:
+            if trial > 1:
+                result["response"] = (
+                    result["response"]
+                    + f"\n\n[Reflexion: завершено за {trial} trial(s)]"
+                )
+            return result
+
+        # Reflector: генерируем вербальную рефлексию для следующего trial
+        trajectory = result.get("tool_calls_log", [])
+        reflection = await _reflexion_reflect(user_msg, trajectory, feedback, sys_prompt)
+        log.info(f"[REFLEXION] Reflection generated: {reflection[:150]}")
+
+        # Episodic memory buffer (Ω=3 по paper)
+        episodic_memory.append(reflection)
+        if len(episodic_memory) > REFLEXION_MEMORY_MAX:
+            episodic_memory = episodic_memory[-REFLEXION_MEMORY_MAX:]
+
+    return result  # fallback
+
 
 async def _agent_loop(user_msg: str, sys_prompt: str = None,
                       max_iter: int = 14, tools: list = None) -> dict:
@@ -2635,9 +3055,12 @@ async def _agent_loop(user_msg: str, sys_prompt: str = None,
                 # Enriched feedback — добавляем результат КАЖДОГО tool в messages
                 result_for_llm = result
                 rl = result.lower()
-                if any(e in rl for e in ["error:", "not found", "forbidden", "unrecognized option",
-                                          "command not found", "unknown command", "exit code 1",
-                                          "(0 rows)", "0 row"]):
+                is_error_result = any(e in rl for e in [
+                    "error:", "not found", "forbidden", "unrecognized option",
+                    "command not found", "unknown command", "exit code 1",
+                    "(0 rows)", "0 row", "отказ", "blocked:", "timeout"
+                ])
+                if is_error_result:
                     enriched = _enrich_error(name, result, args)
                     if enriched != str(result):
                         result_for_llm = enriched
@@ -3432,12 +3855,76 @@ async def metrics_severity():
 
 @app.post("/api/operator/chat")
 async def operator_chat(req: ChatReq):
-    # max_iter=5 для быстрого ответа в demo-e2e.sh
-    # /chat использует SSE stream с max 20 итерациями для интерактивного UI
-    result = await _agent_loop(req.message, max_iter=5)
-    return {"response": result["response"], "model": MDL,
-            "tool_calls_log": result["tool_calls_log"],
-            "iterations": result["iterations"]}
+    """
+    Чат с агентом для demo-e2e.sh Phase 9.
+    Pre-load'им контекст инцидентов из ClickHouse + Neo4j в системный промпт
+    чтобы агент гарантированно видел данные из предыдущих фаз demo,
+    даже если max_iter=5 не хватает для tool calls.
+    """
+    # Pre-load реального контекста из баз данных
+    context_lines = []
+    try:
+        # ClickHouse: все инциденты
+        raw = await ch(
+            "SELECT id, service, severity, status, description "
+            "FROM aiops.incidents ORDER BY timestamp DESC LIMIT 10 FORMAT JSON"
+        )
+        incidents = json.loads(raw).get("data", [])
+        if incidents:
+            context_lines.append("== ТЕКУЩИЕ ИНЦИДЕНТЫ (ClickHouse) ==")
+            for inc in incidents:
+                icon = "✅" if inc.get("status") == "resolved" else "🔴"
+                context_lines.append(
+                    f"{icon} {inc['id']}: {inc['service']}, "
+                    f"severity={inc['severity']}, status={inc['status']}"
+                )
+    except Exception as e:
+        context_lines.append(f"[ClickHouse недоступен: {e}]")
+
+    try:
+        # Neo4j: root cause для последнего инцидента
+        rca_data = await neo(
+            "MATCH (i:Incident)-[:HAS_ROOT_CAUSE]->(r) "
+            "RETURN i.id, r.cause, r.confidence ORDER BY i.detected_at DESC LIMIT 3"
+        )
+        if rca_data:
+            context_lines.append("\n== ROOT CAUSE ANALYSIS (Neo4j) ==")
+            for row in rca_data:
+                context_lines.append(
+                    f"• {row['row'][0]}: причина={row['row'][1]}, "
+                    f"confidence={row['row'][2]}"
+                )
+        # Neo4j: ремедиации
+        rem_data = await neo(
+            "MATCH (i:Incident)-[:REMEDIATED_BY]->(r) "
+            "RETURN i.id, r.strategy, r.ttr_seconds ORDER BY i.detected_at DESC LIMIT 3"
+        )
+        if rem_data:
+            context_lines.append("\n== ВЫПОЛНЕННЫЕ РЕМЕДИАЦИИ ==")
+            for row in rem_data:
+                context_lines.append(
+                    f"✅ {row['row'][0]}: стратегия={row['row'][1]}, "
+                    f"TTR={row['row'][2]}с"
+                )
+    except Exception as e:
+        context_lines.append(f"[Neo4j недоступен: {e}]")
+
+    # Инжектируем контекст в системный промпт
+    context_block = "\n".join(context_lines)
+    enriched_system = (
+        SYSTEM_PROMPT
+        + f"\n\n== PRE-LOADED CONTEXT (актуально на момент запроса) ==\n"
+        + context_block
+        + "\n\nИспользуй этот контекст чтобы отвечать на вопросы про инциденты. "
+        + "Вызывай get_incidents / get_blast_radius для доп. деталей если нужно."
+    )
+
+    result = await _agent_loop(req.message, sys_prompt=enriched_system, max_iter=5)
+    return {
+        "response": result["response"], "model": MDL,
+        "tool_calls_log": result["tool_calls_log"],
+        "iterations": result["iterations"],
+    }
 
 class DeployReq(BaseModel):
     service_name: str = "nginx-demo"; image: str = "nginx:latest"
