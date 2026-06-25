@@ -33,10 +33,118 @@ KFK = os.getenv("KAFKA_BOOTSTRAP","kafka:9092")
 # 1. TETRAGON SIMULATOR — generates eBPF-like events → Kafka
 # ═══════════════════════════════════════════════════════════════════════
 def run_tetragon_sim():
-    """Simulates Tetragon eBPF sensor generating kernel events into Kafka."""
+    """
+    Tetragon eBPF Consumer.
+
+    PRODUCTION MODE: читает РЕАЛЬНЫЕ события от Cilium Tetragon DaemonSet
+    (kubectl logs -n kube-system -l app.kubernetes.io/name=tetragon -c export-stdout)
+    и форвардит в Kafka.
+
+    DEMO MODE (fallback): если Tetragon не установлен — генерирует синтетические
+    события того же формата для демонстрации pipeline.
+
+    Установка Tetragon на k3d:
+      helm repo add cilium https://helm.cilium.io
+      helm repo update
+      helm install tetragon cilium/tetragon -n kube-system \\
+        --set tetragon.enableProcessCred=true \\
+        --set tetragon.enableProcessNs=true
+      kubectl rollout status -n kube-system ds/tetragon -w
+      kubectl apply -f manifests/tetragon-policies.yaml
+    """
+    import subprocess as _sp
+    log = logging.getLogger("tetragon-consumer")
+
+    # Проверяем установлен ли реальный Tetragon
+    def _tetragon_running() -> bool:
+        try:
+            r = _sp.run(
+                ["kubectl", "get", "ds", "tetragon", "-n", "kube-system",
+                 "--no-headers", "-o", "custom-columns=NAME:.metadata.name"],
+                capture_output=True, text=True, timeout=10,
+                env={**os.environ, "KUBECONFIG": os.getenv("KUBECONFIG", "/root/.kube/config")}
+            )
+            return r.returncode == 0 and "tetragon" in r.stdout
+        except Exception:
+            return False
+
+    if _tetragon_running():
+        log.info("✓ Real Tetragon DaemonSet found — delegating to tetragon_consumer.py")
+        # Запускаем отдельный consumer скрипт чтобы не смешивать процессы
+        script = os.path.join(os.path.dirname(__file__), "tetragon_consumer.py")
+        if not os.path.exists(script):
+            log.warning(f"tetragon_consumer.py not found at {script}, falling back to synthetic")
+        else:
+            result = _sp.run(
+                ["python3", script,
+                 "--duration", "30",
+                 "--namespace", "production"],
+                capture_output=False,
+                env={**os.environ, "KAFKA_BOOTSTRAP": KFK}
+            )
+            if result.returncode == 0:
+                log.info("Real Tetragon consumer completed successfully")
+                return
+            log.warning(f"tetragon_consumer.py exited {result.returncode}, falling back")
+
+    # Fallback: synthetic events (Tetragon-compatible format)
+    log.info("Starting eBPF event simulator (Tetragon-compatible format, no real Tetragon)")
     from kafka import KafkaProducer
-    log = logging.getLogger("tetragon-sim")
-    log.info("Starting eBPF event simulator (Tetragon-compatible format)")
+
+    producer = KafkaProducer(
+        bootstrap_servers=KFK,
+        value_serializer=lambda v: json.dumps(v).encode()
+    )
+
+    EVENTS = [
+        # Normal process events
+        {"process": "payment-service", "event": "sys_enter_connect",
+         "dest": "database-proxy:5432", "latency_ms": 2},
+        {"process": "payment-service", "event": "sys_enter_write",
+         "fd": "tcp:50051", "bytes": 4096},
+        {"process": "api-gateway", "event": "sys_enter_connect",
+         "dest": "payment-service:50051", "latency_ms": 5},
+        {"process": "api-gateway", "event": "sys_enter_connect",
+         "dest": "order-service:8080", "latency_ms": 3},
+        {"process": "order-service", "event": "sys_enter_connect",
+         "dest": "database-proxy:5432", "latency_ms": 1},
+        {"process": "ml-pipeline", "event": "sys_enter_ioctl",
+         "device": "/dev/nvidia0", "op": "GPU_ALLOC"},
+        # Anomaly events (matching real Tetragon OOM / network error format)
+        {"process": "payment-service", "event": "OOM_KILL",
+         "signal": 9, "memory_mb": 512, "limit_mb": 512},
+        {"process": "api-gateway", "event": "sys_enter_connect",
+         "dest": "payment-service:50051", "latency_ms": 5000, "error": "ETIMEDOUT"},
+        {"process": "order-service", "event": "sys_enter_connect",
+         "dest": "payment-service:50051", "latency_ms": 3000, "error": "ECONNREFUSED"},
+    ]
+
+    count = 0
+    for evt in EVENTS:
+        evt_full = {
+            "source":    "tetragon-ebpf",
+            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "node":      "aiops-worker-01",
+            "namespace": "production",
+            "pod":       f"{evt['process']}-{uuid.uuid4().hex[:6]}",
+            **evt
+        }
+        topic = ("aiops-alerts"
+                 if ("error" in evt or evt.get("event") == "OOM_KILL")
+                 else "aiops-ebpf-events")
+        producer.send(topic, evt_full)
+        count += 1
+        log.info(f"  → {topic}: {evt['process']}/{evt['event']}" +
+                 (f" ERROR={evt.get('error', '')}" if "error" in evt else ""))
+        time.sleep(0.5)
+
+    producer.flush()
+    anomalies = sum(1 for e in EVENTS if "error" in e or e.get("event") == "OOM_KILL")
+    log.info(f"Generated {count} eBPF events ({anomalies} anomalies)")
+
+# ═══════════════════════════════════════════════════════════════════════
+# 2. CORRELATOR — Kafka events → Neo4j causal graph
+
 
     producer = KafkaProducer(
         bootstrap_servers=KFK,

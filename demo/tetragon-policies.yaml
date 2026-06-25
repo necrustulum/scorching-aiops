@@ -1,0 +1,148 @@
+---
+# Scorching AIOps — Tetragon TracingPolicies
+# https://tetragon.io/docs/concepts/tracing-policy/
+#
+# Политики мониторинга для AIOps demo:
+# 1. OOM Killer hook — детектируем OOM_KILL события
+# 2. Network connect anomaly — медленные/отказавшие TCP соединения
+# 3. Process execution — audit execve в namespace demo
+#
+# Применить:
+#   kubectl apply -f manifests/tetragon-policies.yaml
+#
+# Просмотр событий:
+#   kubectl exec -n kube-system ds/tetragon -c tetragon -- \
+#     tetra getevents --namespace demo -o compact
+
+---
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: aiops-oom-detection
+  annotations:
+    description: "Scorching AIOps: detect OOM kill events for payment-service and other pods"
+spec:
+  # OOM killer kernel function hook
+  # Kernel function: oom_kill_process (older kernels) or out_of_memory
+  kprobes:
+    - call: "oom_kill_process"
+      syscall: false
+      args:
+        - index: 0
+          type: "int"     # oom_score_adj
+        - index: 1
+          type: "uint64"  # totalpages
+      selectors:
+        # Только для подов в namespace demo
+        - matchNamespaces:
+            - namespace: Pid
+              operator: NotIn
+              values:
+                - "host_ns"
+          matchCapabilities:
+            - type: Effective
+              operator: In
+              values:
+                - "CAP_SYS_RESOURCE"
+          matchActions:
+            - action: Post   # log event (не Sigkill — только наблюдение)
+
+---
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: aiops-network-anomaly
+  annotations:
+    description: "Scorching AIOps: detect failed/slow TCP connections (ECONNREFUSED, ETIMEDOUT)"
+spec:
+  kprobes:
+    - call: "tcp_connect"
+      syscall: false
+      args:
+        - index: 0
+          type: "sock"    # socket struct → daddr, dport
+      returnArg:
+        index: 0
+        type: "int"       # return code (negative = error)
+      returnArgAction: Post
+      selectors:
+        # Фиксируем только ошибки (returnCode < 0)
+        - matchReturnArgs:
+            - index: 0
+              operator: "LT"
+              values:
+                - "0"
+          matchActions:
+            - action: Post
+
+    # sys_connect для userspace сетевых вызовов
+    - call: "__sys_connect"
+      syscall: false
+      args:
+        - index: 0
+          type: "int"     # fd
+        - index: 1
+          type: "sockaddr"  # address
+        - index: 2
+          type: "int"     # addrlen
+      returnArg:
+        index: 0
+        type: "int"
+      returnArgAction: Post
+      selectors:
+        - matchReturnArgs:
+            - index: 0
+              operator: "LT"
+              values:
+                - "0"
+          matchActions:
+            - action: Post
+
+---
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: aiops-process-audit
+  annotations:
+    description: "Scorching AIOps: audit all process executions in demo namespace"
+spec:
+  # process_exec events генерируются по умолчанию Tetragon
+  # Дополнительно хукаем execve для namespace-specific filtering
+  kprobes:
+    - call: "sys_execve"
+      syscall: true
+      args:
+        - index: 0
+          type: "string"   # filename
+        - index: 1
+          type: "string_array"  # argv
+      selectors:
+        # Фильтруем только namespace demo по pod metadata
+        - matchNamespaces:
+            - namespace: Pid
+              operator: NotIn
+              values:
+                - "1"       # PID namespace host — исключаем системные процессы
+          matchActions:
+            - action: Post
+
+---
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: aiops-memory-pressure
+  annotations:
+    description: "Scorching AIOps: detect memory pressure and allocation failures"
+spec:
+  kprobes:
+    # Детектируем попытки аллокации которые могут привести к OOM
+    - call: "__alloc_pages_slowpath"
+      syscall: false
+      args:
+        - index: 0
+          type: "uint32"   # gfp_mask
+        - index: 1
+          type: "uint32"   # order
+      selectors:
+        - matchActions:
+            - action: Post

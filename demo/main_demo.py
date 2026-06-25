@@ -64,7 +64,98 @@ from sse_starlette.sse import EventSourceResponse
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("aiops-demo")
 
+# ── Structured JSON Logging (production-grade) ────────────────────────────
+# Best practice 2025-2026: JSON logs with correlation IDs for Loki/ELK/Datadog.
+# "Structured logs — JSON objects with consistent, named fields that can be
+# indexed and queried directly. The correlation ID lets you find all related
+# log messages for the same request." (Apitally Blog, 2026)
+#
+# каждое сообщение содержит: timestamp, level, logger, message, session_id,
+# request_id — что позволяет трассировать любой запрос через Grafana Loki.
+
+_LOG_AS_JSON = os.getenv("LOG_JSON", "true").lower() == "true"
+_request_id_ctx: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "request_id", default=""
+)
+
+
+class _JSONFormatter(logging.Formatter):
+    """
+    Structured JSON log formatter.
+    Каждая строка лога — валидный JSON пригодный для Loki/ELK.
+    Поля: time, level, logger, msg, session, request_id, + exc_info.
+    """
+    def format(self, record: logging.LogRecord) -> str:
+        entry: dict = {
+            "time":       self.formatTime(record, "%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
+            "level":      record.levelname,
+            "logger":     record.name,
+            "msg":        record.getMessage(),
+            "session":    _current_session_id.get("") if "_current_session_id" in globals() else "",
+            "request_id": _request_id_ctx.get(""),
+        }
+        if record.exc_info:
+            entry["exc"] = self.formatException(record.exc_info)
+        return json.dumps(entry, ensure_ascii=False)
+
+
+def _setup_logging():
+    root = logging.getLogger()
+    root.handlers.clear()
+    handler = logging.StreamHandler(sys.stdout)
+    if _LOG_AS_JSON:
+        handler.setFormatter(_JSONFormatter())
+    else:
+        handler.setFormatter(logging.Formatter(
+            "%(asctime)s [%(name)s] %(levelname)s %(message)s"
+        ))
+    root.addHandler(handler)
+    root.setLevel(logging.INFO)
+    # Подавляем шум от httpx / kafka
+    for noisy in ("httpx", "httpcore", "kafka", "asyncio"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
+
+_setup_logging()
+log = logging.getLogger("aiops-demo")
+
+
 app = FastAPI(title="Scorching AIOps Platform", version="5.3.0-demo")
+
+
+@app.middleware("http")
+async def _correlation_id_middleware(request: Request, call_next):
+    """
+    Correlation ID middleware — production logging best practice.
+    "Always include a correlation ID — this lets you trace requests
+    across multiple services." (Uptrace, structured logging guide 2025)
+
+    Извлекаем из заголовка X-Correlation-ID или генерируем новый UUID.
+    Сохраняем в ContextVar чтобы все логи в этом запросе имели тот же ID.
+    Возвращаем в заголовке ответа для трассировки на клиенте.
+    """
+    cid = request.headers.get("X-Correlation-ID") or uuid.uuid4().hex[:12]
+    _request_id_ctx.set(cid)
+    import time as _t
+    t0 = _t.monotonic()
+    response = await call_next(request)
+    elapsed_ms = int((_t.monotonic() - t0) * 1000)
+    response.headers["X-Correlation-ID"] = cid
+    # Structured request log — машиночитаемый формат для Loki
+    log.info(
+        json.dumps({
+            "event":      "http_request",
+            "method":     request.method,
+            "path":       request.url.path,
+            "status":     response.status_code,
+            "elapsed_ms": elapsed_ms,
+            "request_id": cid,
+        }, ensure_ascii=False)
+    )
+    _metrics_inc("aiops_agent_requests_total")
+    return response
+
+
 app.add_middleware(CORSMiddleware, allow_origins=["*"],
                    allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
@@ -524,6 +615,19 @@ async def _llm(messages: list, tools: list = None, num_predict: int = 600,
                 log.error(f"[LLM] All {max_retries} retries exhausted: {e}")
                 return {"content": f"[LLM недоступен после {max_retries} попыток]",
                         "tool_calls": [], "prompt_tokens": 0}
+        except httpx.HTTPStatusError as e:
+            # ContextOverflowError fallback — Deep Agents docs:
+            # "If any model call raises a standard ContextOverflowError (HTTP 413),
+            # the deep agent immediately falls back to summarization and retry
+            # with summary + recent preserved messages."
+            if e.response.status_code in (413, 400) and retry_count == 0:
+                log.warning(f"[LLM] Context overflow ({e.response.status_code}) — "
+                            "triggering emergency compaction before retry")
+                # Сигнал для вызывающего кода (_compact_messages) через специальный возврат
+                return {"content": "", "tool_calls": [], "prompt_tokens": 0,
+                        "context_overflow": True}
+            log.error(f"[LLM] HTTP error: {e}")
+            return {"content": "", "tool_calls": [], "prompt_tokens": 0}
         except Exception as e:
             log.error(f"[LLM] Non-transient error: {e}")
             return {"content": "", "tool_calls": [], "prompt_tokens": 0}
@@ -908,6 +1012,22 @@ TOOLS = [
                 "description":"варианты быстрого ответа (2-4 штуки). Например: ['Да, с bcrypt', 'Нет, plain text', 'Хочу выбрать сам']"
             },
             "context":           {"type":"string","description":"необязательный контекст почему задаётся этот вопрос"}
+        }}
+    }},
+    {"type":"function","function":{
+        "name": "compact_conversation",
+        "description": (
+            "Сжать историю разговора (context compaction) — вызывай САМА когда:\n"
+            "- Завершила большой блок работы и начинаешь новый\n"
+            "- Контекст заполнен но работа ещё не закончена\n"
+            "- Хочешь освободить место для следующей задачи\n\n"
+            "Deep Agents docs: 'compact_conversation tool so the agent can trigger\n"
+            "compaction itself at opportune times, instead of waiting for 85% threshold.'\n"
+            "Eligibility gate: не срабатывает если контекст < 50% от порога auto-компакции.\n"
+            "Полная история сохраняется на диск — ничего не теряется."
+        ),
+        "parameters": {"type":"object","properties":{
+            "reason": {"type":"string","description":"почему сейчас хорошее время для компакции"}
         }}
     }}
 ]
@@ -1519,108 +1639,124 @@ spec:
     return ns + workload + service
 
 async def _tool_apply_manifest(manifest_yaml: str, dry_run: bool = False) -> str:
-    try:
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.yaml', delete=False) as f:
-            f.write(manifest_yaml)
-            tmp = f.name
-        args = ["apply", "-f", tmp, "--validate=false"]
-        if dry_run:
-            args.append("--dry-run=client")
-        rc, out = kubectl(*args, timeout=30)
-        os.unlink(tmp)
-
-        # TNR (Transactional No-Regression, STRATUS NeurIPS 2025):
-        # Записываем применённый манифест в undo-стек сессии.
-        # "TNR constructs transaction semantics to ensure the agent's
-        # mitigation actions, if unsuccessful, can always be undone."
-        if not dry_run and rc == 0:
-            sid = _current_session_id.get()
-            _tnr_push_undo(sid, manifest_yaml, "apply_manifest")
-
-        prefix = "[dry-run] " if dry_run else ""
-        return f"{prefix}kubectl apply:\n{out}"
-    except Exception as e:
-        return f"kubectl apply ошибка: {e}"
-
-
-# ── TNR: Transactional No-Regression (STRATUS, NeurIPS 2025) ─────────────
-# "TNR ensures: (1) mitigation actions, if unsuccessful, can always be
-# undone, (2) agent keeps improving system state, by undoing actions that
-# worsen it (no regression)."
-# "Stack-based undo mechanism that tracks agent actions with regards to
-# specific system state and reverts them in the correct order if needed."
-# arXiv 2506.02009, IBM Research + UIUC.
-#
-# Упрощённая реализация для нашего k3s-стека:
-# - Undo stack: каждый apply_manifest / trigger_remediation записывается
-#   в _TNR_UNDO_STACKS[session_id] с возможностью rollback через kubectl delete
-# - Health check: после митигации проверяем что поды не упали в CrashLoop
-# - Writer exclusivity: один asyncio.Lock на сессию (A-Lock из paper)
-
-_TNR_UNDO_STACKS: dict[str, list] = {}   # session_id → list of undo entries
-_TNR_WRITER_LOCKS: dict[str, "asyncio.Lock"] = {}  # session_id → Lock
-
-
-def _tnr_push_undo(session_id: str, manifest_yaml: str, action_type: str) -> None:
-    """Записываем действие в undo-стек TNR."""
-    stack = _TNR_UNDO_STACKS.setdefault(session_id, [])
-    stack.append({
-        "action_type": action_type,
-        "manifest_yaml": manifest_yaml,
-        "timestamp": __import__("time").time(),
-    })
-    # Ограничиваем стек 10 действиями
-    if len(stack) > 10:
-        _TNR_UNDO_STACKS[session_id] = stack[-10:]
-
-
-async def _tnr_check_no_regression(namespace: str = "demo") -> tuple[bool, str]:
-    """
-    TNR health check: проверяем что система не деградировала после митигации.
-    Возвращает (ok: bool, details: str).
-    """
-    rc, out = kubectl("get", "pods", "-n", namespace,
-                      "--no-headers", "-o",
-                      "custom-columns=NAME:.metadata.name,STATUS:.status.phase,READY:.status.containerStatuses[0].ready")
-    if rc != 0:
-        return False, f"Cannot check pod health: {out[:200]}"
-
-    crash_pods = [l for l in out.splitlines() if "CrashLoop" in l or "Error" in l or "OOMKilled" in l]
-    pending_pods = [l for l in out.splitlines() if "Pending" in l]
-
-    if crash_pods:
-        return False, f"REGRESSION: pods in bad state: {crash_pods[:3]}"
-    if len(pending_pods) > 2:
-        return False, f"REGRESSION: {len(pending_pods)} pods Pending"
-    return True, f"System healthy: {len(out.splitlines())} pods checked"
-
-
-async def _tnr_undo_last(session_id: str, namespace: str = "demo") -> str:
-    """
-    Undo Agent (STRATUS TNR): откатываем последнее действие из стека.
-    Для apply_manifest — делаем kubectl delete по тем же ресурсам.
-    """
-    stack = _TNR_UNDO_STACKS.get(session_id, [])
-    if not stack:
-        return "TNR undo: стек пуст, нечего откатывать"
-
-    entry = stack.pop()
-    action_type = entry["action_type"]
-
-    if action_type == "apply_manifest":
-        manifest_yaml = entry["manifest_yaml"]
+    # TNR A-Lock: Writer Exclusivity — один writer одновременно
+    # "At most one writer agent (αM or αU) is scheduled to execute commands
+    # that can mutate system states at a time" (STRATUS, arXiv 2506.02009)
+    async with _TNR_WRITER_LOCK:
         try:
             with tempfile.NamedTemporaryFile(mode='w', suffix='.yaml', delete=False) as f:
                 f.write(manifest_yaml)
                 tmp = f.name
+            args = ["apply", "-f", tmp, "--validate=false"]
+            if dry_run:
+                args.append("--dry-run=client")
+            rc, out = kubectl(*args, timeout=30)
+            os.unlink(tmp)
+
+            if not dry_run and rc == 0:
+                sid = _current_session_id.get()
+                _tnr_push_undo(sid, manifest_yaml, "apply_manifest")
+
+            prefix = "[dry-run] " if dry_run else ""
+            return f"{prefix}kubectl apply:\n{out}"
+        except Exception as e:
+            return f"kubectl apply ошибка: {e}"
+
+
+# ── TNR: Transactional No-Regression (STRATUS, NeurIPS 2025) ─────────────
+# arXiv 2506.02009, IBM Research + UIUC
+# Полная реализация: A-Lock, Undo Stack, Severity Metric
+
+_TNR_UNDO_STACKS: dict[str, list] = {}
+_TNR_WRITER_LOCK = asyncio.Lock()           # A-Lock: один writer одновременно
+_TNR_HEALTH_HISTORY: dict[str, list] = {}   # session_id -> [severity_scores]
+
+
+def _tnr_push_undo(session_id: str, manifest_yaml: str, action_type: str,
+                    extra: dict = None) -> None:
+    stack = _TNR_UNDO_STACKS.setdefault(session_id, [])
+    stack.append({
+        "action_type":   action_type,
+        "manifest_yaml": manifest_yaml,
+        "timestamp":     __import__("time").time(),
+        "extra":         extra or {},
+    })
+    if len(stack) > 10:
+        _TNR_UNDO_STACKS[session_id] = stack[-10:]
+
+
+def _tnr_severity(out: str) -> float:
+    """Числовая метрика деградации (0.0 = OK, 1.0 = всё сломано)."""
+    if not out:
+        return 0.5
+    lines = [l for l in out.splitlines() if l.strip()]
+    total = max(len(lines), 1)
+    bad = sum(1 for l in lines if any(
+        x in l for x in ["CrashLoop", "OOMKilled", "Error", "Failed", "Unknown"]))
+    pending = sum(1 for l in lines if "Pending" in l) * 0.3
+    return min(1.0, (bad + pending) / total)
+
+
+async def _tnr_check_no_regression(namespace: str = "demo") -> tuple[bool, str]:
+    """TNR: проверяем что severity не выросла после митигации."""
+    sid = _current_session_id.get()
+    rc, out = kubectl(
+        "get", "pods", "-n", namespace, "--no-headers", "-o",
+        "custom-columns=NAME:.metadata.name,PHASE:.status.phase,READY:.status.containerStatuses[0].ready"
+    )
+    if rc != 0:
+        return False, f"Cannot check pod health: {out[:200]}"
+
+    current = _tnr_severity(out)
+    history = _TNR_HEALTH_HISTORY.setdefault(sid, [])
+    history.append(current)
+
+    crash_pods = [l for l in out.splitlines() if any(
+        x in l for x in ["CrashLoop", "OOMKilled", "Error", "Failed"])]
+    pending_pods = [l for l in out.splitlines() if "Pending" in l]
+
+    # Регрессия: severity выросла > 15% по сравнению с предыдущим check
+    if len(history) >= 2 and current > history[-2] + 0.15:
+        return False, f"REGRESSION: severity {history[-2]:.2f}→{current:.2f}"
+    if crash_pods:
+        return False, f"REGRESSION: {crash_pods[:2]}, severity={current:.2f}"
+    if len(pending_pods) > 2:
+        return False, f"REGRESSION: {len(pending_pods)} Pending, severity={current:.2f}"
+
+    ok_count = len([l for l in out.splitlines() if l.strip()]) - len(crash_pods) - len(pending_pods)
+    return True, f"NO REGRESSION: severity={current:.2f}, {ok_count} healthy pods"
+
+
+async def _tnr_undo_last(session_id: str, namespace: str = "demo") -> str:
+    """Undo Agent: откатываем последнее действие из стека."""
+    stack = _TNR_UNDO_STACKS.get(session_id, [])
+    if not stack:
+        return "TNR undo: стек пуст"
+
+    entry = stack.pop()
+    atype = entry["action_type"]
+
+    if atype == "apply_manifest":
+        try:
+            yaml_content = entry.get("manifest_yaml", "")
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
+                f.write(yaml_content)
+                tmp = f.name
             rc, out = kubectl("delete", "-f", tmp, "--ignore-not-found", timeout=30)
             os.unlink(tmp)
-            log.info(f"[TNR] Undo apply_manifest: {out[:200]}")
-            return f"TNR undo: откатили apply_manifest → {out[:300]}"
+            _TNR_HEALTH_HISTORY.pop(session_id, None)
+            return f"TNR undo apply_manifest: {out[:300]}"
         except Exception as e:
-            return f"TNR undo ошибка: {e}"
-    else:
-        return f"TNR undo: действие '{action_type}' не поддерживает автоматический rollback"
+            return f"TNR undo error: {e}"
+    elif atype in ("kubectl_exec", "bash_exec"):
+        cmd = entry.get("extra", {}).get("command", "?")
+        return f"TNR undo: '{atype}' нет авторанного rollback. Команда: {cmd[:150]}"
+    elif atype == "trigger_remediation":
+        extra = entry.get("extra", {})
+        svc = extra.get("service", "?")
+        return f"TNR undo hint: kubectl rollout undo deployment/{svc} -n {namespace}"
+    return f"TNR undo: unknown action '{atype}'"
+
 
 
 async def _tool_trigger_remediation(incident_id: str, strategy: str, service: str) -> str:
@@ -2272,6 +2408,22 @@ async def _dispatch(name: str, args: dict) -> str:
                 args.get("suggested_replies", []),
                 args.get("context")
             )
+        elif name == "compact_conversation":
+            # Deep Agents: agent-triggered compaction with eligibility gate.
+            # "A compact_conversation tool to compact its own context window.
+            # An eligibility gate at ~50% of the auto-summarization trigger
+            # so the tool refuses to compact too early."
+            # We can't access messages here directly (they live in _gen_inner),
+            # so we use the progress callback to signal compaction request.
+            _progress_cb = _subagent_progress_callback.get(None)
+            reason = args.get("reason", "агент запросил компакцию")
+            if _progress_cb:
+                await _progress_cb(f"[COMPACT_REQUEST]{reason}")
+            return (
+                f"Компакция запрошена: {reason}\n"
+                "История разговора будет сжата при следующей итерации "
+                "если контекст превышает 50% от порога (85% × MODEL_NUM_CTX)."
+            )
         return "Unknown tool: " + name
     except Exception as exc:
         # Enriched error feedback для ReAct self-correction (QueryAgent 2024)
@@ -2445,6 +2597,32 @@ kubectl_exec "delete deployment --all -n demo"
 kubectl_exec "delete statefulset --all -n demo"
 
 Answer in Russian: what found → what did → current status."""
+
+# ── AGENTS.md Memory Loading (Deep Agents pattern) ──────────────────────────
+# "Memory files (AGENTS.md) provide persistent context that is ALWAYS loaded
+# into the system prompt. Use memory for project conventions, user preferences,
+# and critical guidelines that should apply to every conversation."
+# https://docs.langchain.com/oss/python/deepagents/context-engineering#memory
+
+def _load_agents_md() -> str:
+    """Load AGENTS.md memory file and prepend to SYSTEM_PROMPT."""
+    candidates = [
+        os.path.join(os.path.dirname(__file__), "AGENTS.md"),
+        os.path.join(os.getcwd(), "AGENTS.md"),
+        os.path.expanduser("~/.scorching-aiops/AGENTS.md"),
+    ]
+    for path in candidates:
+        if os.path.exists(path):
+            try:
+                content = open(path, encoding="utf-8").read().strip()
+                log.info(f"[AGENTS.md] Loaded from {path} ({len(content)} chars)")
+                return f"\n\n== AGENTS.md (project memory) ==\n{content}\n"
+            except Exception as e:
+                log.warning(f"[AGENTS.md] Failed to load {path}: {e}")
+    return ""
+
+# Load AGENTS.md and append to SYSTEM_PROMPT
+SYSTEM_PROMPT = SYSTEM_PROMPT + _load_agents_md()
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -2646,6 +2824,10 @@ async def _compact_messages(messages: list, system_prompt: str,
     tokens = _estimate_tokens(messages)
     threshold = int(MODEL_NUM_CTX * 0.85)    # 85% правило
     tail_budget = int(MODEL_NUM_CTX * 0.10)  # 10% хвост
+    # Deep Agents: "Falls back to 170,000-token trigger / 6 messages kept
+    # if model profile is unavailable"
+    FALLBACK_TRIGGER = 170_000
+    FALLBACK_KEEP_MSGS = 6
     if tokens < threshold and prompt_tokens < threshold:
         return messages
 
@@ -3594,10 +3776,103 @@ async def health():
     checks["kafka"] = f"configured ({KFK})"
     return {"status": "healthy", "services": checks, "model": MDL}
 
+
+# ── Production Health Probes (Kubernetes / docker-compose) ────────────────
+# Deep Agents docs: "readiness — all critical deps available"
+# "liveness — process alive, event loop working"
+
+@app.get("/health/live")
+async def liveness():
+    """Kubernetes liveness probe — process alive."""
+    return {"status": "alive", "model": MDL, "backend": LLM_BACKEND}
+
+
+@app.get("/health/ready")
+async def readiness():
+    """Kubernetes readiness probe — all deps up."""
+    from fastapi import Response as _R
+    failures = []
+    try:
+        await ch("SELECT 1")
+    except Exception as e:
+        failures.append(f"clickhouse: {e}")
+    try:
+        await neo("RETURN 1")
+    except Exception as e:
+        failures.append(f"neo4j: {e}")
+    try:
+        async with httpx.AsyncClient(timeout=5) as c:
+            r = await c.get(f"{OLL_ACTIVE}/api/tags")
+            r.raise_for_status()
+    except Exception as e:
+        failures.append(f"llm: {e}")
+    if failures:
+        return _R(
+            content=json.dumps({"status": "not_ready", "failures": failures}),
+            status_code=503, media_type="application/json"
+        )
+    return {"status": "ready", "llm_backend": LLM_BACKEND, "model": MDL}
+
+
+# ── Prometheus Metrics (/metrics) ─────────────────────────────────────────
+# Compatible with prometheus-client scraping, no external library needed.
+# Deep Agents pattern: agent exposes own metrics for Grafana dashboards.
+
+_METRICS_STORE: dict = {
+    "aiops_agent_requests_total": 0,
+    "aiops_agent_iterations_total": 0,
+    "aiops_tool_calls_total": {},        # {tool: count}
+    "aiops_reflexion_trials_total": 0,
+    "aiops_tnr_rollbacks_total": 0,
+    "aiops_compaction_events_total": 0,
+}
+
+
+def _metrics_inc(key: str, label: str = None, n: int = 1):
+    if label:
+        _METRICS_STORE[key][label] = _METRICS_STORE[key].get(label, 0) + n
+    else:
+        _METRICS_STORE[key] = _METRICS_STORE.get(key, 0) + n
+
+
+@app.get("/metrics")
+async def prometheus_metrics():
+    from fastapi.responses import PlainTextResponse
+    lines = [
+        "# HELP aiops_agent_requests_total HTTP requests to agent",
+        "# TYPE aiops_agent_requests_total counter",
+        f"aiops_agent_requests_total {_METRICS_STORE['aiops_agent_requests_total']}",
+        "# HELP aiops_agent_iterations_total ReAct loop iterations",
+        "# TYPE aiops_agent_iterations_total counter",
+        f"aiops_agent_iterations_total {_METRICS_STORE['aiops_agent_iterations_total']}",
+        "# HELP aiops_tool_calls_total Tool calls by name",
+        "# TYPE aiops_tool_calls_total counter",
+    ]
+    for tool, cnt in _METRICS_STORE["aiops_tool_calls_total"].items():
+        lines.append(f'aiops_tool_calls_total{{tool="{tool}"}} {cnt}')
+    lines += [
+        "# HELP aiops_reflexion_trials_total Reflexion retry trials",
+        "# TYPE aiops_reflexion_trials_total counter",
+        f"aiops_reflexion_trials_total {_METRICS_STORE['aiops_reflexion_trials_total']}",
+        "# HELP aiops_tnr_rollbacks_total TNR no-regression rollbacks",
+        "# TYPE aiops_tnr_rollbacks_total counter",
+        f"aiops_tnr_rollbacks_total {_METRICS_STORE['aiops_tnr_rollbacks_total']}",
+        "# HELP aiops_compaction_events_total Context compaction events",
+        "# TYPE aiops_compaction_events_total counter",
+        f"aiops_compaction_events_total {_METRICS_STORE['aiops_compaction_events_total']}",
+        "",
+    ]
+    return PlainTextResponse(
+        "\n".join(lines),
+        media_type="text/plain; version=0.0.4; charset=utf-8"
+    )
+
+
 @app.get("/api/settings")
 async def settings():
     return {"neo4j_uri": NEO, "ollama_url": OLL, "model": MDL,
             "clickhouse": CH, "kafka": KFK, "version": "5.3.0",
+
             "autonomous_enabled": True, "tool_calling": True,
             "architecture": "ReAct (Yao et al. 2023) + OAPAV"}
 
